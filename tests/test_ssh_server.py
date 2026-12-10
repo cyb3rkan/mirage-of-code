@@ -469,3 +469,59 @@ async def test_engine_interactive_prompt_follows_cwd(make_honeypot):
         await read_until(proc.stdout, "logout")
         await asyncio.wait_for(proc.wait_closed(), 5)
     assert proc.exit_status == 4
+
+
+async def _raw_greeting(port):
+    reader, writer = await asyncio.open_connection("127.0.0.1", port)
+    data = await asyncio.wait_for(reader.readline(), 5)
+    return reader, writer, data
+
+
+async def test_max_startups_drops_like_openssh(make_honeypot):
+    hp, log = await make_honeypot(sshd={"max_startups": "1"})
+    _, held, banner = await _raw_greeting(hp.port)
+    assert banner.startswith(b"SSH-2.0-OpenSSH_")
+    assert hp.startups == 1
+    reader, writer, data = await _raw_greeting(hp.port)
+    assert data == b"Not allowed at this time\r\n"  # ref-ubuntu, OpenSSH 10.2
+    assert await asyncio.wait_for(reader.read(), 5) == b""  # closed (FIN), no banner
+    writer.close()
+    held.close()
+    async with asyncio.timeout(5):
+        while hp.startups:  # noqa: ASYNC110 - polling server state in a test
+            await asyncio.sleep(0.01)
+    _, again, banner = await _raw_greeting(hp.port)
+    assert banner.startswith(b"SSH-2.0-")
+    again.close()
+    await hp.stop()
+    (dropped,) = events_of(log, "mirage.connection.dropped")
+    assert dropped["counts"] == {"max_startups": 1}
+    assert dropped["src_ips"] == ["127.0.0.1"]
+
+
+async def test_authenticated_connections_do_not_count_as_startups(make_honeypot):
+    hp, _ = await make_honeypot(sshd={"max_startups": "1"})
+    async with await connect(hp.port):
+        assert hp.startups == 0
+        _, writer, banner = await _raw_greeting(hp.port)
+        assert banner.startswith(b"SSH-2.0-")
+        writer.close()
+
+
+def test_max_startups_probability_matches_openssh(monkeypatch):
+    from mirage.ssh import server as server_module
+
+    hp = server_module.Honeypot.__new__(server_module.Honeypot)
+    hp.persona = load_persona(PERSONA_DIR)  # 10:30:100
+    draws = iter([29, 30, 64, 65])
+    monkeypatch.setattr(server_module.secrets, "randbelow", lambda _n: next(draws))
+    hp._startups = 9
+    assert not hp.should_drop()
+    hp._startups = 10  # p = 30
+    assert hp.should_drop()
+    assert not hp.should_drop()
+    hp._startups = 55  # p = 70*45//90 + 30 = 65
+    assert hp.should_drop()
+    assert not hp.should_drop()
+    hp._startups = 100
+    assert hp.should_drop()

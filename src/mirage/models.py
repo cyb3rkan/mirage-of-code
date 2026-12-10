@@ -37,6 +37,7 @@ class EventId(StrEnum):
     LLM_BLOCKED = "mirage.llm.blocked"
     INJECTION_SUSPECTED = "mirage.injection.suspected"
     LOG_TRUNCATED = "mirage.log.truncated"
+    CONNECTION_DROPPED = "mirage.connection.dropped"  # MaxStartups / connection limit summary
 
 
 class Route(StrEnum):

@@ -108,6 +108,8 @@ ssh:
     PasswordAuthentication: "yes"
     AllowTcpForwarding: "no"
     X11Forwarding: "no"
+    # OpenSSH default; ref-ubuntu drops with "Not allowed at this time\r\n" (measured)
+    MaxStartups: "10:30:100"
 
   # Host keys generated per installation, in this order (order defines the
   # server_host_key_algorithms list). Types and sizes as on ref-ubuntu.

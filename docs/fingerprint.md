@@ -11,8 +11,8 @@
 | Auth yöntemleri, başarısız şifre gecikmesi, MaxAuthTries | paramiko, tek bağlantı, var olmayan kullanıcı + bilerek yanlış şifreler | `data/raw/ref-ssh-auth-probe.json` (git dışı) |
 | RSA host key boyutu | `asyncssh.get_server_host_key` | — |
 
-ref-ubuntu kısa sürede çok bağlantıya kesintili yanıt veriyor (OpenSSH `PerSourcePenalties`, bkz. fark 3);
-ölçümler bu yüzden tek bağlantıyla yapıldı.
+ref-ubuntu kısa sürede çok bağlantıya kesintili yanıt veriyor (OpenSSH `MaxStartups`/`PerSourcePenalties`, bkz.
+fark 3); ölçümler bu yüzden tek bağlantıyla yapıldı.
 
 Otomatik karşılaştırma: `tests/test_ssh_server.py::test_banner_and_kexinit_match_persona`.
 Elle karşılaştırma (Kali, `ssh-audit` kurulu olmalı):
@@ -41,7 +41,7 @@ Ham çıktılar: `data/raw/ssh-audit-ref.txt`, `data/raw/ssh-audit-mirage.txt` (
 | Sütun genişliği | yalnızca en uzun algoritma adı (sntrup761@openssh.com) eksik olduğu için; içerik farkı değil |
 
 nmap `ssh2-enum-algos`, `ssh-auth-methods`: aşağıdaki tabloyla aynı.
-**Linux'ta (liboqs + libnettle ile) fark 1 ve 2 kapanır** (CI testi). Fark 3 için karar gerekiyor (aşağıda).
+**Linux'ta (liboqs + libnettle ile) fark 1 ve 2 kapanır** (CI testi). Fark 3 `MaxStartups` ile kapandı (aşağıda).
 
 ### Fark 3 — bağlantı hızı sınırı yok
 ref'te OpenSSH 10.2'nin varsayılan `PerSourcePenalties` (`noauth`, `authfail` cezaları) ve `MaxStartups 10:30:100`
@@ -50,6 +50,16 @@ ref'in "kesintili filtrelenmesi" de bu. mirage'da yalnızca global `max_connecti
 satırla gösteriyor. Taklit etmek kolay ama bedeli var: aynı ceza tarama/brute-force yapan botları da birkaç
 denemeden sonra keser → toplanan veri azalır. **Karar Erkan'da** (seçenekler: yalnızca `MaxStartups` benzeri
 eşzamanlı-doğrulanmamış sınır; tam `PerSourcePenalties` taklidi; olduğu gibi bırakmak).
+
+**Karar (2026-12-11):** cezasız `MaxStartups 10:30:100` (persona `sshd_config`); `PerSourcePenalties` Faz 2'de
+varsayılanı kapalı config seçeneği.
+
+**Ölçüm (2026-12-11, Kali → ref, 130 ardışık bağlantı, doğrulananlar açık tutuldu):** ilk 14 bağlantı banner aldı
+(10'dan sonraki kabuller olasılıksal), sonra kabul oranı düştü; 130 denemede 66 banner / 64 düşürme. Düşürülen
+bağlantı banner yerine tam olarak `Not allowed at this time\r\n` alıp **FIN** ile kapanıyor (OpenSSH ≥ 8.5
+`drop_connection()`; eski `Exceeded MaxStartups` metni değil), yanıt < 1 ms. Ceza izine (tüm bağlantıların
+reddi) rastlanmadı. mirage aynı formülü (`p = (100-rate)·(s-start)/(full-start) + rate`) ve aynı baytları uygular;
+düşürme kararı banner'dan önce verilir (test: `test_max_startups_drops_like_openssh`).
 
 ## Etkileşimli PTY oturumu (ref-ubuntu bash 5.3.9 ↔ mirage)
 
@@ -121,7 +131,7 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 
 | Davranış | ref-ubuntu | mirage | Plan |
 |---|---|---|---|
-| `PerSourcePenalties` / bağlantı hızı sınırı | Çok bağlantı yapan kaynak geçici olarak yanıt alamıyor | yok (ssh-audit DHEat uyarısı) | Fark 3 — karar bekliyor |
+| `PerSourcePenalties` | Kimlik doğrulamadan kapanan çok bağlantı açan kaynak geçici olarak reddedilir | yok (`MaxStartups` var) | Faz 2, varsayılanı kapalı config seçeneği |
 | `direct-tcpip` (ssh -L / -D / -W) | `AllowTcpForwarding` varsayılan açık → gerçekten bağlanır | Persona `AllowTcpForwarding no` → OpenSSH'ın bu ayardaki yanıtı: `open failed: administratively prohibited: open failed` (serverloop.c). Asla bağlanmaz | Kasıtlı (güvenlik kuralı 3); persona hikâyesi: yönetici forwarding'i kapatmış |
 | Agent / X11 forwarding istekleri | reddedilir/kabul edilir | reddedilir, **ama loglanamıyor** (AsyncSSH bu istekler için kanca sunmuyor) | Bilinen eksik |
 | Geçersiz kullanıcı vs geçerli kullanıcı zamanlaması | OpenSSH sabit gecikmeye çalışır | tüm kullanıcılar aynı gecikme | — |

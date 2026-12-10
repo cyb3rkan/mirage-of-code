@@ -70,6 +70,27 @@ class SshdConfig(_Model):
     password_authentication: Literal["yes", "no"] = Field(alias="PasswordAuthentication")
     allow_tcp_forwarding: ForwardingSetting = Field(alias="AllowTcpForwarding")
     x11_forwarding: Literal["yes", "no"] = Field(default="no", alias="X11Forwarding")
+    # start:rate:full (OpenSSH default). Unauthenticated connections above "start"
+    # are dropped with a probability rising from rate% to 100% at "full".
+    max_startups: str = Field(default="10:30:100", alias="MaxStartups")
+
+    @field_validator("max_startups")
+    @classmethod
+    def _max_startups(cls, value: str) -> str:
+        parts = value.split(":")
+        if len(parts) == 1:
+            parts = [parts[0], "100", parts[0]]  # "MaxStartups N": hard limit
+        if len(parts) != 3 or not all(p.isdigit() for p in parts):
+            raise ValueError("MaxStartups must be 'N' or 'start:rate:full'")
+        start, rate, full = (int(p) for p in parts)
+        if not (0 < start <= full and rate <= 100):
+            raise ValueError("MaxStartups needs 0 < start <= full and rate <= 100")
+        return value
+
+    @property
+    def max_startups_values(self) -> tuple[int, int, int]:
+        parts = [int(p) for p in self.max_startups.split(":")]
+        return (parts[0], 100, parts[0]) if len(parts) == 1 else (parts[0], parts[1], parts[2])
 
     @property
     def local_forwarding_allowed(self) -> bool:

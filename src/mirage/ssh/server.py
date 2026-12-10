@@ -9,7 +9,9 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
+import secrets
 import time
+from collections import Counter
 from collections.abc import Coroutine
 from typing import Any
 
@@ -28,6 +30,10 @@ from mirage.storage.events import EventLog
 logger = logging.getLogger(__name__)
 
 TOO_MANY_AUTH_FAILURES = "Too many authentication failures"
+# OpenSSH >= 8.5 drop_connection(): written instead of the banner, then FIN (ref-ubuntu).
+DROP_MESSAGE = b"Not allowed at this time\r\n"
+DROP_REPORT_SECONDS = 10.0  # dropped connections are logged as one summary per interval
+MAX_DROP_SOURCES = 20
 
 
 class FingerprintError(RuntimeError):
@@ -49,12 +55,21 @@ class Honeypot:
         self.policy = AuthPolicy.from_config(config.auth)
         self.plan: AlgorithmPlan = plan_algorithms(persona.ssh)
         self._active = 0
+        self._startups = 0  # accepted connections that have not authenticated yet
         self._acceptor: asyncssh.SSHAcceptor | None = None
         self._connections: set[MirageServer] = set()
+        self._background: set[asyncio.Task[Any]] = set()
+        self._dropped: Counter[str] = Counter()
+        self._drop_sources: set[str] = set()
+        self._drop_report: asyncio.TimerHandle | None = None
 
     @property
     def active_connections(self) -> int:
         return self._active
+
+    @property
+    def startups(self) -> int:
+        return self._startups
 
     def try_acquire(self) -> bool:
         if self._active >= self.config.limits.max_connections:
@@ -64,6 +79,55 @@ class Honeypot:
 
     def release(self) -> None:
         self._active = max(0, self._active - 1)
+
+    def should_drop(self) -> bool:
+        """OpenSSH should_drop_connection() for the persona's MaxStartups start:rate:full."""
+        start, rate, full = self.persona.ssh.sshd_config.max_startups_values
+        startups = self._startups
+        if startups < start:
+            return False
+        if startups >= full or rate == 100:
+            return True
+        p = (100 - rate) * (startups - start) // (full - start) + rate
+        return secrets.randbelow(100) < p
+
+    def startup_begin(self) -> None:
+        self._startups += 1
+
+    def startup_end(self) -> None:
+        self._startups = max(0, self._startups - 1)
+
+    def spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any]:
+        task = asyncio.get_running_loop().create_task(coro)
+        self._background.add(task)
+        task.add_done_callback(self._background.discard)
+        return task
+
+    def note_drop(self, reason: str, src_ip: str) -> None:
+        """Count a dropped connection; a flood becomes one event per interval."""
+        self._dropped[reason] += 1
+        if len(self._drop_sources) < MAX_DROP_SOURCES:
+            self._drop_sources.add(src_ip)
+        if self._drop_report is None:
+            self._drop_report = asyncio.get_running_loop().call_later(
+                DROP_REPORT_SECONDS, self._report_drops
+            )
+
+    def _report_drops(self) -> None:
+        self._drop_report = None
+        counts, sources = dict(self._dropped), sorted(self._drop_sources)
+        self._dropped.clear()
+        self._drop_sources.clear()
+        if counts:
+            self.spawn(
+                self.events.emit(
+                    EventId.CONNECTION_DROPPED,
+                    None,
+                    counts=counts,
+                    src_ips=sources,
+                    interval_seconds=DROP_REPORT_SECONDS,
+                )
+            )
 
     async def start(self) -> asyncssh.SSHAcceptor:
         if self.plan.dropped and self.config.server.strict_fingerprint:
@@ -123,6 +187,11 @@ class Honeypot:
             conn.close()
         for conn in list(self._connections):
             await conn.finished()
+        if self._drop_report is not None:
+            self._drop_report.cancel()
+            self._report_drops()
+        if self._background:
+            await asyncio.wait(set(self._background), timeout=5)
 
 
 class MirageServer(asyncssh.SSHServer):
@@ -137,6 +206,7 @@ class MirageServer(asyncssh.SSHServer):
         self.username: str | None = None
         self._conn: asyncssh.SSHServerConnection | None = None
         self._accepted = False
+        self._preauth = False
         self._client_version_logged = False
         self._failures = 0
         self._channels = 0
@@ -186,10 +256,14 @@ class MirageServer(asyncssh.SSHServer):
         sock = conn.get_extra_info("sockname") or ("0.0.0.0", 0)  # noqa: S104 - placeholder
         self.info = SessionInfo.new(peer[0], peer[1], sock[0], sock[1])
         if not self.honeypot.try_acquire():
-            logger.warning("connection limit reached, rejecting %s:%s", peer[0], peer[1])
-            asyncio.get_running_loop().call_soon(conn.abort)
-            self._done.set()
+            self._drop(conn, "max_connections")
             return
+        if self.honeypot.should_drop():
+            self.honeypot.release()
+            self._drop(conn, "max_startups")
+            return
+        self.honeypot.startup_begin()
+        self._preauth = True
         self._accepted = True
         self.honeypot.register(self)
         self.spawn(self.emit(EventId.SESSION_CONNECT, protocol="ssh"))
@@ -199,9 +273,33 @@ class MirageServer(asyncssh.SSHServer):
         )
         self.touch()
 
+    def _drop(self, conn: asyncssh.SSHServerConnection, reason: str) -> None:
+        """Refuse like OpenSSH: a short message instead of the banner, then close.
+
+        AsyncSSH sends its version banner right after this callback returns and
+        has no public hook to stop it, so the message goes to the transport
+        directly; once the transport is closing, AsyncSSH's banner write is dropped.
+        """
+        assert self.info is not None  # noqa: S101 - set by connection_made
+        logger.debug("dropping connection (%s)", reason)
+        transport = getattr(conn, "_transport", None)
+        if isinstance(transport, asyncio.WriteTransport):
+            transport.write(DROP_MESSAGE)
+            transport.close()
+        else:  # pragma: no cover - AsyncSSH internals changed: fall back to a reset
+            asyncio.get_running_loop().call_soon(conn.abort)
+        self.honeypot.note_drop(reason, self.info.src_ip)
+        self._done.set()
+
+    def _end_preauth(self) -> None:
+        if self._preauth:
+            self._preauth = False
+            self.honeypot.startup_end()
+
     def connection_lost(self, exc: Exception | None) -> None:
         if not self._accepted:
             return
+        self._end_preauth()
         for handle in (self._idle, self._deadline):
             if handle is not None:
                 handle.cancel()
@@ -261,6 +359,7 @@ class MirageServer(asyncssh.SSHServer):
             self.info.src_ip, username, password
         ):
             self.username = username
+            self._end_preauth()  # no longer counts against MaxStartups
             await self.emit(EventId.LOGIN_SUCCESS, username=username, password=password)
             return True
         await self.emit(EventId.LOGIN_FAILED, username=username, password=password)

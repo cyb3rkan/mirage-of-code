@@ -207,8 +207,12 @@ mirage-of-code/
    statik çıktı, handler'lar ve LLM prompt'u aynı persona'yı kullanır.
 7. **Sanal dosya sistemi tamamen bellek içindedir.** Persona dosyaları açılışta belleğe yüklenir; çalışma anında
    saldırgan yolundan gerçek diske hiçbir çözümleme yapılmaz. Saldırgan yolları `PurePosixPath` ile işlenir.
-8. **Saldırgan kaynaklı her metin** (girdi, kullanıcı adı, şifre, URL, istemci banner'ı) terminale yalnızca
-   `render.py` üzerinden basılır (kontrol karakterleri / ANSI escape'leri görünür hâle getirilir).
+8. **Saldırgan kaynaklı her metin** (girdi, kullanıcı adı, şifre, URL, istemci banner'ı) **operatör ekranına**
+   yalnızca `render.py` üzerinden basılır (kontrol karakterleri / ANSI escape'leri görünür hâle getirilir). Bu her
+   yolu kapsar: `mirage report`, konsol logging (`render.SafeFormatter` tüm kaydı — AsyncSSH debug mesajları,
+   istisna metinleri, traceback'ler — kaçışlar), debug çıktısı. Saldırganın kendi SSH terminaline motorun yazdığı
+   çıktı ise ham kalır: bash ne basıyorsa o (ör. `echo -e '\e[31m'`); orası operatör ekranı değildir.
+   Faz 2 web paneli: Jinja2 `autoescape=True` zorunlu, saldırgan verisi `|safe`/`Markup` ile işaretlenmez.
 
 ---
 
@@ -272,6 +276,12 @@ mirage-of-code/
   (keyboard-interactive kapalı). Ölçümler ve farklar: `docs/fingerprint.md`.
 - Persona'nın `sshd_config`'i bu davranışla **tutarlı** olmalı: kötü yapılandırılmış sunucu →
   `PermitRootLogin yes`, `PasswordAuthentication yes`.
+- **MaxStartups** (persona `sshd_config`, varsayılan `10:30:100`): kimlik doğrulamamış bağlantı sayısı `start`'ı
+  aşınca yeni bağlantı `rate`%'den `full`'da %100'e doğrusal artan olasılıkla düşürülür (OpenSSH
+  `should_drop_connection()` formülü). Düşürülen bağlantıya banner yerine `Not allowed at this time\r\n` yazılıp
+  FIN ile kapatılır (ref-ubuntu'da ölçüldü). Ceza yok. Düşürmeler tek tek değil, 10 sn'lik özet olay olarak
+  loglanır (`mirage.connection.dropped`). `PerSourcePenalties` taklidi **Faz 2**'de config seçeneği olarak gelir,
+  **varsayılanı kapalı** (botları da keser, veri azalır).
 
 **İstemci bilgisi**
 - `client_version` (banner) loglanır. İstemci KEX listesi ve HASSH Faz 2.
@@ -576,6 +586,7 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 | `mirage.llm.blocked` | `reason` |
 | `mirage.injection.suspected` | `input`, `pattern` |
 | `mirage.log.truncated` | `tier` (`raw`/`normal`/`critical`), `limit_bytes` |
+| `mirage.connection.dropped` | oturumsuz özet: `counts` (`max_startups`/`max_connections` → sayı), `src_ips` (en çok 20), `interval_seconds` |
 | `cowrie.session.closed` | `duration` |
 
 ---
@@ -636,8 +647,9 @@ payload'lar (IOC), reddedilen istekler, sınıf + her kuralın sonucu ve gerekç
    `.gitignore`'da; repoda `config.example.yaml` bulunur.
 7. LLM'e giden prompt'a gerçek sistem bilgisi (Windows, Kali, WSL, Hyper-V, gerçek IP/kullanıcı) asla girmez —
    sadece persona. `sanitize_ref.py` izi kontrolü bunu persona tarafında güvenceye alır.
-8. **Saldırgan verisi terminale ham basılmaz** (`render.py`): ANSI/kontrol karakterleri görünür hâle getirilir;
-   aksi hâlde rapor okuyan analistin terminali manipüle edilebilir.
+8. **Saldırgan verisi operatör ekranına ham basılmaz** (`render.py`): rapor, konsol logging, debug çıktısı; ANSI/
+   kontrol karakterleri görünür hâle getirilir, aksi hâlde analistin terminali manipüle edilebilir. Web paneli
+   (Faz 2) HTML autoescape ile çalışır. Saldırganın kendi terminaline giden motor çıktısı bu kuralın dışındadır.
 9. **Kaynak tüketimi sınırlıdır:** girdi uzunluğu, overlay boyutu/dosya sayısı, log bayt sınırı, LLM bütçeleri,
    eşzamanlı bağlantı sayısı, oturum süreleri (hepsi config'den).
 10. Log'lardaki saldırgan verisi (IP vb.) kişisel veri sayılabilir (KVKK/GDPR); internete açılmadan önce saklama
@@ -798,6 +810,8 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 - SCP/SFTP yüklemelerini kabul edip örneği karantinaya alma (riskli, dikkatli tasarım).
 - Açık veri setlerini (CyberLab) honeypot'a **replay** ederek test.
 - Docker ile dağıtım, VPS'te internete açma, egress engelleme, log döndürme, KVKK politikası.
+- `PerSourcePenalties` taklidi: `server.per_source_penalties` config seçeneği, **varsayılan kapalı**.
+- Web paneli güvenliği: Jinja2 `autoescape=True`, saldırgan verisi asla `|safe`; CSP başlığı.
 
 ---
 
