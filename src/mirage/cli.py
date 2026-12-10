@@ -13,6 +13,7 @@ from mirage import __version__
 from mirage.config import ConfigError, MirageConfig, load_config
 from mirage.engine.router import Engine
 from mirage.persona.loader import PersonaError, load_persona
+from mirage.render import SafeFormatter
 from mirage.ssh.server import FingerprintError, Honeypot
 from mirage.storage.events import EventLog, LogLimits
 
@@ -67,7 +68,10 @@ def log_limits(cfg: MirageConfig) -> LogLimits:
 
 
 def _setup_logging(level: str) -> None:
-    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    handler = logging.StreamHandler()
+    # Records may contain attacker text (rule 8): always escape before the console.
+    handler.setFormatter(SafeFormatter("%(asctime)s %(levelname)s %(name)s: %(message)s"))
+    logging.basicConfig(level=level, handlers=[handler], force=True)
     # AsyncSSH is chatty at INFO (and logs usernames); keep it quiet unless debugging.
     logging.getLogger("asyncssh").setLevel(logging.DEBUG if level == "DEBUG" else logging.WARNING)
 

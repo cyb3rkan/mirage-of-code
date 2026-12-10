@@ -9,6 +9,7 @@ it reaches a terminal (architecture rule 8).
 
 from __future__ import annotations
 
+import logging
 import unicodedata
 
 _NAMED = {"\n": "\\n", "\r": "\\r", "\t": "\\t", "\\": "\\\\"}
@@ -53,3 +54,15 @@ def escape_terminal(text: str, *, keep_newlines: bool = False, max_len: int | No
     if max_len is not None and len(result) > max_len:
         result = result[:max_len] + ELLIPSIS
     return result
+
+
+class SafeFormatter(logging.Formatter):
+    """Logging formatter for the operator's console (architecture rule 8).
+
+    Log records can carry attacker data anywhere: AsyncSSH debug messages
+    (usernames, client versions), exception texts and tracebacks. The whole
+    formatted record is escaped, so no record can emit raw control characters.
+    """
+
+    def format(self, record: logging.LogRecord) -> str:
+        return escape_terminal(super().format(record), keep_newlines=True)

@@ -43,7 +43,10 @@ Erkan inceleyip öğrenir.
 6. Persona tek doğruluk kaynağıdır (hostname, kernel, IP, kullanıcılar, dosyalar, hata metinleri).
 7. Sanal dosya sistemi tamamen **bellek içinde**; saldırgan yolları **`PurePosixPath`** ile işlenir, asla gerçek
    bir yola çevrilmez.
-8. Saldırgan kaynaklı metin terminale sadece `render.py` üzerinden basılır (ANSI/kontrol karakterleri görünür).
+8. Operatör ekranına giden saldırgan kaynaklı **her** metin `render.py`'den geçer: `mirage report`, konsol
+   logging (`render.SafeFormatter`; AsyncSSH logları ve traceback'ler dahil), debug çıktısı. Saldırganın kendi SSH
+   terminaline giden motor çıktısı ham kalır (bash gerçekçiliği; orası operatör ekranı değil). Faz 2 web paneli:
+   şablonlarda HTML autoescape zorunlu, saldırgan verisi asla `|safe`/`Markup` ile işaretlenmez.
 9. LLM istemcisi: `httpx2.AsyncClient` + Ollama native API, satır tamponlu stream. Senkron istemci yok.
 
 ## Platform kuralları

@@ -47,3 +47,25 @@ def test_output_contains_no_escape_or_control_chars():
     out = escape_terminal(raw)
     assert "\x1b" not in out
     assert not any(ord(c) < 0x20 or 0x7F <= ord(c) <= 0x9F for c in out)
+
+
+def test_safe_formatter_escapes_messages_arguments_and_tracebacks():
+    import logging
+
+    from mirage.render import SafeFormatter
+
+    formatter = SafeFormatter("%(levelname)s %(message)s")
+    record = logging.LogRecord(
+        "asyncssh", logging.DEBUG, __file__, 1, "Auth for user %s", ("root\x1b]0;pwned\x07",), None
+    )
+    assert formatter.format(record) == "DEBUG Auth for user root\\x1b]0;pwned\\x07"
+    try:
+        raise ValueError("bad \x1b[2J input")
+    except ValueError:
+        import sys
+
+        record = logging.LogRecord("x", logging.ERROR, __file__, 1, "failed", (), sys.exc_info())
+    text = formatter.format(record)
+    assert "\x1b" not in text
+    assert "bad \\x1b[2J input" in text
+    assert "\n" in text  # tracebacks keep their lines
