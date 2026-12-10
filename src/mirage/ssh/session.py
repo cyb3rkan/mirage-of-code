@@ -25,6 +25,7 @@ from mirage.ssh.line_discipline import (
     Interrupt,
     Line,
     LineDiscipline,
+    Redraw,
 )
 
 if TYPE_CHECKING:
@@ -40,6 +41,7 @@ _EOF = object()
 BRACKETED_PASTE_ON = "\x1b[?2004h"
 BRACKETED_PASTE_OFF = "\x1b[?2004l\r"
 CLEAR_SCREEN = "\x1b[H\x1b[2J"
+INTERRUPT_ECHO = "^C" + BRACKETED_PASTE_OFF + BRACKETED_PASTE_ON + BRACKETED_PASTE_OFF + "\r\n"
 
 
 def _to_tty(text: str) -> str:
@@ -149,12 +151,20 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         if self._chan is not None and not self._chan.is_closing():
             self._chan.write(text.encode("utf-8"))
 
-    def _prompt(self) -> None:
+    def _prompt_text(self) -> str:
         persona = self._server.persona
         user = self._username
         cwd = "~"  # M1: always the home directory; the engine owns cwd from M2 on
         sigil = "#" if user == "root" else "$"
-        self._write_raw(f"{BRACKETED_PASTE_ON}{user}@{persona.hostname}:{cwd}{sigil} ")
+        return f"{user}@{persona.hostname}:{cwd}{sigil} "
+
+    def _prompt(self) -> None:
+        self._write_raw(BRACKETED_PASTE_ON + self._prompt_text())
+
+    def _redraw(self, action: Redraw) -> None:
+        """readline redisplay after a highlighted paste: back to the prompt line, plain text."""
+        line = action.text.replace("\n", "\r\n\r")
+        self._write_raw("\x1b[A" * action.lines_up + "\r" + self._prompt_text() + line)
 
     def _exit(self, status: int) -> None:
         if self._chan is not None and not self._chan.is_closing():
@@ -290,8 +300,11 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                     self._write_raw(CLEAR_SCREEN)
                     self._prompt()
                     self._write_raw(self._ld.buffer)
+                elif isinstance(action, Redraw):
+                    self._redraw(action)
                 elif isinstance(action, Interrupt):
-                    self._write_raw("^C\r\n" + BRACKETED_PASTE_OFF)
+                    # bash 5.3 on ref-ubuntu: ^C, paste mode off/on/off, new line
+                    self._write_raw(INTERRUPT_ECHO)
                     self._prompt()
                 elif isinstance(action, EndOfFile):
                     self._write_raw(BRACKETED_PASTE_OFF + "\r\nlogout\r\n")

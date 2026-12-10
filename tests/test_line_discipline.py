@@ -6,6 +6,7 @@ from mirage.ssh.line_discipline import (
     Interrupt,
     Line,
     LineDiscipline,
+    Redraw,
 )
 
 
@@ -52,7 +53,7 @@ def test_backspace_erases_and_is_counted():
     ld = LineDiscipline()
     actions, stats = ld.feed("lz\x7fs\r")
     assert lines(actions) == [Line("ls")]
-    assert "\b \b" in echoed(actions)
+    assert echoed(actions) == "lz\b\x1b[Ks\r\n"  # readline: BS + erase to end of line
     assert stats.backspaces == 1
 
 
@@ -70,6 +71,26 @@ def test_ctrl_c_cancels_line():
     assert ld.buffer == ""
     actions, _ = ld.feed("\r")
     assert lines(actions) == [Line("")]
+
+
+def test_ctrl_c_flushes_unread_input_of_the_same_chunk():
+    # ref-ubuntu: "sleep 5\x03" sent at once shows only ^C (tty ISIG flush)
+    ld = LineDiscipline()
+    actions, stats = ld.feed("sleep 5\x03")
+    assert actions == [Interrupt()]
+    assert stats.chars == 8
+    # typed key by key, the text is echoed first
+    ld2 = LineDiscipline()
+    ld2.feed("ab")
+    actions, _ = ld2.feed("\x03")
+    assert actions == [Interrupt()]
+
+
+def test_ctrl_c_flush_drops_queued_lines_too():
+    ld = LineDiscipline()
+    actions, stats = ld.feed("rm -rf /\r\x03")
+    assert lines(actions) == []
+    assert stats.chars == 10
 
 
 def test_ctrl_d_only_on_empty_line():
@@ -113,8 +134,22 @@ def test_bracketed_paste_marks_line_and_keeps_newlines():
     assert stats.paste is True
     assert lines(actions) == []  # pasted newlines do not execute until Enter
     assert ld.buffer == "echo a\necho b"
+    # bytes recorded on ref-ubuntu (bash 5.3): each pasted line in reverse video
+    assert echoed(actions) == "\x1b[7mecho a\x1b[27m\r\n\r\x1b[7mecho b\x1b[27m"
     actions, _ = ld.feed("\r")
+    assert actions[0] == Redraw(
+        "echo a\necho b", lines_up=1
+    )  # back to the prompt line, redraw plainly
     assert lines(actions) == [Line("echo a\necho b", pasted=True)]
+
+
+def test_typing_after_paste_redraws_once():
+    ld = LineDiscipline()
+    ld.feed("\x1b[200~ls\x1b[201~")
+    actions, _ = ld.feed(" -la")
+    assert actions[0] == Redraw("ls", lines_up=0)
+    assert Redraw("ls", lines_up=0) not in actions[1:]
+    assert ld.buffer == "ls -la"
 
 
 def test_typed_line_after_paste_is_not_pasted():
@@ -127,10 +162,14 @@ def test_typed_line_after_paste_is_not_pasted():
 def test_ctrl_u_and_ctrl_w():
     ld = LineDiscipline()
     ld.feed("cat /etc/passwd")
-    ld.feed("\x17")
+    actions, _ = ld.feed("\x17")
     assert ld.buffer == "cat "
-    ld.feed("\x15")
+    assert echoed(actions) == "\b" * 11 + "\x1b[K"
+    actions, _ = ld.feed("\x15")
     assert ld.buffer == ""
+    assert echoed(actions) == "\b" * 4 + "\x1b[K"  # ref: ^U on "ec" -> ^H^H ESC[K
+    actions, _ = ld.feed("\x15")
+    assert actions == []
 
 
 def test_ctrl_l_clears_screen():

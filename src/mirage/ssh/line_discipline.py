@@ -14,6 +14,10 @@ Behaviour modelled on bash + readline:
 - arrow keys and other escape sequences are swallowed (and counted),
 - bracketed paste (ESC[200~ ... ESC[201~) inserts text literally, including
   newlines, and marks the line as pasted.
+
+Echoed bytes follow readline 8.3 / bash 5.3 as recorded on ref-ubuntu
+(docs/fingerprint.md): erase is ``BS ESC[K``, pasted text is shown in reverse
+video and redrawn plainly (``Redraw``) when the next key arrives.
 """
 
 from __future__ import annotations
@@ -24,6 +28,9 @@ MAX_LINE = 8192
 _MAX_ESCAPE = 32
 PASTE_START = "\x1b[200~"
 PASTE_END = "\x1b[201~"
+ERASE_EOL = "\x1b[K"
+REVERSE_ON = "\x1b[7m"
+REVERSE_OFF = "\x1b[27m"
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,7 +64,15 @@ class ClearScreen:
     pass
 
 
-Action = Echo | Line | Interrupt | EndOfFile | Bell | ClearScreen
+@dataclass(frozen=True, slots=True)
+class Redraw:
+    """Redisplay prompt + ``text`` after a highlighted paste (cursor is ``lines_up`` below)."""
+
+    text: str
+    lines_up: int
+
+
+Action = Echo | Line | Interrupt | EndOfFile | Bell | ClearScreen | Redraw
 
 
 @dataclass(slots=True)
@@ -96,6 +111,7 @@ class LineDiscipline:
         self._in_paste = False
         self._pasted = False
         self._last_cr = False
+        self._region = False  # a highlighted paste waits to be redrawn
 
     @property
     def buffer(self) -> str:
@@ -104,10 +120,20 @@ class LineDiscipline:
     def reset(self) -> None:
         self._buf.clear()
         self._pasted = False
+        self._region = False
 
     def feed(self, text: str) -> tuple[list[Action], ChunkStats]:
         out = _Output()
         stats = ChunkStats(chars=len(text))
+        cut = text.rfind("\x03")
+        if cut > 0:
+            # The tty driver flushes unread input when ^C arrives (ISIG): keystrokes
+            # that came in the same chunk before ^C never reach readline (seen on
+            # ref-ubuntu: "sleep 5^C" shows only ^C). Count them, don't echo them.
+            self._count_only(text[:cut], stats)
+            self._esc = ""
+            self._in_paste = False
+            text = text[cut:]
         for ch in text:
             if self._esc:
                 self._escape(ch, out, stats)
@@ -121,6 +147,14 @@ class LineDiscipline:
                 self._last_cr = False
         out.flush()
         return out.actions, stats
+
+    @staticmethod
+    def _count_only(text: str, stats: ChunkStats) -> None:
+        stats.backspaces += sum(text.count(c) for c in "\x7f\x08")
+        stats.tabs += text.count("\t")
+        stats.arrows += sum(text.count(s) for s in ("\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"))
+        stats.paste = stats.paste or PASTE_START in text
+        stats.controls += sum(1 for c in text if c < " " and c not in "\x7f\x08\t\r\n\x1b")
 
     # --- escape sequences ---------------------------------------------------------
 
@@ -147,9 +181,12 @@ class LineDiscipline:
         if seq == PASTE_START:
             self._in_paste = True
             stats.paste = True
+            out.write(REVERSE_ON)
         elif seq == PASTE_END:
             self._in_paste = False
+            self._region = True
             stats.paste = True
+            out.write(REVERSE_OFF)
         elif seq[-1] in "ABCD":
             stats.arrows += 1
 
@@ -162,13 +199,17 @@ class LineDiscipline:
             if ch == "\n" and self._last_cr:
                 return
             self._last_cr = ch == "\r"
-            self._insert("\n", "\r\n", out)
+            # readline highlights each pasted line separately
+            self._insert("\n", REVERSE_OFF + "\r\n\r" + REVERSE_ON, out)
         elif ch == "\t" or ch >= " ":
             self._insert(ch, ch, out)
 
     # --- typed keys ---------------------------------------------------------------
 
     def _key(self, ch: str, out: _Output, stats: ChunkStats) -> None:
+        if self._region and not (ch == "\n" and self._last_cr):
+            self._region = False
+            out.add(Redraw(self.buffer, lines_up=self._buf.count("\n")))
         if ch in "\r\n":
             if ch == "\n" and self._last_cr:
                 return  # second half of CR LF
@@ -180,7 +221,7 @@ class LineDiscipline:
             stats.backspaces += 1
             if self._buf:
                 self._buf.pop()
-                out.write("\b \b")
+                out.write("\b" + ERASE_EOL)
         elif ch == "\x03":
             stats.controls += 1
             out.add(Interrupt())
@@ -194,7 +235,8 @@ class LineDiscipline:
             out.add(Bell())
         elif ch == "\x15":  # Ctrl+U
             stats.controls += 1
-            out.write("\b \b" * len(self._buf))
+            if self._buf:
+                out.write("\b" * len(self._buf) + ERASE_EOL)
             self.reset()
         elif ch == "\x17":  # Ctrl+W
             stats.controls += 1
@@ -222,4 +264,5 @@ class LineDiscipline:
         while self._buf and self._buf[-1] != " ":
             self._buf.pop()
             n += 1
-        out.write("\b \b" * n)
+        if n:
+            out.write("\b" * n + ERASE_EOL)
