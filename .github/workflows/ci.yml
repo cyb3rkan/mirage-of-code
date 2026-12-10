@@ -23,6 +23,32 @@ jobs:
         with:
           persist-credentials: false
 
+      # Linux is the production platform: provide the native libraries AsyncSSH
+      # loads with ctypes, so the honeypot offers exactly the persona's KEX/MAC
+      # lists (sntrup761 -> liboqs, umac -> libnettle). liboqs is not packaged
+      # by Ubuntu, so it is built from a pinned commit.
+      - name: Install libnettle and liboqs build tools (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nettle-dev cmake ninja-build
+
+      - name: Build liboqs (Linux)
+        if: runner.os == 'Linux'
+        env:
+          LIBOQS_COMMIT: 53cad902c0e2b9104de2497c0cf2c86d1f6a2b83 # 0.17.0
+        run: |
+          git init -q "$RUNNER_TEMP/liboqs"
+          cd "$RUNNER_TEMP/liboqs"
+          git fetch -q --depth 1 https://github.com/open-quantum-safe/liboqs "$LIBOQS_COMMIT"
+          git checkout -q FETCH_HEAD
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+            -DBUILD_SHARED_LIBS=ON -DOQS_BUILD_ONLY_LIB=ON -DCMAKE_INSTALL_PREFIX=/usr/local
+          cmake --build build
+          sudo cmake --install build
+          sudo ldconfig
+          nm -D /usr/local/lib/liboqs.so | grep -q OQS_KEM_ntruprime_sntrup761_keypair
+
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
         with:
