@@ -377,5 +377,15 @@ class SessionFS:
         for key in [k for k in self._over_children if k.startswith(prefix)]:
             del self._over_children[key]
         self._over_children.pop(physical, None)
-        self._over[physical] = None
-        self._opaque.add(physical)
+        if physical in self.base.nodes and not self._shadowed(physical):
+            # Hides a persona path. Bounded: at most one whiteout per base path.
+            self._over[physical] = None
+            self._opaque.add(physical)
+        else:
+            # Only ever existed in the overlay: forget it completely, so that a
+            # create/remove loop cannot grow the overlay past its limits.
+            self._over.pop(physical, None)
+            self._opaque.discard(physical)
+            siblings = self._over_children.get(parent_of(physical))
+            if siblings is not None:
+                siblings.discard(name_of(physical))

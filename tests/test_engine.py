@@ -404,3 +404,28 @@ def test_unknown_accepted_user_gets_a_home(engine):
     assert sh.state.cwd == "/home/admin"
     assert sh.prompt().endswith("admin@web-prod-02:~$ ")
     assert isinstance(sh.state.fs, SessionFS)
+
+
+async def test_create_remove_loop_does_not_grow_the_overlay(engine):
+    sh = shell(engine)
+    for i in range(50):  # the overlay allows 10 files
+        result = await run(sh, f"touch /tmp/f{i} && rm /tmp/f{i}")
+        assert result.exit_status == 0, result.text
+    fs = sh.state.fs
+    assert fs._over == {}
+    assert fs._opaque == set()
+    assert fs._over_children.get("/tmp", set()) == set()
+    await run(sh, "rm /etc/hostname")
+    assert fs._over == {"/etc/hostname": None}  # persona paths need a whiteout
+
+
+async def test_exports_and_aliases_are_bounded(engine):
+    sh = shell(engine)
+    names = " ".join(f"V{i}" for i in range(400))
+    await run(sh, f"export {names}")
+    assert len(sh.state.env) + len(sh.state.variables) <= 256
+    for i in range(200):
+        await run(sh, f"alias a{i}=" + "x" * 100)
+    assert len(sh.state.aliases) <= 128
+    result = await run(sh, "alias a/b=ls")
+    assert result.stderr == "-bash: alias: `a/b': invalid alias name\n"

@@ -12,6 +12,7 @@ from mirage.persona.loader import Persona, User
 Mode = Literal["interactive", "login", "exec"]
 MAX_VAR_BYTES = 8192
 MAX_VARS = 256
+MAX_ALIASES = 128
 HISTSIZE = 1000  # Ubuntu's bashrc
 
 # Aliases defined by Ubuntu's /root/.bashrc (= /usr/share/base-files/dot.bashrc on
@@ -105,6 +106,19 @@ class ShellState:
             self.env[name] = value
         else:
             self.variables[name] = value
+
+    def declare_exported(self, name: str) -> None:
+        """``export NAME`` for a name without a value (same cap as set_var)."""
+        if name in self.env:
+            return
+        if len(self.env) + len(self.variables) >= MAX_VARS:
+            return
+        self.env[name] = None
+
+    def set_alias(self, name: str, value: str) -> None:
+        if name not in self.aliases and len(self.aliases) >= MAX_ALIASES:
+            return
+        self.aliases[name] = value[:MAX_VAR_BYTES]
 
     def error_prefix(self) -> str:
         """How bash prefixes its own error messages in this kind of shell.

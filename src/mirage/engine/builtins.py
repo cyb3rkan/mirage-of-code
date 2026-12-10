@@ -10,6 +10,8 @@ from mirage.engine.state import Out, ShellState
 from mirage.engine.vfs import FSError, SessionFS, join, normalize
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+# bash legal_alias_name(): no shell metacharacters, quotes, expansions or slash
+_ALIAS_FORBIDDEN = frozenset("|&;()<> \t\n'\"\\`$/=")
 KEYWORDS = frozenset(
     [
         "if",
@@ -190,7 +192,7 @@ def export(state: ShellState, args: list[str], out: Out) -> int:
         elif name in state.variables:
             state.set_var(name, state.variables[name], export=True)
         else:
-            state.env.setdefault(name, None)
+            state.declare_exported(name)
     return status
 
 
@@ -261,7 +263,11 @@ def alias(state: ShellState, args: list[str], out: Out) -> int:
     for arg in args:
         name, sep, value = arg.partition("=")
         if sep:
-            state.aliases[name] = value
+            if not name or any(c in _ALIAS_FORBIDDEN for c in name):
+                state.bash_error(out, f"alias: `{name}': invalid alias name")
+                status = 1
+                continue
+            state.set_alias(name, value)
         elif name in state.aliases:
             out.out(f"alias {name}={_quote_alias(state.aliases[name])}\n")
         else:
