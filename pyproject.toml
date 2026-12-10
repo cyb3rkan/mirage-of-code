@@ -1,7 +1,7 @@
 [project]
 name = "mirage"
 version = "0.1.0"
-description = "Add your description here"
+description = "LLM-assisted, medium/high-interaction SSH honeypot with explainable attacker classification"
 readme = "README.md"
 authors = [
     { name = "cyb3rkan", email = "git.erkansahin@gmail.com" }
@@ -9,14 +9,14 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "asyncssh>=2.24.2",
-    "openai>=3.60.0",
+    "httpx>=0.29.0",
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
     "typer>=0.29.3",
 ]
 
 [project.scripts]
-mirage = "mirage:main"
+mirage = "mirage.cli:app"
 
 [build-system]
 requires = ["uv_build>=0.13.10,<0.14.0"]
@@ -24,7 +24,37 @@ build-backend = "uv_build"
 
 [dependency-groups]
 dev = [
+    "paramiko>=5.1.0",
     "pytest>=9.2.0",
     "pytest-asyncio>=1.5.0",
     "ruff>=0.17.6",
 ]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+src = ["src", "tests", "scripts"]
+
+[tool.ruff.lint]
+select = [
+    "E", "W",   # pycodestyle
+    "F",        # pyflakes
+    "I",        # isort
+    "UP",       # pyupgrade
+    "B",        # bugbear
+    "SIM",      # simplify
+    "ASYNC",    # blocking calls inside async code
+    "S",        # bandit: flags subprocess/eval/exec etc. (security rule 1)
+    "RUF",
+]
+
+[tool.ruff.lint.per-file-ignores]
+# Tests use assert, throwaway credentials, all-interface binds (to test their rejection)
+# and Turkish attacker input (dotless ı etc.).
+"tests/**" = ["S101", "S104", "S105", "S106", "RUF001"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+addopts = "-ra --strict-markers"

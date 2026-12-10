@@ -1,0 +1,222 @@
+"""Configuration models and YAML loading.
+
+All runtime settings come from ``config.yaml`` (see ``config.example.yaml``).
+Defaults below are the documented safe defaults from docs/SPEC.md. Values that
+must never be hard-coded in code (credentials, LLM model name, canary) have no
+usable default and must be set in the config file.
+"""
+
+from __future__ import annotations
+
+import ipaddress
+import re
+from pathlib import Path
+from typing import Literal
+
+import yaml
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    ValidationError,
+    field_validator,
+    model_validator,
+)
+
+CANARY_PLACEHOLDER = "CHANGE-ME"
+MIN_CANARY_LENGTH = 16
+
+# Go-style durations accepted by Ollama's keep_alive ("30m", "1h30m", "-1", "0").
+_KEEP_ALIVE_RE = re.compile(r"^-?\d+$|^(\d+(\.\d+)?(ns|us|µs|ms|s|m|h))+$")
+# Persona names become directory names: keep them to a safe slug.
+_PERSONA_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]{0,63}$")
+
+
+class ConfigError(Exception):
+    """The configuration file is missing or invalid."""
+
+
+class _Section(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+
+class ServerConfig(_Section):
+    host: str = "127.0.0.1"
+    port: int = Field(default=2222, ge=0, le=65535)  # 0 = ephemeral port (tests)
+    allow_non_loopback: bool = False
+    sensor: str = Field(default="mirage-01", min_length=1, max_length=64)
+    host_key_dir: Path = Path("data/host_keys")
+
+    @field_validator("host")
+    @classmethod
+    def _host_is_ip(cls, value: str) -> str:
+        try:
+            ipaddress.ip_address(value)
+        except ValueError as exc:
+            raise ValueError(f"must be an IP address, got {value!r}") from exc
+        return value
+
+    @model_validator(mode="after")
+    def _loopback_unless_allowed(self) -> ServerConfig:
+        if not ipaddress.ip_address(self.host).is_loopback and not self.allow_non_loopback:
+            raise ValueError(
+                f"binding to {self.host} exposes the honeypot to the network; "
+                "set server.allow_non_loopback: true to do this deliberately"
+            )
+        return self
+
+
+class Credential(_Section):
+    username: str = Field(min_length=1, max_length=64)
+    password: str = Field(max_length=256)
+
+
+class AuthConfig(_Section):
+    policy: Literal["list", "list_or_common", "nth_attempt"] = "list"
+    credentials: tuple[Credential, ...] = ()
+    nth_attempt: int = Field(default=3, ge=1, le=100)
+    fail_delay_seconds: float = Field(default=2.0, ge=0, le=30)
+    fail_delay_jitter_seconds: float = Field(default=0.5, ge=0, le=10)
+    max_auth_tries: int = Field(default=6, ge=1, le=100)
+
+
+class PersonaConfig(_Section):
+    name: str = "web-prod-02"
+    directory: Path = Path("data/personas")
+
+    @field_validator("name")
+    @classmethod
+    def _safe_name(cls, value: str) -> str:
+        if not _PERSONA_NAME_RE.fullmatch(value):
+            raise ValueError("must be a lowercase slug (a-z, 0-9, '.', '_', '-')")
+        return value
+
+    @property
+    def path(self) -> Path:
+        return self.directory / self.name
+
+
+class LLMConfig(_Section):
+    base_url: str = "http://localhost:11434"
+    model: str | None = None  # None disables the LLM fallback
+    canary: SecretStr | None = None
+    timeout_seconds: float = Field(default=30, gt=0, le=600)
+    num_ctx: int = Field(default=4096, ge=512, le=262_144)
+    num_predict: int = Field(default=150, ge=1, le=4096)
+    temperature: float = Field(default=0.2, ge=0, le=2)
+    keep_alive: str = "30m"
+    think: bool = False
+    stream_flush_chars: int = Field(default=512, ge=64, le=8192)
+    max_concurrent_calls: int = Field(default=1, ge=1, le=8)
+    session_call_budget: int = Field(default=20, ge=0)
+    session_token_budget: int = Field(default=8000, ge=0)
+    history_turns: int = Field(default=8, ge=0, le=100)
+
+    @field_validator("base_url")
+    @classmethod
+    def _http_url(cls, value: str) -> str:
+        if not value.startswith(("http://", "https://")):
+            raise ValueError("must start with http:// or https://")
+        return value.rstrip("/")
+
+    @field_validator("keep_alive")
+    @classmethod
+    def _duration(cls, value: str) -> str:
+        if not _KEEP_ALIVE_RE.fullmatch(value):
+            raise ValueError("must be a duration like '30m', '1h', '0' or '-1'")
+        return value
+
+    @model_validator(mode="after")
+    def _canary_when_enabled(self) -> LLMConfig:
+        if self.model is None:
+            return self
+        if self.canary is None:
+            raise ValueError("llm.canary is required when llm.model is set")
+        canary = self.canary.get_secret_value()
+        if CANARY_PLACEHOLDER in canary:
+            raise ValueError("llm.canary still contains the placeholder; generate a random value")
+        if len(canary) < MIN_CANARY_LENGTH:
+            raise ValueError(f"llm.canary must be at least {MIN_CANARY_LENGTH} characters")
+        return self
+
+    @property
+    def enabled(self) -> bool:
+        return self.model is not None
+
+
+class LimitsConfig(_Section):
+    max_connections: int = Field(default=50, ge=1)
+    idle_timeout_seconds: float = Field(default=180, gt=0)
+    session_timeout_seconds: float = Field(default=1800, gt=0)
+    max_input_length: int = Field(default=1024, ge=16)
+    max_log_bytes_per_session: int = Field(default=5_000_000, ge=10_000)
+    overlay_max_bytes: int = Field(default=1_000_000, ge=0)
+    overlay_max_files: int = Field(default=200, ge=0)
+    llm_arg_heuristic_chars: int = Field(default=200, ge=1)
+
+
+class LoggingConfig(_Section):
+    event_log: Path = Path("data/logs/mirage.json")
+    level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+
+
+class MirageConfig(_Section):
+    server: ServerConfig = ServerConfig()
+    auth: AuthConfig = AuthConfig()
+    persona: PersonaConfig = PersonaConfig()
+    llm: LLMConfig = LLMConfig()
+    limits: LimitsConfig = LimitsConfig()
+    logging: LoggingConfig = LoggingConfig()
+
+    def with_base_dir(self, base: Path) -> MirageConfig:
+        """Return a copy whose relative paths are resolved against ``base``."""
+
+        def resolve(p: Path) -> Path:
+            return p if p.is_absolute() else base / p
+
+        return self.model_copy(
+            update={
+                "server": self.server.model_copy(
+                    update={"host_key_dir": resolve(self.server.host_key_dir)}
+                ),
+                "persona": self.persona.model_copy(
+                    update={"directory": resolve(self.persona.directory)}
+                ),
+                "logging": self.logging.model_copy(
+                    update={"event_log": resolve(self.logging.event_log)}
+                ),
+            }
+        )
+
+
+def load_config(path: Path | str) -> MirageConfig:
+    """Load and validate a YAML config file.
+
+    Relative paths inside the file are resolved against the file's directory,
+    so the result does not depend on the current working directory.
+    """
+    path = Path(path)
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError as exc:
+        raise ConfigError(f"config file not found: {path}") from exc
+    except OSError as exc:
+        raise ConfigError(f"cannot read config file {path}: {exc}") from exc
+
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        raise ConfigError(f"invalid YAML in {path}: {exc}") from exc
+
+    if data is None:
+        data = {}
+    if not isinstance(data, dict):
+        raise ConfigError(f"{path}: top level must be a mapping")
+
+    try:
+        config = MirageConfig.model_validate(data)
+    except ValidationError as exc:
+        raise ConfigError(f"invalid configuration in {path}:\n{exc}") from exc
+
+    return config.with_base_dir(path.resolve().parent)

@@ -1,0 +1,67 @@
+# mirage-of-code example configuration.
+# Copy to config.yaml (git-ignored) and edit:  Copy-Item config.example.yaml config.yaml
+# Relative paths are resolved against the directory of this file.
+# Full description of every option: docs/SPEC.md
+
+server:
+  host: 127.0.0.1            # loopback only by default
+  port: 2222
+  # Binding to anything other than loopback (e.g. 0.0.0.0) exposes the honeypot to
+  # the network. On Windows this includes the LAN; do NOT allow it on public networks
+  # in Windows Defender Firewall. Must be enabled deliberately:
+  allow_non_loopback: false
+  sensor: mirage-01          # sensor name written to every event
+  host_key_dir: data/host_keys
+
+auth:
+  # list            -> only the credentials below are accepted
+  # list_or_common  -> the credentials below + a list of common weak pairs
+  # nth_attempt     -> accept the Nth attempt from the same source IP (Cowrie-like)
+  policy: list
+  credentials:
+    - username: root
+      password: "123456"
+    - username: admin
+      password: admin
+  nth_attempt: 3
+  fail_delay_seconds: 2.0      # OpenSSH/PAM-like delay after a failed password
+  fail_delay_jitter_seconds: 0.5
+  max_auth_tries: 6
+
+persona:
+  name: web-prod-02
+  directory: data/personas
+
+llm:
+  base_url: http://localhost:11434   # Ollama native API
+  # Model selected in M3 from the M0 benchmark. Leave null to disable the LLM fallback.
+  model: null                        # e.g. qwen3:4b or qwen2.5-coder:3b
+  # Random per-installation string embedded in the system prompt; if it ever appears
+  # in model output, the output is discarded. Required when model is set.
+  # Generate one: uv run python -c "import secrets; print(secrets.token_urlsafe(24))"
+  canary: CHANGE-ME
+  timeout_seconds: 30
+  num_ctx: 4096
+  num_predict: 150
+  temperature: 0.2
+  keep_alive: 30m
+  think: false
+  stream_flush_chars: 512      # flush a partial line through the filter after this many chars
+  max_concurrent_calls: 1
+  session_call_budget: 20
+  session_token_budget: 8000
+  history_turns: 8
+
+limits:
+  max_connections: 50
+  idle_timeout_seconds: 180
+  session_timeout_seconds: 1800
+  max_input_length: 1024
+  max_log_bytes_per_session: 5000000
+  overlay_max_bytes: 1000000
+  overlay_max_files: 200
+  llm_arg_heuristic_chars: 200
+
+logging:
+  event_log: data/logs/mirage.json
+  level: INFO

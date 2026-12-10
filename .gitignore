@@ -11,3 +11,15 @@ wheels/
 
 # IDE
 .idea/
+
+# Tool caches
+.pytest_cache/
+.ruff_cache/
+
+# Local config and secrets (config.example.yaml is committed)
+config.yaml
+
+# Runtime data: host keys, logs, unsanitized reference data
+data/host_keys/
+data/logs/
+data/raw/
