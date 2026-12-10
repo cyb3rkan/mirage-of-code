@@ -186,7 +186,7 @@ mirage-of-code/
 │   ├── host_keys/             # .gitignore
 │   └── logs/                  # .gitignore
 ├── scripts/
-│   ├── bench_llm.py           # M0: model ölçümü (bağımsız, httpx)
+│   ├── bench_llm.py           # M0: model ölçümü (bağımsız, httpx2)
 │   ├── collect_ref.sh         # ref-ubuntu'da çalışır, çıktı toplar
 │   ├── sanitize_ref.py        # toplanan çıktıyı maskeler + Hyper-V izi kontrolü
 │   ├── pregen.py              # M3: hafif ön üretim
@@ -217,7 +217,7 @@ mirage-of-code/
 | Paket | Kullanım | Faz |
 |---|---|---|
 | `asyncssh` | SSH sunucusu | 1 |
-| `httpx` | Ollama native API (`/api/chat`, streaming); ileride Canarytokens | 1 |
+| `httpx2` | Ollama native API (`/api/chat`, streaming); ileride Canarytokens | 1 |
 | `pydantic` | config ve veri modelleri | 1 |
 | `pyyaml` | config / persona | 1 |
 | `typer` | CLI | 1 |
@@ -230,8 +230,12 @@ mirage-of-code/
 | `mitreattack-python` | ATT&CK eşleme | 2 |
 | `fastapi`, `uvicorn`, `jinja2` + asciinema-player | web paneli, oturum oynatma | 2 |
 
-- **`openai` paketi kaldırılır** (M0). LLM istemcisi `httpx` ile Ollama native API'sidir; böylece `num_ctx`,
+- **`openai` paketi kaldırılır** (M0). LLM istemcisi `httpx2` ile Ollama native API'sidir; böylece `num_ctx`,
   `keep_alive` ve `think` istek başına kontrol edilir.
+- **`httpx2` (pydantic/httpx2), `encode/httpx` değil.** `encode/httpx` ≤ 0.29.0 sıkıştırılmış yanıtları her
+  ağ okumasında sınırsız açar (decompression amplification). Aynı kod `httpx2`'de GHSA-8xx6-hgc6-gc2m /
+  CVE-2026-84382 olarak 2.12.0'da düzeltildi; upstream'de düzeltme yok. OpenAI ve Anthropic SDK'ları da `httpx2`
+  kullanıyor. API aynı, import adı `httpx2`. Alt sınır `>=2.18.1` (bilinen tüm `httpx2` açıkları kapalı).
 - Harici araçlar (Python bağımlılığı değil): `ssh-audit`, `nmap` (Kali'de).
 
 ---
@@ -309,7 +313,7 @@ mirage-of-code/
 **Limitler (config'den)**
 - Boşta kalma zaman aşımı (varsayılan 180 sn), toplam oturum süresi (varsayılan 30 dk).
 - Eşzamanlı bağlantı sınırı (varsayılan 50); fazlası bağlantıda reddedilir.
-- Oturum başına log bayt sınırı (varsayılan 5 MB); aşılırsa ham girdi olayları kesilir, `mirage.log.truncated` bir kez yazılır.
+- Oturum başına **kademeli** log bayt sınırı (ayrıntı: §6).
 
 ### 5.2 Persona (`data/personas/<ad>/`, `persona/loader.py`)
 
@@ -452,7 +456,7 @@ Persona `outputs/index.yaml` + `files/` + handler'lar + şablon alanları. Exit 
 (ör. olmayan dosyaya `cat` → ref-ubuntu'dan alınmış hata mesajı + 1).
 
 #### 5.3.4 LLM motoru (`llm.py`, `prompts.py`) — son çare
-- **İstemci:** `httpx.AsyncClient` ile Ollama native **`POST /api/chat`**. Senkron istemci kullanılmaz (event
+- **İstemci:** `httpx2.AsyncClient` ile Ollama native **`POST /api/chat`**. Senkron istemci kullanılmaz (event
   loop kilitlenir, tüm oturumlar donar).
 - İstek başına kontrol edilen alanlar (hepsi config'den; API ayrıntılarını resmi dokümandan doğrula):
   - `stream: true`,
@@ -492,7 +496,7 @@ Persona `outputs/index.yaml` + `files/` + handler'lar + şablon alanları. Exit 
 - Model **M0'da ölçülür, M3'te seçilir** (aday: `qwen3:4b`, `qwen2.5-coder:3b`). Seçim config'de, kodda sabit değil.
 
 #### 5.3.5 Model ölçümü (`scripts/bench_llm.py`, M0)
-- Bağımsız script (uygulama koduna bağlı değil), `httpx` + native `/api/chat`.
+- Bağımsız script (uygulama koduna bağlı değil), `httpx2` + native `/api/chat`.
 - Parametreler: `--models qwen3:4b,qwen2.5-coder:3b` (liste, genişletilebilir), `--host`, `--runs`, `--num-ctx`,
   `--num-predict`, `--out results.csv`.
 - Örnek persona-benzeri system prompt + temsilî komutlar (`lsblk`, `docker ps`, `cat /var/log/nginx/error.log`,
@@ -532,7 +536,18 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 - Ortak alanlar: `eventid`, `timestamp` (ISO-8601 UTC, mikro saniye), `session`, `src_ip`, `src_port`,
   `dst_ip`, `dst_port`, `sensor`; kanal olaylarında `channel_id`.
 - Saldırgan verisi JSON'a `json.dumps` ile yazılır (log injection yok); terminalde gösterim `render.py` ile.
-- Oturum başına log bayt sınırı (5.1).
+- **Kademeli oturum log limiti** — log'u şişiren saldırgan önce en az değerli veriyi kaybeder:
+
+  | Kademe | Olaylar | Sınır (config, varsayılan) |
+  |---|---|---|
+  | `always` | `cowrie.session.connect`, `cowrie.session.closed` | yok, her zaman yazılır |
+  | `critical` | `cowrie.login.*`, `cowrie.command.input`, `cowrie.session.file_download`, `mirage.ioc.decoded` | ayrı sayaç, `log_critical_limit_bytes` (10 MB) |
+  | `normal` | diğer her şey (`mirage.command.output`, `mirage.llm.*`, kanal/istek olayları...) | genel sayaç, `log_session_limit_bytes` (5 MB) |
+  | `raw` | `mirage.input.raw`, `cowrie.client.size` | genel sayaç, `log_raw_limit_bytes` (1 MB) |
+
+  `raw` ve `normal` aynı genel sayacı paylaşır: sayaç 1 MB'ı geçince ham girdi, 5 MB'ı geçince çıktı ve diğer
+  normal olaylar düşer. Her kademe için **bir kez** `mirage.log.truncated` (`tier`, `limit_bytes`) yazılır.
+  Kural: `raw ≤ session ≤ critical`. Oturum kapanınca sayaçlar serbest bırakılır.
 
 | eventid | Ek alanlar |
 |---|---|
@@ -554,7 +569,7 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 | `mirage.llm.call` | `model`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms`, `cached` |
 | `mirage.llm.blocked` | `reason` |
 | `mirage.injection.suspected` | `input`, `pattern` |
-| `mirage.log.truncated` | `limit_bytes` |
+| `mirage.log.truncated` | `tier` (`raw`/`normal`/`critical`), `limit_bytes` |
 | `cowrie.session.closed` | `duration` |
 
 ---
@@ -654,7 +669,7 @@ Her milestone sonunda Türkçe özet + commit (push yok), Erkan'ın onayı bekle
 - Belge `CLAUDE.md` + `docs/SPEC.md` olarak bölündü.
 
 ### M0 — İskelet, CI, ölçüm
-- Bağımlılık değişikliği: `openai` kaldır, `httpx` ekle; `paramiko` dev grubuna.
+- Bağımlılık değişikliği: `openai` kaldır, `httpx2` ekle; `paramiko` dev grubuna.
 - `config.py` (pydantic modelleri: server, auth, persona, llm, limits, logging) + `config.example.yaml`.
 - `models.py` ortak tipler; `storage/events.py` (JSONL yazar, async-güvenli); `render.py`.
 - `cli.py`: `mirage serve`, `mirage report` (henüz boş), `mirage --version`.
@@ -679,7 +694,7 @@ Her milestone sonunda Türkçe özet + commit (push yok), Erkan'ın onayı bekle
   prompt; satır geri yazılır (motor henüz yok).
 - Kanal tipi, PTY, terminal bilgisi, pencere boyutu, istemci banner'ı, ham girdi zamanlamaları loglanır.
 - Port yönlendirme / env / agent / X11 istekleri reddedilip loglanır; SCP/SFTP denemeleri loglanıp reddedilir;
-  boşta kalma/oturum süresi zaman aşımı; bağlantı sınırı; log bayt sınırı.
+  boşta kalma/oturum süresi zaman aşımı; bağlantı sınırı; kademeli log limiti.
 - **Kabul:**
   - Kali'den `ssh -p 2222 root@127.0.0.1` ile girilir, yazılan satır geri gelir, `exit` kapatır.
   - `ssh -p 2222 root@127.0.0.1 'uname -a; id'` exec olarak loglanır ve kanal kapanır.
@@ -710,7 +725,7 @@ Her milestone sonunda Türkçe özet + commit (push yok), Erkan'ın onayı bekle
   - Motor testleri SSH olmadan çalışır.
 
 ### M3 — LLM yedeği + guardrail'ler + ön üretim
-- `LLMBackend` Protocol (stream), Ollama native uygulaması (`httpx`), `FakeLLM`; prompt düzeni; oturum içi önbellek.
+- `LLMBackend` Protocol (stream), Ollama native uygulaması (`httpx2`), `FakeLLM`; prompt düzeni; oturum içi önbellek.
 - Satır tamponlu streaming (512 karakter sınırı, canary penceresi, ilk satır tutma).
 - Semaphore, timeout, bütçeler, `num_predict`, çıktı filtresi, canary, injection tespiti loglama.
 - M0 ölçümüne göre model seçimi (Erkan).
@@ -812,7 +827,7 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 | Ubuntu 26.04 LTS persona tabanı | Erkan'ın tercihi; ref-ubuntu bu sürüm |
 | Geliştirme Windows + PyCharm'da, üretim Linux; CI iki platformda | Erkan'ın ortamı; platform bağımsız kod |
 | Kali (WSL) saldırgan makine | Gerçekçi istemci testleri ve fingerprint ölçümü |
-| LLM istemcisi `httpx` + Ollama native `/api/chat`; `openai` paketi yok | `num_ctx`, `keep_alive`, `think` istek başına kontrol |
+| LLM istemcisi `httpx2` + Ollama native `/api/chat`; `openai` paketi yok | `num_ctx`, `keep_alive`, `think` istek başına kontrol; `httpx2` decompression açığı düzeltilmiş fork |
 | Persona: kötü yapılandırılmış KVM VPS (virtio, `52:54:00`, Xeon/EPYC, şifreyle root) | Tutarlı sanallaştırma hikâyesi; ref-ubuntu Hyper-V izleri maskelenir |
 | LLM çıktısı Faz 1'de satır tamponlu stream; 512 karakter sınırı | Gecikmeyi gizler, filtre yine çalışır |
 | Hafif ön üretim M3'te; `num_predict` ~150 | Çalışma anında LLM'e nadiren gitmek |
@@ -846,7 +861,7 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 | K5 | Hyper-V izleri, KVM hikâyesi | 5.2, 9 |
 | K6 | Port yönlendirme, env, agent, X11 | 5.1, 6, 8.3 |
 | T1 | LLM bütçesi, streaming, ön üretim | 5.3.4, 5.3.5, M0, M3 |
-| T2 | httpx + native Ollama API | 4, 5.3.4 |
+| T2 | httpx2 + native Ollama API | 4, 5.3.4 |
 | T3 | Bot payload sözdizimi, base64, bashlex | 5.3.2, M2 |
 | T4 | Handler'lar, `index.yaml` | 5.2, 5.3.3 |
 | T5 | uutils / sudo-rs hata mesajları | 5.2, 9 |

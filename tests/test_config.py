@@ -115,3 +115,18 @@ def test_config_is_immutable():
     cfg = MirageConfig()
     with pytest.raises(Exception, match="frozen"):
         cfg.server.port = 22  # type: ignore[misc]
+
+
+def test_default_log_limits_are_tiered():
+    limits = MirageConfig().limits
+    assert (
+        limits.log_raw_limit_bytes
+        < limits.log_session_limit_bytes
+        < limits.log_critical_limit_bytes
+    )
+
+
+def test_log_limits_must_be_ordered(tmp_path):
+    text = "limits:\n  log_raw_limit_bytes: 6000000\n  log_session_limit_bytes: 5000000\n"
+    with pytest.raises(ConfigError, match="log_raw_limit_bytes <= log_session_limit_bytes"):
+        load_config(write(tmp_path, text))

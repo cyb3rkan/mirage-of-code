@@ -6,13 +6,24 @@ can never break the line structure.
 
 Writes are serialized with an ``asyncio.Lock`` and the blocking file I/O runs
 in a worker thread, so a slow disk never stalls the event loop.
+
+Per-session byte limits are tiered (docs/SPEC.md §6), so a flooding attacker
+loses the least valuable data first:
+
+- ``ALWAYS``   session connect/closed: always written.
+- ``CRITICAL`` logins, command lines, IOCs: own, higher budget.
+- ``NORMAL``   everything else (outputs, LLM calls, channel info): general budget.
+- ``RAW``      keystroke timing, window size: dropped first, when the general
+  budget passes the lower raw limit.
 """
 
 from __future__ import annotations
 
 import asyncio
 import json
+from dataclasses import dataclass, field
 from datetime import UTC, datetime
+from enum import StrEnum
 from pathlib import Path
 from types import TracebackType
 from typing import Any, BinaryIO, Self
@@ -23,8 +34,54 @@ COMMON_FIELDS = frozenset(
     {"eventid", "timestamp", "session", "src_ip", "src_port", "dst_ip", "dst_port", "sensor"}
 )
 
-# Events that are always written, even after a session hit its byte limit.
-ALWAYS_KEPT = frozenset({EventId.SESSION_CONNECT, EventId.SESSION_CLOSED})
+
+class Tier(StrEnum):
+    ALWAYS = "always"
+    CRITICAL = "critical"
+    NORMAL = "normal"
+    RAW = "raw"
+
+
+EVENT_TIERS: dict[str, Tier] = {
+    EventId.SESSION_CONNECT: Tier.ALWAYS,
+    EventId.SESSION_CLOSED: Tier.ALWAYS,
+    EventId.LOGIN_SUCCESS: Tier.CRITICAL,
+    EventId.LOGIN_FAILED: Tier.CRITICAL,
+    EventId.COMMAND_INPUT: Tier.CRITICAL,
+    EventId.FILE_DOWNLOAD: Tier.CRITICAL,
+    EventId.IOC_DECODED: Tier.CRITICAL,
+    EventId.INPUT_RAW: Tier.RAW,
+    EventId.CLIENT_SIZE: Tier.RAW,
+}
+
+
+def tier_of(eventid: EventId | str) -> Tier:
+    return EVENT_TIERS.get(str(eventid), Tier.NORMAL)
+
+
+@dataclass(frozen=True, slots=True)
+class LogLimits:
+    """Per-session byte budgets.
+
+    ``raw_bytes`` and ``session_bytes`` apply to the same general counter
+    (RAW + NORMAL events): RAW events stop at ``raw_bytes``, NORMAL events at
+    ``session_bytes``. CRITICAL events have their own counter and limit.
+    """
+
+    raw_bytes: int
+    session_bytes: int
+    critical_bytes: int
+
+    def __post_init__(self) -> None:
+        if not 0 < self.raw_bytes <= self.session_bytes <= self.critical_bytes:
+            raise ValueError("log limits must satisfy 0 < raw <= session <= critical")
+
+
+@dataclass(slots=True)
+class _SessionUsage:
+    general: int = 0
+    critical: int = 0
+    truncated: set[Tier] = field(default_factory=set)
 
 
 def utc_timestamp(now: datetime | None = None) -> str:
@@ -34,16 +91,15 @@ def utc_timestamp(now: datetime | None = None) -> str:
 
 
 class EventLog:
-    """Append-only JSONL writer with a per-session byte limit."""
+    """Append-only JSONL writer with tiered per-session byte limits."""
 
-    def __init__(self, path: Path, *, sensor: str, max_bytes_per_session: int) -> None:
+    def __init__(self, path: Path, *, sensor: str, limits: LogLimits) -> None:
         self._path = Path(path)
         self._sensor = sensor
-        self._max_bytes = max_bytes_per_session
+        self._limits = limits
         self._lock = asyncio.Lock()
         self._fh: BinaryIO | None = None
-        self._session_bytes: dict[str, int] = {}
-        self._truncated: set[str] = set()
+        self._usage: dict[str, _SessionUsage] = {}
 
     @property
     def path(self) -> Path:
@@ -98,41 +154,56 @@ class EventLog:
         line = json.dumps(record, ensure_ascii=False, separators=(",", ":"), default=str)
         return (line + "\n").encode("utf-8")
 
+    def _limit_for(self, tier: Tier) -> int:
+        if tier is Tier.RAW:
+            return self._limits.raw_bytes
+        if tier is Tier.CRITICAL:
+            return self._limits.critical_bytes
+        return self._limits.session_bytes
+
     async def emit(
         self, eventid: EventId | str, session: SessionInfo | None = None, **fields: Any
     ) -> bool:
-        """Write one event. Returns False if it was dropped by the session byte limit."""
+        """Write one event. Returns False if it was dropped by a session byte limit."""
         data = self.encode(self.build(eventid, session, fields))
+        tier = tier_of(eventid)
         sid = session.session if session is not None else None
 
         async with self._lock:
             if self._fh is None:
                 raise RuntimeError("EventLog is not open")
 
+            usage = self._usage.setdefault(sid, _SessionUsage()) if sid is not None else None
             written = True
-            if sid is not None and eventid not in ALWAYS_KEPT:
-                used = self._session_bytes.get(sid, 0)
-                if used + len(data) > self._max_bytes:
+
+            if usage is not None and tier is not Tier.ALWAYS:
+                used = usage.critical if tier is Tier.CRITICAL else usage.general
+                limit = self._limit_for(tier)
+                if used + len(data) > limit:
                     written = False
-                    if sid in self._truncated:
+                    if tier in usage.truncated:
                         data = b""
                     else:
-                        # Write the truncation marker once, instead of the event.
-                        self._truncated.add(sid)
+                        # Write a marker once per tier instead of the event.
+                        usage.truncated.add(tier)
                         data = self.encode(
                             self.build(
-                                EventId.LOG_TRUNCATED, session, {"limit_bytes": self._max_bytes}
+                                EventId.LOG_TRUNCATED,
+                                session,
+                                {"tier": str(tier), "limit_bytes": limit},
                             )
                         )
 
             if data:
                 await asyncio.to_thread(self._write, data)
-                if sid is not None:
-                    self._session_bytes[sid] = self._session_bytes.get(sid, 0) + len(data)
+                if usage is not None and written:
+                    if tier is Tier.CRITICAL:
+                        usage.critical += len(data)
+                    elif tier is not Tier.ALWAYS:
+                        usage.general += len(data)
 
-            if sid is not None and eventid == EventId.SESSION_CLOSED:
-                self._session_bytes.pop(sid, None)
-                self._truncated.discard(sid)
+            if sid is not None and str(eventid) == EventId.SESSION_CLOSED:
+                self._usage.pop(sid, None)
 
         return written
 

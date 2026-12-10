@@ -150,10 +150,28 @@ class LimitsConfig(_Section):
     idle_timeout_seconds: float = Field(default=180, gt=0)
     session_timeout_seconds: float = Field(default=1800, gt=0)
     max_input_length: int = Field(default=1024, ge=16)
-    max_log_bytes_per_session: int = Field(default=5_000_000, ge=10_000)
+    # Tiered per-session log budgets (docs/SPEC.md §6). Keystroke/raw events stop first,
+    # then outputs and other normal events; logins, command lines and IOCs have their own,
+    # higher budget; connect/closed are always written.
+    log_raw_limit_bytes: int = Field(default=1_000_000, ge=10_000)
+    log_session_limit_bytes: int = Field(default=5_000_000, ge=10_000)
+    log_critical_limit_bytes: int = Field(default=10_000_000, ge=10_000)
     overlay_max_bytes: int = Field(default=1_000_000, ge=0)
     overlay_max_files: int = Field(default=200, ge=0)
     llm_arg_heuristic_chars: int = Field(default=200, ge=1)
+
+    @model_validator(mode="after")
+    def _log_limits_ordered(self) -> LimitsConfig:
+        if not (
+            self.log_raw_limit_bytes
+            <= self.log_session_limit_bytes
+            <= self.log_critical_limit_bytes
+        ):
+            raise ValueError(
+                "log limits must satisfy log_raw_limit_bytes <= log_session_limit_bytes "
+                "<= log_critical_limit_bytes"
+            )
+        return self
 
 
 class LoggingConfig(_Section):

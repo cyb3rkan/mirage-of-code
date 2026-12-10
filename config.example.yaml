@@ -57,7 +57,12 @@ limits:
   idle_timeout_seconds: 180
   session_timeout_seconds: 1800
   max_input_length: 1024
-  max_log_bytes_per_session: 5000000
+  # Per-session log budgets, dropped in this order when an attacker floods the log:
+  # raw keystroke events -> outputs and other normal events -> (separate budget)
+  # logins, command lines, IOCs. connect/closed are always written.
+  log_raw_limit_bytes: 1000000
+  log_session_limit_bytes: 5000000
+  log_critical_limit_bytes: 10000000
   overlay_max_bytes: 1000000
   overlay_max_files: 200
   llm_arg_heuristic_chars: 200
