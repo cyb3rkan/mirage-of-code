@@ -12,7 +12,7 @@ import pytest
 from mirage.config import MirageConfig
 from mirage.persona.loader import load_persona
 from mirage.ssh.commands import EchoHandler
-from mirage.ssh.server import Honeypot
+from mirage.ssh.server import FingerprintError, Honeypot
 from mirage.storage.events import EventLog, LogLimits
 from tests.conftest import PERSONA_DIR, read_events, wait_for_event
 
@@ -54,7 +54,11 @@ async def make_honeypot(tmp_path, host_key_dir):
                 update={"ssh": ssh.model_copy(update={"sshd_config": new_sshd})}
             )
         hp = Honeypot(config, persona, events, EchoHandler())
-        await hp.start()
+        try:
+            await hp.start()
+        except Exception:
+            await events.close()
+            raise
         started.append((hp, events))
         return hp, config.logging.event_log
 
@@ -152,6 +156,13 @@ async def test_linux_offers_exact_persona_algorithms(make_honeypot):
     assert lists[0] == [*fp.kex_algs, "ext-info-s", "kex-strict-s-v00@openssh.com"]
     assert lists[6] == lists[7] == list(fp.compression_algs)
     assert lists[4] == lists[5] == list(fp.mac_algs)
+
+
+async def test_strict_fingerprint_refuses_to_start_when_algorithms_missing(make_honeypot):
+    if sys.platform == "linux":
+        pytest.skip("all algorithms are available on the Linux CI runner")
+    with pytest.raises(FingerprintError, match=r"deploy\.md"):
+        await make_honeypot(server={"strict_fingerprint": True})
 
 
 def _allowed_auth_methods(port):
@@ -331,14 +342,17 @@ async def test_interactive_shell_with_pty(make_honeypot):
 
         proc.stdin.write("ab\x7fc\r")  # backspace
         out = await read_until(proc.stdout, PROMPT)
-        assert "\b \b" in out
+        assert "ab\b\x1b[Kc\r\n" in out
 
         proc.stdin.write("sleep 100\x03")  # Ctrl+C cancels the line
         out = await read_until(proc.stdout, PROMPT)
-        assert "^C\r\n" in out
+        # bytes recorded on ref-ubuntu (bash 5.3)
+        assert "^C\x1b[?2004l\r\x1b[?2004h\x1b[?2004l\r\r\n" in out
 
         proc.stdin.write("\x1b[200~pasted\x1b[201~\r")  # bracketed paste
-        await read_until(proc.stdout, PROMPT)
+        out = await read_until(proc.stdout, "\x1b[?2004h" + PROMPT)
+        # highlighted while pasted, then redrawn plainly on Enter (as on ref-ubuntu)
+        assert out.startswith("\x1b[7mpasted\x1b[27m\r" + PROMPT + "pasted\r\n\x1b[?2004l\r")
 
         proc.stdin.write("exit\r")
         out = await read_until(proc.stdout, "logout")

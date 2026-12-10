@@ -11,8 +11,8 @@
 | Auth yöntemleri, başarısız şifre gecikmesi, MaxAuthTries | paramiko, tek bağlantı, var olmayan kullanıcı + bilerek yanlış şifreler | `data/raw/ref-ssh-auth-probe.json` (git dışı) |
 | RSA host key boyutu | `asyncssh.get_server_host_key` | — |
 
-ref-ubuntu kısa sürede çok bağlantıya kesintili yanıt veriyor (bağlantı hızı sınırı olabilir —
-ör. `ufw limit` veya OpenSSH `PerSourcePenalties`); ölçümler bu yüzden tek bağlantıyla yapıldı.
+ref-ubuntu kısa sürede çok bağlantıya kesintili yanıt veriyor (OpenSSH `PerSourcePenalties`, bkz. fark 3);
+ölçümler bu yüzden tek bağlantıyla yapıldı.
 
 Otomatik karşılaştırma: `tests/test_ssh_server.py::test_banner_and_kexinit_match_persona`.
 Elle karşılaştırma (Kali, `ssh-audit` kurulu olmalı):
@@ -24,13 +24,57 @@ diff ref.txt mirage.txt
 nmap -p 2222 --script ssh2-enum-algos,ssh-hostkey,ssh-auth-methods 127.0.0.1
 ```
 
-## K1 durumu
+## K1 sonucu (ssh-audit 3.3.0 + nmap, Kali, 2026-12-10)
 
-- **nmap `ssh2-enum-algos`, `ssh-auth-methods` (Kali → honeypot, 2026-12-10):** aşağıdaki tabloyla aynı; tek
-  fark Windows'ta sntrup761/umac yokluğu.
-- **ssh-audit karşılaştırması: henüz yapılmadı.** Kali'de `ssh-audit` komutu bulunamadı (`dpkg` paketi yok,
-  PATH'te yok); geçici `uvx ssh-audit` çalıştırması da bu ortamda onay gerektirdi. Çalıştırılınca ham çıktılar
-  `data/raw/ssh-audit-{ref,mirage}.txt`'ye, özet buraya eklenecek.
+Ham çıktılar: `data/raw/ssh-audit-ref.txt`, `data/raw/ssh-audit-mirage.txt` (git dışı).
+`ssh-audit -n 10.40.40.10` ile `ssh-audit -n -p 2222 127.0.0.1` çıktılarının `diff`'i:
+
+| Bölüm | Sonuç |
+|---|---|
+| `# general` (banner, software `OpenSSH 10.2p1`, compatibility `OpenSSH 9.9+, Dropbear SSH 2020.79+`, compression) | **birebir aynı** |
+| `# key exchange algorithms` | sntrup761 (2 satır) eksik — fark 1, yalnızca Windows; geri kalanı aynı sırada, aynı uyarılarla |
+| `# host-key algorithms` | aynı (RSA `3072-bit` dahil) |
+| `# encryption algorithms` | aynı |
+| `# message authentication code algorithms` | umac (4 satır) eksik — fark 2, yalnızca Windows |
+| `# fingerprints` | farklı — beklenen: host key'ler kurulum başına üretilir (ref'in anahtarları asla kopyalanmaz) |
+| `# additional info` | **fark 3:** mirage için ssh-audit "Potentially insufficient connection throttling detected (DHEat, CVE-2002-20001): 38 connections in 0.053 s" der; ref için demez |
+| Sütun genişliği | yalnızca en uzun algoritma adı (sntrup761@openssh.com) eksik olduğu için; içerik farkı değil |
+
+nmap `ssh2-enum-algos`, `ssh-auth-methods`: aşağıdaki tabloyla aynı.
+**Linux'ta (liboqs + libnettle ile) fark 1 ve 2 kapanır** (CI testi). Fark 3 için karar gerekiyor (aşağıda).
+
+### Fark 3 — bağlantı hızı sınırı yok
+ref'te OpenSSH 10.2'nin varsayılan `PerSourcePenalties` (`noauth`, `authfail` cezaları) ve `MaxStartups 10:30:100`
+çalışır: kimlik doğrulamadan kapanan çok sayıda bağlantı açan kaynak bir süre bağlantı alamaz. Önceki ölçümlerde
+ref'in "kesintili filtrelenmesi" de bu. mirage'da yalnızca global `max_connections` var. ssh-audit bu farkı tek
+satırla gösteriyor. Taklit etmek kolay ama bedeli var: aynı ceza tarama/brute-force yapan botları da birkaç
+denemeden sonra keser → toplanan veri azalır. **Karar Erkan'da** (seçenekler: yalnızca `MaxStartups` benzeri
+eşzamanlı-doğrulanmamış sınır; tam `PerSourcePenalties` taklidi; olduğu gibi bırakmak).
+
+## Etkileşimli PTY oturumu (ref-ubuntu bash 5.3.9 ↔ mirage)
+
+Aynı tuş dizisi (`echo hi`, iki satırlık bracketed paste, `ec` + 2×Tab, ^U, `sleep 5`+^C, backspace, `exit`)
+`script` ile iki tarafa gönderildi; ham baytlar `data/raw/{ref,mirage}-pty-session.raw` (git dışı).
+
+| Davranış | ref-ubuntu baytları | mirage | Durum |
+|---|---|---|---|
+| Prompt öncesi bracketed paste açma | `ESC[?2004h` | aynı | ✅ (M1 varsayımı doğrulandı) |
+| Enter sonrası | satır + `\r\n` + `ESC[?2004l\r` | aynı | ✅ |
+| Bracketed paste gösterimi | her satır ters video: `ESC[7m…ESC[27m`, satır arası `\r\n\r` | aynı | ✅ (düzeltildi) |
+| Paste sonrası Enter | `ESC[A`×(satır−1) + `\r` + prompt + düz metin + `\r\n` | aynı | ✅ (düzeltildi) |
+| Backspace | `\b ESC[K` | aynı (önce `\b \b` idi) | ✅ (düzeltildi) |
+| Ctrl+U / Ctrl+W | `\b`×n + `ESC[K` | aynı | ✅ (düzeltildi) |
+| Ctrl+C | `^C ESC[?2004l\r ESC[?2004h ESC[?2004l\r \r\n` | aynı | ✅ (düzeltildi) |
+| Aynı pakette ^C'den önceki tuşlar | tty ISIG flush: hiç görünmez | aynı | ✅ (düzeltildi) |
+| `exit` | `ESC[?2004l\r` + `logout\r\n` | aynı | ✅ |
+| Tab | 1.: BEL; 2.: `\r\n` + aday listesi + prompt + satır | her Tab BEL | M2b (komut listesi) |
+| OSC 3008 (systemd `80-systemd-osc-context.sh`) | her prompt/komutta `ESC]3008;start=…;machineid=…;bootid=…` | yok | M2a (prompt), değerler persona'dan |
+| Pencere başlığı | `ESC]0;user@host: ~BEL` (`TERM=xterm*`) | yok | M2a (prompt) |
+| Renkli prompt | normal kullanıcıda `*-256color` ile renkli; **root'ta yalnızca `xterm-color`** (`/usr/share/base-files/dot.bashrc`) | düz | M2a (root düz kalır) |
+| MOTD + `Last login` | Ubuntu landscape-sysinfo, ESM, güncellemeler, `Last login: … from …` | yok | M2b (persona) |
+
+Not: ref'in OSC 3008 dizileri gerçek `machine-id` ve `boot_id` içerir; bunlar yalnızca `data/raw/`'da kalır,
+persona'ya **kurgusal** değerler yazılır.
 
 ## Sonuç (Windows, AsyncSSH 2.24.2)
 
@@ -63,6 +107,8 @@ otomatik olarak sunulur (kod değişikliği gerekmez). Doğrulama: başlangıç 
 AsyncSSH `umac-*` için **libnettle**'ı (`ctypes`) kullanır. Windows'ta yok. Ubuntu'da `libnettle8`
 genelde kuruludur; Linux'ta bu fark büyük ihtimalle kendiliğinden kapanır.
 
+Linux kurulum adımları: `docs/deploy.md`.
+
 ### Düzeltilen sızıntı — ssh.com host key algoritmaları
 AsyncSSH, varsayılan olarak RSA host key için `ssh-rsa-sha224@ssh.com`, `ssh-rsa-sha256@ssh.com`,
 `ssh-rsa-sha384@ssh.com`, `ssh-rsa-sha512@ssh.com` ve SHA-1 `ssh-rsa` da sunar; `rsa-sha2-256/512`
@@ -75,8 +121,7 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 
 | Davranış | ref-ubuntu | mirage | Plan |
 |---|---|---|---|
-| `PerSourcePenalties` / bağlantı hızı sınırı | Çok bağlantı yapan kaynak geçici olarak yanıt alamıyor | yok | Faz 2 (internete açılmadan önce değerlendirilecek) |
+| `PerSourcePenalties` / bağlantı hızı sınırı | Çok bağlantı yapan kaynak geçici olarak yanıt alamıyor | yok (ssh-audit DHEat uyarısı) | Fark 3 — karar bekliyor |
 | `direct-tcpip` (ssh -L / -D / -W) | `AllowTcpForwarding` varsayılan açık → gerçekten bağlanır | Persona `AllowTcpForwarding no` → OpenSSH'ın bu ayardaki yanıtı: `open failed: administratively prohibited: open failed` (serverloop.c). Asla bağlanmaz | Kasıtlı (güvenlik kuralı 3); persona hikâyesi: yönetici forwarding'i kapatmış |
 | Agent / X11 forwarding istekleri | reddedilir/kabul edilir | reddedilir, **ama loglanamıyor** (AsyncSSH bu istekler için kanca sunmuyor) | Bilinen eksik |
 | Geçersiz kullanıcı vs geçerli kullanıcı zamanlaması | OpenSSH sabit gecikmeye çalışır | tüm kullanıcılar aynı gecikme | — |
-| Etkileşimli giriş: MOTD, `Last login`, bracketed paste dizileri, Tab tepkisi | ref'ten toplanacak | MOTD boş, `Last login` yok; bracketed paste bash 5.x varsayımıyla | M2 (`collect_ref.sh`, `script` kaydı) |

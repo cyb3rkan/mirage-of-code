@@ -13,6 +13,7 @@ server:
   sensor: mirage-01          # sensor name written to every event
   host_key_dir: data/host_keys
   login_timeout_seconds: 120 # OpenSSH LoginGraceTime
+  strict_fingerprint: false  # true in production: refuse to start if e.g. liboqs is missing
 
 auth:
   # list            -> only the credentials below are accepted

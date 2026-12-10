@@ -48,6 +48,9 @@ class ServerConfig(_Section):
     sensor: str = Field(default="mirage-01", min_length=1, max_length=64)
     host_key_dir: Path = Path("data/host_keys")
     login_timeout_seconds: float = Field(default=120, gt=0, le=3600)  # OpenSSH LoginGraceTime
+    # Refuse to start if any persona algorithm cannot be offered (e.g. liboqs missing).
+    # Off for development on Windows; turn on in production (docs/deploy.md).
+    strict_fingerprint: bool = False
 
     @field_validator("host")
     @classmethod

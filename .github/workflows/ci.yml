@@ -26,28 +26,46 @@ jobs:
       # Linux is the production platform: provide the native libraries AsyncSSH
       # loads with ctypes, so the honeypot offers exactly the persona's KEX/MAC
       # lists (sntrup761 -> liboqs, umac -> libnettle). liboqs is not packaged
-      # by Ubuntu, so it is built from a pinned commit.
-      - name: Install libnettle and liboqs build tools (Linux)
+      # by Ubuntu, so it is built from a pinned commit and the installed tree is
+      # cached (key: commit + runner image), so the build runs only on a miss.
+      - name: Install libnettle (Linux)
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends nettle-dev cmake ninja-build
+          sudo apt-get install -y --no-install-recommends nettle-dev
 
-      - name: Build liboqs (Linux)
+      - name: Cache liboqs (Linux)
         if: runner.os == 'Linux'
+        id: liboqs-cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.local/liboqs
+          key: liboqs-53cad902c0e2b9104de2497c0cf2c86d1f6a2b83-${{ runner.os }}-${{ runner.arch }}-${{ env.ImageOS }}
+
+      - name: Build liboqs (Linux, cache miss)
+        if: runner.os == 'Linux' && steps.liboqs-cache.outputs.cache-hit != 'true'
         env:
           LIBOQS_COMMIT: 53cad902c0e2b9104de2497c0cf2c86d1f6a2b83 # 0.17.0
         run: |
+          sudo apt-get install -y --no-install-recommends cmake ninja-build
           git init -q "$RUNNER_TEMP/liboqs"
           cd "$RUNNER_TEMP/liboqs"
           git fetch -q --depth 1 https://github.com/open-quantum-safe/liboqs "$LIBOQS_COMMIT"
           git checkout -q FETCH_HEAD
           cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
-            -DBUILD_SHARED_LIBS=ON -DOQS_BUILD_ONLY_LIB=ON -DCMAKE_INSTALL_PREFIX=/usr/local
+            -DBUILD_SHARED_LIBS=ON -DOQS_BUILD_ONLY_LIB=ON \
+            -DCMAKE_INSTALL_PREFIX="$HOME/.local/liboqs" -DCMAKE_INSTALL_LIBDIR=lib
           cmake --build build
-          sudo cmake --install build
+          cmake --install build
+
+      # ctypes.util.find_library() searches the ldconfig cache.
+      - name: Register liboqs with the dynamic linker (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          echo "$HOME/.local/liboqs/lib" | sudo tee /etc/ld.so.conf.d/liboqs.conf
           sudo ldconfig
-          nm -D /usr/local/lib/liboqs.so | grep -q OQS_KEM_ntruprime_sntrup761_keypair
+          ldconfig -p | grep -q 'liboqs\.so'
+          nm -D "$HOME/.local/liboqs/lib/liboqs.so" | grep -q OQS_KEM_ntruprime_sntrup761_keypair
 
       - name: Install uv
         uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2

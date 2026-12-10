@@ -30,6 +30,10 @@ logger = logging.getLogger(__name__)
 TOO_MANY_AUTH_FAILURES = "Too many authentication failures"
 
 
+class FingerprintError(RuntimeError):
+    """The persona's SSH fingerprint cannot be reproduced on this host."""
+
+
 class Honeypot:
     def __init__(
         self,
@@ -62,6 +66,12 @@ class Honeypot:
         self._active = max(0, self._active - 1)
 
     async def start(self) -> asyncssh.SSHAcceptor:
+        if self.plan.dropped and self.config.server.strict_fingerprint:
+            missing = "; ".join(f"{k}: {', '.join(v)}" for k, v in self.plan.dropped.items())
+            raise FingerprintError(
+                f"persona algorithms not available ({missing}); install liboqs/libnettle "
+                "(docs/deploy.md) or set server.strict_fingerprint: false"
+            )
         keys = await asyncio.to_thread(
             load_or_create_host_keys, self.config.server.host_key_dir, self.persona.ssh.host_keys
         )

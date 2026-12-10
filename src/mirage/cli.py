@@ -13,7 +13,7 @@ from mirage import __version__
 from mirage.config import ConfigError, MirageConfig, load_config
 from mirage.persona.loader import PersonaError, load_persona
 from mirage.ssh.commands import EchoHandler
-from mirage.ssh.server import Honeypot
+from mirage.ssh.server import FingerprintError, Honeypot
 from mirage.storage.events import EventLog, LogLimits
 
 app = typer.Typer(
@@ -114,6 +114,9 @@ def serve(
         asyncio.run(_serve(cfg))
     except KeyboardInterrupt:
         typer.echo("stopped")
+    except FingerprintError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=3) from exc
 
 
 @app.command()
