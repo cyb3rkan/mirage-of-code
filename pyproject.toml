@@ -3,6 +3,8 @@ name = "mirage"
 version = "0.1.0"
 description = "LLM-assisted, medium/high-interaction SSH honeypot with explainable attacker classification"
 readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
 authors = [
     { name = "cyb3rkan", email = "git.erkansahin@gmail.com" }
 ]
