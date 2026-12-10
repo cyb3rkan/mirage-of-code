@@ -51,7 +51,7 @@ select = [
 [tool.ruff.lint.per-file-ignores]
 # Tests use assert, throwaway credentials, all-interface binds (to test their rejection)
 # and Turkish attacker input (dotless ı etc.).
-"tests/**" = ["S101", "S104", "S105", "S106", "S107", "RUF001"]
+"tests/**" = ["S101", "S104", "S105", "S106", "S107", "S108", "RUF001"]  # S108: /tmp paths are virtual (VFS)
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

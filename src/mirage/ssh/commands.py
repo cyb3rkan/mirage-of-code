@@ -1,30 +1,74 @@
 """The interface between the SSH layer and whatever answers commands.
 
-M1 ships :class:`EchoHandler` (the line is written back). M2 replaces it with
-the engine, which implements the same Protocol without importing ``ssh/``.
+The engine (``mirage.engine``) implements these Protocols without importing
+``ssh/``. :class:`EchoShell` is a tiny stand-in used by the SSH layer's own
+tests, so they do not depend on the engine.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 from typing import Protocol
 
-from mirage.models import Route
+from mirage.models import STDOUT, CommandResult, Route, ShellContext
 
 
-@dataclass(frozen=True, slots=True)
-class CommandResult:
-    output: str
-    exit_status: int
-    route: Route
+class Shell(Protocol):
+    """One attacker shell (one SSH channel)."""
+
+    async def run(self, line: str) -> CommandResult: ...
+
+    def precmd(self) -> str:
+        """Bytes bash prints before the prompt (PROMPT_COMMAND), e.g. OSC 3008."""
+        ...
+
+    def prompt(self) -> str:
+        """The rendered PS1 (without the bracketed-paste switch)."""
+        ...
+
+    def ps0(self) -> str:
+        """Bytes bash prints after a line is read, before it runs (PS0)."""
+        ...
+
+    def interrupted(self) -> None:
+        """Ctrl+C at the prompt: bash sets $? to 130."""
+        ...
+
+    def resize(self, width: int, height: int) -> None: ...
 
 
-class CommandHandler(Protocol):
-    async def run(self, line: str, *, username: str) -> CommandResult: ...
+class ShellFactory(Protocol):
+    def open_shell(self, ctx: ShellContext) -> Shell: ...
 
 
-class EchoHandler:
-    """M1 placeholder: echo the command line back."""
+class EchoShell:
+    """Test stand-in: echo the line back; ``exit``/``logout`` end the session."""
 
-    async def run(self, line: str, *, username: str) -> CommandResult:
-        return CommandResult(output=line + "\n", exit_status=0, route=Route.ECHO)
+    def __init__(self, ctx: ShellContext) -> None:
+        self.ctx = ctx
+
+    async def run(self, line: str) -> CommandResult:
+        words = line.split()
+        if words and words[0] in ("exit", "logout"):
+            return CommandResult((), 0, Route.BUILTIN, end_session=True)
+        return CommandResult(((STDOUT, line + "\n"),), 0, Route.ECHO)
+
+    def precmd(self) -> str:
+        return ""
+
+    def prompt(self) -> str:
+        sigil = "#" if self.ctx.username == "root" else "$"
+        return f"{self.ctx.username}@web-prod-02:~{sigil} "
+
+    def ps0(self) -> str:
+        return ""
+
+    def interrupted(self) -> None:
+        pass
+
+    def resize(self, width: int, height: int) -> None:
+        pass
+
+
+class EchoShellFactory:
+    def open_shell(self, ctx: ShellContext) -> EchoShell:
+        return EchoShell(ctx)

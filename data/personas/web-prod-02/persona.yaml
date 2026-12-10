@@ -1,10 +1,95 @@
 # Persona: web-prod-02 — small company's Ubuntu 26.04 LTS web server on a KVM VPS
 # (docs/SPEC.md §5.2). Single source of truth for everything the attacker can observe.
 #
-# M1 contains the identity and the SSH fingerprint only; M2 adds files, outputs,
-# users and the rest of the system facts collected from ref-ubuntu.
+# M2a: identity, SSH fingerprint, users/groups and the file system skeleton.
+# M2b adds the collected file contents, command outputs, handlers and the MOTD.
+# Values marked "ref" were measured on ref-ubuntu (2026-12-10); everything that
+# identifies a machine (machine-id, keys, IPs) is fictional.
 
 hostname: web-prod-02
+
+system:
+  machine_id: 51d02d283318430b86bb2489735e4918   # fictional (never ref's real id)
+  lang: en_US.UTF-8                              # ref
+  path: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/usr/games:/usr/local/games:/snap/bin  # ref
+  ssh_port: 22
+
+# Ubuntu 26.04 ships uutils (Rust) coreutils: one multicall binary hard-linked in
+# /usr/lib/cargo/bin/coreutils/<cmd>, symlinked from /usr/bin/<cmd> (ref).
+coreutils:
+  version: uutils coreutils 0.10.0
+  directory: /usr/lib/cargo/bin/coreutils
+  binary_size: 11807104
+  nlink: 116
+  mtime: 2026-09-03T08:01:00Z
+  link_mtime: 2026-03-30T00:00:00Z
+  # M2a: the commands mirage implements or that bots probe first; M2b: full list from ref.
+  commands: [cat, chmod, cp, date, df, echo, head, id, ln, ls, mkdir, mv, nproc, pwd,
+             rm, rmdir, sleep, tail, touch, uname, wc, whoami]
+
+users:
+  - {name: root, uid: 0, gid: 0, home: /root}
+  - {name: www-data, uid: 33, gid: 33, home: /var/www, shell: /usr/sbin/nologin}
+  - {name: deploy, uid: 1000, gid: 1000, home: /home/deploy}
+
+groups:
+  - {name: root, gid: 0}
+  - {name: adm, gid: 4}
+  - {name: mail, gid: 8}
+  - {name: www-data, gid: 33}
+  - {name: shadow, gid: 42}
+  - {name: syslog, gid: 102}
+  - {name: deploy, gid: 1000}
+
+# File system skeleton. Contents come from files/; directories of files/ paths are
+# created implicitly (0755 root:root). Times are UTC.
+filesystem:
+  mtime: 2026-11-28T00:10:00Z
+  entries:
+    # / (ref layout; a cloud VPS image has no /cdrom and no /swap.img)
+    - {path: /bin, type: link, target: usr/bin, mtime: 2026-04-20T00:00:00Z}
+    - {path: /lib, type: link, target: usr/lib, mtime: 2026-04-20T00:00:00Z}
+    - {path: /lib64, type: link, target: usr/lib64, mtime: 2026-04-20T00:00:00Z}
+    - {path: /sbin, type: link, target: usr/sbin, mtime: 2026-04-20T00:00:00Z}
+    - {path: /boot, mtime: 2026-11-28T00:14:00Z}
+    - {path: /dev, size: 4020, nlink: 19, mtime: 2026-12-10T19:45:00Z}
+    - {path: /etc, mtime: 2026-11-28T00:15:00Z}
+    - {path: /home}
+    - {path: /home/deploy, mode: "0750", owner: deploy, group: deploy}
+    - {path: /lost+found, mode: "0700", size: 16384, mtime: 2026-11-28T00:05:00Z}
+    - {path: /media, mtime: 2026-08-26T04:45:00Z}
+    - {path: /mnt, mtime: 2026-08-26T04:45:00Z}
+    - {path: /opt, mtime: 2026-08-26T04:45:00Z}
+    - {path: /proc, mode: "0555", size: 0, nlink: 125, mtime: 2026-12-10T19:45:00Z}
+    - {path: /root, mode: "0700", mtime: 2026-11-28T00:15:00Z}
+    - {path: /run, size: 920, nlink: 33, mtime: 2026-12-10T19:45:00Z}
+    - {path: /run/lock, mode: "1777", size: 60, mtime: 2026-12-10T19:45:00Z}
+    - {path: /snap, mtime: 2026-08-26T04:47:00Z}
+    - {path: /srv, mtime: 2026-08-26T04:45:00Z}
+    - {path: /sys, mode: "0555", size: 0, nlink: 13, mtime: 2026-12-10T19:45:00Z}
+    - {path: /tmp, mode: "1777", size: 240, mtime: 2026-12-10T19:45:00Z}
+    - {path: /usr, mtime: 2026-08-26T04:45:00Z}
+    - {path: /usr/bin}
+    - {path: /usr/games}
+    - {path: /usr/lib}
+    - {path: /usr/lib64}
+    - {path: /usr/local}
+    - {path: /usr/local/bin, mtime: 2026-08-26T04:45:00Z}
+    - {path: /usr/local/sbin, mtime: 2026-08-26T04:45:00Z}
+    - {path: /usr/sbin}
+    - {path: /usr/share}
+    - {path: /var}
+    - {path: /var/backups}
+    - {path: /var/cache}
+    - {path: /var/lib}
+    - {path: /var/log, mode: "0775", group: syslog}
+    - {path: /var/mail, mode: "2775", group: mail}
+    - {path: /var/tmp, mode: "1777"}
+    - {path: /var/www}
+    - {path: /var/www/html, owner: www-data, group: www-data}
+    - {path: /var/lock, type: link, target: /run/lock}
+    - {path: /var/run, type: link, target: /run}
+    - {path: /usr/bin/bash, type: file, mode: "0755", size: 1540520, mtime: 2026-02-13T00:00:00Z}  # ref
 
 # Printed after a successful interactive login (PTY). Filled from ref-ubuntu in M2.
 motd: ""

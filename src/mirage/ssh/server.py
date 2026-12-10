@@ -20,7 +20,7 @@ from mirage.models import EventId, SessionInfo
 from mirage.persona.loader import Persona
 from mirage.ssh.algorithms import AlgorithmPlan, plan_algorithms, restrict_host_keypairs
 from mirage.ssh.auth import AuthPolicy
-from mirage.ssh.commands import CommandHandler
+from mirage.ssh.commands import ShellFactory
 from mirage.ssh.hostkeys import load_or_create_host_keys
 from mirage.ssh.session import MirageSession
 from mirage.storage.events import EventLog
@@ -40,12 +40,12 @@ class Honeypot:
         config: MirageConfig,
         persona: Persona,
         events: EventLog,
-        handler: CommandHandler,
+        shells: ShellFactory,
     ) -> None:
         self.config = config
         self.persona = persona
         self.events = events
-        self.handler = handler
+        self.shells = shells
         self.policy = AuthPolicy.from_config(config.auth)
         self.plan: AlgorithmPlan = plan_algorithms(persona.ssh)
         self._active = 0
@@ -131,7 +131,7 @@ class MirageServer(asyncssh.SSHServer):
     def __init__(self, honeypot: Honeypot) -> None:
         self.honeypot = honeypot
         self.persona = honeypot.persona
-        self.handler = honeypot.handler
+        self.shells = honeypot.shells
         self.logger = logger
         self.info: SessionInfo | None = None
         self.username: str | None = None

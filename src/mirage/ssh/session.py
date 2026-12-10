@@ -15,7 +15,8 @@ from typing import TYPE_CHECKING, Any
 
 import asyncssh
 
-from mirage.models import EventId
+from mirage.models import STDERR, EventId, ShellContext
+from mirage.ssh.commands import Shell
 from mirage.ssh.line_discipline import (
     Bell,
     ChunkStats,
@@ -64,6 +65,8 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._ld = LineDiscipline()
         self._runner: asyncio.Task[None] | None = None
+        self._shell: Shell | None = None
+        self._last_status = 0
         self._last_input: float | None = None
 
     # --- asyncssh callbacks -----------------------------------------------------
@@ -81,6 +84,8 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
 
     def terminal_size_changed(self, width: int, height: int, pixwidth: int, pixheight: int) -> None:
         self._term_size = (width, height)
+        if self._shell is not None:
+            self._shell.resize(width, height)
         self._server.spawn(
             self._server.emit(
                 EventId.CLIENT_SIZE, channel_id=self._channel_id, width=width, height=height
@@ -115,6 +120,7 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         return False
 
     def session_started(self) -> None:
+        self._shell = self._server.shells.open_shell(self._context())
         self._runner = self._server.spawn(self._run())
 
     def data_received(self, data: bytes, datatype: asyncssh.DataType) -> None:
@@ -140,6 +146,26 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
     def _username(self) -> str:
         return self._server.username or "root"
 
+    def _context(self) -> ShellContext:
+        info = self._server.info
+        mode = "exec" if self._kind == "exec" else ("interactive" if self._pty else "login")
+        width, height = self._term_size or (80, 24)
+        return ShellContext(
+            username=self._username,
+            mode=mode,
+            src_ip=info.src_ip if info else "0.0.0.0",  # noqa: S104
+            src_port=info.src_port if info else 0,
+            dst_ip=info.dst_ip if info else "0.0.0.0",  # noqa: S104
+            term=self._term_type if self._pty else None,
+            width=width or 80,
+            height=height or 24,
+        )
+
+    @property
+    def shell(self) -> Shell:
+        assert self._shell is not None  # noqa: S101 - set in session_started
+        return self._shell
+
     def _write(self, text: str) -> None:
         if self._chan is None or self._chan.is_closing():
             return
@@ -151,20 +177,19 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         if self._chan is not None and not self._chan.is_closing():
             self._chan.write(text.encode("utf-8"))
 
-    def _prompt_text(self) -> str:
-        persona = self._server.persona
-        user = self._username
-        cwd = "~"  # M1: always the home directory; the engine owns cwd from M2 on
-        sigil = "#" if user == "root" else "$"
-        return f"{user}@{persona.hostname}:{cwd}{sigil} "
+    def _write_stderr(self, text: str) -> None:
+        if self._chan is not None and not self._chan.is_closing():
+            self._chan.write_stderr(text.encode("utf-8"))
 
-    def _prompt(self) -> None:
-        self._write_raw(BRACKETED_PASTE_ON + self._prompt_text())
+    def _prompt(self, *, precmd: bool = True) -> None:
+        """bash: PROMPT_COMMAND output, bracketed paste on, then PS1 (ref-ubuntu order)."""
+        before = self.shell.precmd() if precmd else ""
+        self._write_raw(before + BRACKETED_PASTE_ON + self.shell.prompt())
 
     def _redraw(self, action: Redraw) -> None:
         """readline redisplay after a highlighted paste: back to the prompt line, plain text."""
         line = action.text.replace("\n", "\r\n\r")
-        self._write_raw("\x1b[A" * action.lines_up + "\r" + self._prompt_text() + line)
+        self._write_raw("\x1b[A" * action.lines_up + "\r" + self.shell.prompt() + line)
 
     def _exit(self, status: int) -> None:
         if self._chan is not None and not self._chan.is_closing():
@@ -226,35 +251,48 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
             command=self._command,
         )
 
-    async def _execute(self, line: str, *, pasted: bool = False) -> int:
-        """Run one command line and write its output. Returns the exit status."""
+    async def _execute(self, line: str, *, pasted: bool = False) -> bool:
+        """Run one input line and write its output. Returns True if the shell ended."""
         start = time.monotonic()
-        result = await self._server.handler.run(line, username=self._username)
+        result = await self.shell.run(line)
         latency_ms = round((time.monotonic() - start) * 1000)
-        await self._server.emit(
-            EventId.COMMAND_INPUT,
-            channel_id=self._channel_id,
-            input=line,
-            route=str(result.route),
-            pasted=pasted,
-        )
-        self._write(result.output)
-        await self._server.emit(
-            EventId.COMMAND_OUTPUT,
-            channel_id=self._channel_id,
-            input=line,
-            output_len=len(result.output),
-            latency_ms=latency_ms,
-            route=str(result.route),
-            exit_status=result.exit_status,
-        )
-        return result.exit_status
+        self._last_status = result.exit_status
+        if line.strip():
+            await self._server.emit(
+                EventId.COMMAND_INPUT,
+                channel_id=self._channel_id,
+                input=line,
+                route=str(result.route),
+                pasted=pasted,
+            )
+        for fd, text in result.chunks:
+            # With a PTY both streams go to the terminal; without one they stay apart.
+            if fd == STDERR and not self._pty:
+                self._write_stderr(text)
+            else:
+                self._write(text)
+        if line.strip():
+            await self._server.emit(
+                EventId.COMMAND_OUTPUT,
+                channel_id=self._channel_id,
+                input=line,
+                output_len=len(result.text),
+                latency_ms=latency_ms,
+                route=str(result.route),
+                exit_status=result.exit_status,
+            )
+        if result.end_session:
+            if self._pty:
+                self._write_raw("logout\r\n")
+            self._exit(result.exit_status)
+            return True
+        return False
 
     async def _run_exec(self, command: str) -> None:
         if await self._reject_scp(command):
             return
-        status = await self._execute(command) if command.strip() else 0
-        self._exit(status)
+        if not await self._execute(command):
+            self._exit(self._last_status)
 
     async def _reject_scp(self, command: str) -> bool:
         try:
@@ -298,55 +336,38 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                     self._write_raw("\x07")
                 elif isinstance(action, ClearScreen):
                     self._write_raw(CLEAR_SCREEN)
-                    self._prompt()
+                    self._prompt(precmd=False)
                     self._write_raw(self._ld.buffer)
                 elif isinstance(action, Redraw):
                     self._redraw(action)
                 elif isinstance(action, Interrupt):
-                    # bash 5.3 on ref-ubuntu: ^C, paste mode off/on/off, new line
+                    # bash 5.3 on ref-ubuntu: ^C, paste mode off/on/off, new line; $? = 130
                     self._write_raw(INTERRUPT_ECHO)
+                    self.shell.interrupted()
                     self._prompt()
                 elif isinstance(action, EndOfFile):
                     self._write_raw(BRACKETED_PASTE_OFF + "\r\nlogout\r\n")
                     self._exit(0)
                     return
                 elif isinstance(action, Line):
-                    self._write_raw(BRACKETED_PASTE_OFF)
-                    if await self._run_lines(action.text, pasted=action.pasted):
+                    self._write_raw(BRACKETED_PASTE_OFF + self.shell.ps0())
+                    if await self._execute(action.text, pasted=action.pasted):
                         return
                     self._prompt()
 
-    async def _run_lines(self, text: str, *, pasted: bool) -> bool:
-        """Run each line of ``text``. Returns True if the session ended (exit/logout)."""
-        for line in text.split("\n"):
-            stripped = line.strip()
-            if not stripped:
-                continue
-            if stripped.split()[0] in ("exit", "logout"):
-                await self._server.emit(
-                    EventId.COMMAND_INPUT,
-                    channel_id=self._channel_id,
-                    input=line,
-                    route="builtin",
-                    pasted=pasted,
-                )
-                if self._pty:
-                    self._write_raw("logout\r\n")
-                self._exit(0)
-                return True
-            await self._execute(line, pasted=pasted)
-        return False
-
     async def _run_noninteractive(self) -> None:
         """Shell without PTY: no prompt, no echo; LF-separated lines (e.g. piped scripts)."""
+        persona = self._server.persona
+        if persona.motd:
+            self._write(persona.motd)  # ref-ubuntu prints the MOTD without a PTY too
         pending = ""
         while True:
             item = await self._next_input()
             if item is _EOF:
                 pending += self._decoder.decode(b"", final=True)
-                if pending.strip() and await self._run_lines(pending.rstrip("\r"), pasted=False):
+                if pending and await self._execute(pending.rstrip("\r")):
                     return
-                self._exit(0)
+                self._exit(self._last_status)
                 return
             data, received = item
             text = self._decoder.decode(data)
@@ -356,5 +377,5 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                 pending = pending[-MAX_PENDING:]
             *lines, pending = pending.split("\n")
             for line in lines:
-                if await self._run_lines(line.rstrip("\r"), pasted=False):
+                if await self._execute(line.rstrip("\r")):
                     return

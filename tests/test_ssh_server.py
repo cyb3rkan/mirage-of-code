@@ -10,8 +10,9 @@ import paramiko
 import pytest
 
 from mirage.config import MirageConfig
+from mirage.engine.router import Engine
 from mirage.persona.loader import load_persona
-from mirage.ssh.commands import EchoHandler
+from mirage.ssh.commands import EchoShellFactory
 from mirage.ssh.server import FingerprintError, Honeypot
 from mirage.storage.events import EventLog, LogLimits
 from tests.conftest import PERSONA_DIR, read_events, wait_for_event
@@ -29,7 +30,7 @@ def host_key_dir(tmp_path_factory):
 async def make_honeypot(tmp_path, host_key_dir):
     started = []
 
-    async def factory(*, sshd=None, **overrides):
+    async def factory(*, sshd=None, engine=False, **overrides):
         data = {
             "server": {"host": "127.0.0.1", "port": 0, "host_key_dir": str(host_key_dir)},
             "auth": {
@@ -53,7 +54,8 @@ async def make_honeypot(tmp_path, host_key_dir):
             persona = persona.model_copy(
                 update={"ssh": ssh.model_copy(update={"sshd_config": new_sshd})}
             )
-        hp = Honeypot(config, persona, events, EchoHandler())
+        shells = Engine.from_config(persona, config.limits) if engine else EchoShellFactory()
+        hp = Honeypot(config, persona, events, shells)
         try:
             await hp.start()
         except Exception:
@@ -442,3 +444,28 @@ async def test_idle_timeout_closes_connection(make_honeypot):
     await asyncio.wait_for(conn.wait_closed(), 5)
     closed = await wait_for_event(log, "cowrie.session.closed")
     assert closed["duration"] < 5
+
+
+async def test_engine_exec_errors_go_to_stderr_with_bash_prefix(make_honeypot):
+    hp, _ = await make_honeypot(engine=True)
+    async with await connect(hp.port) as conn:
+        result = await asyncio.wait_for(conn.run("cd /nope; echo $?; nope"), 5)
+    assert result.stdout == "1\n"
+    assert result.stderr == (
+        "bash: line 1: cd: /nope: No such file or directory\n"
+        "bash: line 1: nope: command not found\n"
+    )
+    assert result.exit_status == 127
+
+
+async def test_engine_interactive_prompt_follows_cwd(make_honeypot):
+    hp, _ = await make_honeypot(engine=True)
+    async with await connect(hp.port) as conn:
+        proc = await conn.create_process(term_type="vt100", term_size=(80, 24))
+        await read_until(proc.stdout, "root@web-prod-02:~# ")
+        proc.stdin.write("cd /tmp\r")
+        await read_until(proc.stdout, "root@web-prod-02:/tmp# ")
+        proc.stdin.write("exit 4\r")
+        await read_until(proc.stdout, "logout")
+        await asyncio.wait_for(proc.wait_closed(), 5)
+    assert proc.exit_status == 4

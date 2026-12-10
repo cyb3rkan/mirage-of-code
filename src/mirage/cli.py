@@ -11,8 +11,8 @@ import typer
 
 from mirage import __version__
 from mirage.config import ConfigError, MirageConfig, load_config
+from mirage.engine.router import Engine
 from mirage.persona.loader import PersonaError, load_persona
-from mirage.ssh.commands import EchoHandler
 from mirage.ssh.server import FingerprintError, Honeypot
 from mirage.storage.events import EventLog, LogLimits
 
@@ -77,7 +77,7 @@ async def _serve(cfg: MirageConfig) -> None:
     async with EventLog(
         cfg.logging.event_log, sensor=cfg.server.sensor, limits=log_limits(cfg)
     ) as events:
-        honeypot = Honeypot(cfg, persona, events, EchoHandler())
+        honeypot = Honeypot(cfg, persona, events, Engine.from_config(persona, cfg.limits))
         await honeypot.start()
         typer.echo(
             f"mirage listening on {cfg.server.host}:{honeypot.port} "

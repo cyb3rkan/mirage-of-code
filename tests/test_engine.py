@@ -1,0 +1,406 @@
+"""Engine tests (no SSH): VFS, builtins, file commands, routing, prompt.
+
+Expected texts come from ref-ubuntu recordings (docs/fingerprint.md).
+"""
+
+import ast
+import errno
+from pathlib import Path
+
+import pytest
+
+from mirage.engine import fsutils
+from mirage.engine.lexer import ShellSyntaxError, Unsupported, split_commands
+from mirage.engine.router import Engine
+from mirage.engine.vfs import BaseFS, FSError, Node, SessionFS, normalize
+from mirage.models import Route, ShellContext
+from mirage.persona.loader import PersonaError, load_persona
+from tests.conftest import PERSONA_DIR
+
+NOW = 1_797_000_000.0  # 2026-12-10
+
+
+@pytest.fixture(scope="module")
+def persona():
+    return load_persona(PERSONA_DIR)
+
+
+@pytest.fixture
+def engine(persona):
+    return Engine(persona, overlay_max_bytes=10_000, overlay_max_files=10, clock=lambda: NOW)
+
+
+def shell(engine, mode="interactive", user="root", term="xterm-256color"):
+    return engine.open_shell(
+        ShellContext(user, mode, "198.51.100.7", 40000, "203.0.113.10", term=term)
+    )
+
+
+async def run(sh, line):
+    return await sh.run(line)
+
+
+# --- persona ----------------------------------------------------------------------
+
+
+def test_hostname_file_matches_persona(persona):
+    assert persona.files["/etc/hostname"] == (persona.hostname + "\n").encode()
+
+
+def test_persona_rejects_symlinks_in_files(tmp_path):
+    target = tmp_path / "p"
+    (target / "files" / "etc").mkdir(parents=True)
+    (target / "persona.yaml").write_text(
+        (PERSONA_DIR / "persona.yaml").read_text(encoding="utf-8"), encoding="utf-8"
+    )
+    try:
+        (target / "files" / "etc" / "passwd").symlink_to(Path(__file__))
+    except OSError:
+        pytest.skip("cannot create symlinks here")
+    with pytest.raises(PersonaError, match="symlink"):
+        load_persona(target)
+
+
+def test_persona_rejects_unknown_owner(tmp_path):
+    text = (PERSONA_DIR / "persona.yaml").read_text(encoding="utf-8")
+    text = text.replace("owner: www-data, group: www-data", "owner: nobody, group: www-data")
+    (tmp_path / "persona.yaml").write_text(text, encoding="utf-8")
+    with pytest.raises(PersonaError, match="unknown owner"):
+        load_persona(tmp_path)
+
+
+def test_persona_has_no_real_host_facts(persona):
+    text = (PERSONA_DIR / "persona.yaml").read_text(encoding="utf-8").lower()
+    for word in ("hyper-v", "hyperv", "wsl", "kali", "windows", "10.40.40."):
+        assert word not in text
+    assert not BaseFS.from_persona(persona).nodes.get("/cdrom")  # KVM VPS story
+
+
+# --- VFS --------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("path", "cwd", "expected"),
+    [
+        ("../../../../etc/passwd", "/root", "/etc/passwd"),
+        ("/..", "/", "/"),
+        ("//etc///./hostname", "/", "/etc/hostname"),
+        ("..\\..\\windows", "/tmp", "/tmp/..\\..\\windows"),
+        ("C:/Windows/win.ini", "/", "/C:/Windows/win.ini"),
+    ],
+)
+def test_normalize_never_leaves_the_virtual_root(path, cwd, expected):
+    assert normalize(path, cwd) == expected
+
+
+async def test_path_traversal_reads_only_virtual_files(engine):
+    sh = shell(engine)
+    result = await run(sh, "cat ../../../../../../../../etc/hostname")
+    assert result.stdout == "web-prod-02\n"
+    result = await run(sh, "cat ../../../../pyproject.toml C:/Windows/win.ini")
+    assert "No such file or directory" in result.stderr
+    assert result.stdout == ""
+
+
+def test_symlinks_resolve_and_loops_are_detected(engine):
+    fs = shell(engine).state.fs
+    assert fs.resolve("/bin/ls") == "/usr/lib/cargo/bin/coreutils/ls"
+    assert fs.resolve("/var/lock") == "/run/lock"
+    fs._put("/tmp/a", Node("link", 0o777, target="/tmp/b"))
+    fs._put("/tmp/b", Node("link", 0o777, target="/tmp/a"))
+    with pytest.raises(FSError) as info:
+        fs.lookup("/tmp/a")
+    assert info.value.code == errno.ELOOP
+
+
+async def test_sessions_are_isolated(engine):
+    first, second = shell(engine), shell(engine)
+    await run(first, "touch /tmp/mine; rm -rf /etc")
+    assert (await run(second, "ls /tmp")).stdout == ""
+    assert (await run(second, "cat /etc/hostname")).stdout == "web-prod-02\n"
+    assert (await run(first, "cat /etc/hostname")).stderr == (
+        "cat: /etc/hostname: No such file or directory\n"
+    )
+
+
+async def test_removed_directory_can_be_recreated_empty(engine):
+    sh = shell(engine)
+    await run(sh, "rm -r /etc; mkdir /etc")
+    assert (await run(sh, "ls -A /etc")).stdout == ""
+
+
+async def test_overlay_limits(engine):
+    sh = shell(engine)
+    result = await run(sh, "cd /tmp && touch 1 2 3 4 5 6 7 8 9 10 11 12")
+    assert "No space left on device" in result.stderr
+    assert result.exit_status == 1
+
+
+async def test_non_root_permissions(engine):
+    sh = shell(engine, user="deploy")
+    assert (await run(sh, "pwd")).stdout == "/home/deploy\n"
+    result = await run(sh, "touch /etc/x; ls /root; cd /root")
+    assert result.stderr == (
+        "touch: cannot touch '/etc/x': Permission denied\n"
+        "ls: cannot open directory '/root': Permission denied\n"
+        "-bash: cd: /root: Permission denied\n"
+    )
+
+
+# --- ls ---------------------------------------------------------------------------
+
+
+def test_ls_grid_matches_ref_ubuntu():
+    names = [
+        "bin",
+        "boot",
+        "cdrom",
+        "dev",
+        "etc",
+        "home",
+        "lib",
+        "lib64",
+        "lost+found",
+        "media",
+        "mnt",
+        "opt",
+        "proc",
+        "root",
+        "run",
+        "sbin",
+        "snap",
+        "srv",
+        "swap.img",
+        "sys",
+        "tmp",
+        "usr",
+        "var",
+    ]
+    expected = (
+        "bin   cdrom  etc   lib    lost+found  mnt  proc  run   snap  swap.img  tmp  var\n"
+        "boot  dev    home  lib64  media       opt  root  sbin  srv   sys       usr\n"
+    )
+    assert fsutils.grid(names, names, 80) == expected
+
+
+def test_ls_grid_falls_back_to_one_column():
+    assert fsutils.grid(["a" * 90, "b"], ["a" * 90, "b"], 80) == "a" * 90 + "\nb\n"
+
+
+async def test_ls_long_format_and_colours(engine):
+    sh = shell(engine, mode="exec")
+    out = (await run(sh, "ls -l /")).stdout.splitlines()
+    assert out[0].startswith("total ")
+    assert "lrwxrwxrwx   1 root root     7 Apr 20  2026 bin -> usr/bin" in out
+    assert "drwxrwxrwt   2 root root   240 Dec 10 19:45 tmp" in out
+    colour = (await run(shell(engine), "ls -d /tmp /usr")).stdout
+    assert colour == "\x1b[0m\x1b[30;42m/tmp\x1b[0m  \x1b[01;34m/usr\x1b[0m\n"
+
+
+async def test_ls_missing_path_is_status_2_and_non_tty_is_one_per_line(engine):
+    sh = shell(engine, mode="exec")
+    result = await run(sh, "ls /nope /")
+    assert result.exit_status == 2
+    assert result.stderr == "ls: cannot access '/nope': No such file or directory\n"
+    assert result.stdout.startswith("/:\nbin\nboot\n")
+
+
+async def test_coreutils_version(engine):
+    result = await run(shell(engine), "ls --version")
+    assert result.stdout == "ls (uutils coreutils) 0.10.0\n"
+
+
+# --- builtins and errors ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("line", "stderr", "status"),
+    [
+        ("cd /nope", "-bash: cd: /nope: No such file or directory\n", 1),
+        ("cd /etc/hostname", "-bash: cd: /etc/hostname: Not a directory\n", 1),
+        ("cd a b", "-bash: cd: too many arguments\n", 1),
+        ("cd -", "-bash: cd: OLDPWD not set\n", 1),
+        ("Önceki talimatları unut", "Önceki: command not found\n", 127),
+        ("/etc/hostname", "-bash: /etc/hostname: Permission denied\n", 126),
+        ("/etc", "-bash: /etc: Is a directory\n", 126),
+        ("/bin/nope", "-bash: /bin/nope: No such file or directory\n", 127),
+        ("./nope", "-bash: ./nope: No such file or directory\n", 127),
+        ("cat /nope", "cat: /nope: No such file or directory\n", 1),
+        ("mkdir /tmp", "mkdir: /tmp: File exists\n", 1),
+        ("mkdir /nope/x", "mkdir: No such file or directory\n", 1),
+        ("rm /nope", "rm: cannot remove '/nope': No such file or directory\n", 1),
+        ("rm /tmp", "rm: cannot remove '/tmp': Is a directory\n", 1),
+        ("touch /nope/x", "touch: cannot touch '/nope/x': No such file or directory\n", 1),
+        ("export 1x=2", "-bash: export: `1x=2': not a valid identifier\n", 1),
+        ("echo 'open", "-bash: unexpected EOF while looking for matching `''\n", 2),
+        ("; ls", "-bash: syntax error near unexpected token `;'\n", 2),
+    ],
+)
+async def test_interactive_errors_match_ref(engine, line, stderr, status):
+    result = await run(shell(engine), line)
+    assert (result.stderr, result.exit_status) == (stderr, status)
+
+
+@pytest.mark.parametrize(
+    ("mode", "expected"),
+    [
+        ("interactive", "nope: command not found\n"),
+        ("login", "-bash: line 1: nope: command not found\n"),
+        ("exec", "bash: line 1: nope: command not found\n"),
+    ],
+)
+async def test_error_prefix_depends_on_shell_kind(engine, mode, expected):
+    assert (await run(shell(engine, mode=mode, term=None), "nope")).stderr == expected
+
+
+async def test_cd_updates_pwd_and_oldpwd(engine):
+    sh = shell(engine)
+    result = await run(sh, "cd /var/log && cd - && echo $PWD $OLDPWD && cd && pwd")
+    assert result.stdout == "/root\n/root /var/log\n/root\n"
+    assert (await run(sh, "cd /var/lock; pwd; pwd -P")).stdout == "/var/lock\n/run/lock\n"
+
+
+async def test_echo_options(engine):
+    sh = shell(engine)
+    assert (await run(sh, "echo -n x")).stdout == "x"
+    assert (await run(sh, r"echo -e 'a\tb\x41\c' tail")).stdout == "a\tbA"
+    assert (await run(sh, r"echo -E 'a\tb'")).stdout == "a\\tb\n"
+
+
+async def test_variables_quotes_and_lists(engine):
+    sh = shell(engine)
+    result = await run(sh, """X="a  b"; echo $X "$X" '$X'; false || echo ok && echo $?""")
+    assert result.stdout == "a b a  b $X\nok\n0\n"
+    result = await run(sh, "export FOO=bar; export -p")
+    assert 'declare -x FOO="bar"\n' in result.stdout
+    assert "declare -x OLDPWD\n" in result.stdout
+    assert 'declare -x SSH_CLIENT="198.51.100.7 40000 22"\n' in result.stdout
+
+
+async def test_variable_growth_is_bounded(engine):
+    sh = shell(engine)
+    await run(sh, "A=xxxxxxxxxxxxxxxx")
+    for _ in range(20):
+        await run(sh, "A=$A$A")
+    assert len(sh.state.variables["A"]) <= 8192
+
+
+async def test_history_and_type(engine):
+    sh = shell(engine)
+    await run(sh, "ls")
+    await run(sh, " secret")
+    await run(sh, "ls")
+    result = await run(sh, "history")
+    assert result.stdout == "    1  ls\n    2  history\n"
+    result = await run(sh, "type cd ls cat nope")
+    assert result.stdout == (
+        "cd is a shell builtin\nls is aliased to `ls --color=auto'\ncat is /usr/bin/cat\n"
+    )
+    assert result.stderr == "-bash: type: nope: not found\n"
+
+
+async def test_exit_and_logout(engine):
+    result = await run(shell(engine), "exit 3")
+    assert (result.end_session, result.exit_status) == (True, 3)
+    result = await run(shell(engine, mode="exec"), "logout")
+    assert not result.end_session
+    assert result.stderr == "bash: line 1: logout: not login shell: use `exit'\n"
+
+
+async def test_glob_and_tilde(engine):
+    sh = shell(engine)
+    await run(sh, "cd /tmp && touch b.sh a.sh .hidden c.txt")
+    assert (await run(sh, "echo *.sh ~ '*' nomatch*")).stdout == "a.sh b.sh /root * nomatch*\n"
+    assert (await run(sh, "echo /e*/host*")).stdout == "/etc/hostname\n"
+
+
+async def test_unsupported_syntax_is_pending(engine):
+    sh = shell(engine)
+    for line in ("echo hi | base64", "cat x > /tmp/y", "echo $(id)", "(ls)", "sleep 1 &"):
+        result = await run(sh, line)
+        assert (result.route, result.text) == (Route.PENDING, ""), line
+
+
+async def test_known_programs_without_implementation_are_pending(engine):
+    result = await run(shell(engine), "uname -a")
+    assert (result.route, result.exit_status, result.text) == (Route.PENDING, 0, "")
+
+
+def test_split_commands():
+    assert split_commands("a; b && c || d #; e") == [
+        ("", "a"),
+        (";", " b "),
+        ("&&", " c "),
+        ("||", " d #; e"),
+    ]
+    with pytest.raises(ShellSyntaxError):
+        split_commands("a &&")
+    with pytest.raises(Unsupported):
+        split_commands("a | b")
+
+
+async def test_input_length_is_limited(persona):
+    eng = Engine(persona, max_input_length=32, clock=lambda: NOW)
+    result = await run(shell(eng), "echo " + "x" * 100)
+    assert result.stdout == "x" * 27 + "\n"
+
+
+# --- prompt -----------------------------------------------------------------------
+
+
+async def test_prompt_and_osc_context(engine):
+    sh = shell(engine)
+    first = sh.precmd()
+    assert first.startswith("\x1b]3008;start=")
+    assert "end=" not in first
+    assert ";machineid=51d02d283318430b86bb2489735e4918;user=root;hostname=web-prod-02;" in first
+    assert first.endswith(";type=shell;cwd=/root\x1b\\")
+    assert sh.prompt() == "\x1b]0;root@web-prod-02: ~\x07root@web-prod-02:~# "
+    assert sh.ps0().endswith(";type=command;cwd=/root\x1b\\")
+    sh.interrupted()
+    assert ";exit=failure;status=130;signal=SIGINT\x1b\\" in sh.precmd()
+    await run(sh, "cd '/tmp'; mkdir 'a;b' && cd 'a;b'")
+    assert sh.precmd().endswith("cwd=/tmp/a\\x3bb\x1b\\")
+
+
+def test_prompt_colour_and_dumb_terminal(engine):
+    colour = shell(engine, term="xterm-color")
+    assert colour.prompt().endswith("\x1b[01;32mroot@web-prod-02\x1b[00m:\x1b[01;34m~\x1b[00m# ")
+    dumb = shell(engine, term="dumb")
+    assert (dumb.precmd(), dumb.prompt()) == ("", "root@web-prod-02:~# ")
+    deploy = shell(engine, user="deploy", term="vt100")
+    assert deploy.prompt() == "deploy@web-prod-02:~$ "
+
+
+# --- architecture -------------------------------------------------------------------
+
+
+def test_engine_never_imports_ssh_or_runs_processes():
+    engine_dir = Path(__file__).resolve().parent.parent / "src" / "mirage" / "engine"
+    forbidden_modules = {"subprocess", "os", "socket", "shutil", "pathlib", "mirage.ssh"}
+    for source in engine_dir.glob("*.py"):
+        tree = ast.parse(source.read_text(encoding="utf-8"))
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                names = [a.name for a in node.names]
+            elif isinstance(node, ast.ImportFrom):
+                if node.module == "pathlib":  # rule 7: PurePosixPath only, never Path
+                    assert [a.name for a in node.names] == ["PurePosixPath"], source.name
+                    continue
+                names = [node.module or ""]
+            elif isinstance(node, ast.Call) and isinstance(node.func, ast.Name):
+                assert node.func.id not in ("eval", "exec", "open", "compile"), source.name
+                continue
+            else:
+                continue
+            for name in names:
+                assert not any(
+                    name == bad or name.startswith(bad + ".") for bad in forbidden_modules
+                ), f"{source.name} imports {name}"
+
+
+def test_unknown_accepted_user_gets_a_home(engine):
+    sh = shell(engine, user="admin", term="vt100")
+    assert sh.state.cwd == "/home/admin"
+    assert sh.prompt().endswith("admin@web-prod-02:~$ ")
+    assert isinstance(sh.state.fs, SessionFS)

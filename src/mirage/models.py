@@ -5,6 +5,7 @@ from __future__ import annotations
 import secrets
 from dataclasses import dataclass
 from enum import StrEnum
+from typing import Literal
 
 
 class EventId(StrEnum):
@@ -50,6 +51,50 @@ class Route(StrEnum):
     NOT_FOUND = "not_found"
     BLOCKED = "blocked"
     ECHO = "echo"  # M1 placeholder: the line is echoed back (no engine yet)
+    # M2a placeholder: the program exists in the persona but nothing implements it
+    # yet (persona handlers come in M2b, the LLM fallback in M3).
+    PENDING = "pending"
+
+
+STDOUT = 1
+STDERR = 2
+
+
+@dataclass(frozen=True, slots=True)
+class CommandResult:
+    """What one command line printed, in order, and how it ended."""
+
+    chunks: tuple[tuple[int, str], ...]  # (STDOUT | STDERR, text)
+    exit_status: int
+    route: Route
+    end_session: bool = False  # exit / logout
+
+    @property
+    def text(self) -> str:
+        """Everything as a terminal shows it (stdout and stderr interleaved)."""
+        return "".join(text for _, text in self.chunks)
+
+    @property
+    def stdout(self) -> str:
+        return "".join(text for fd, text in self.chunks if fd == STDOUT)
+
+    @property
+    def stderr(self) -> str:
+        return "".join(text for fd, text in self.chunks if fd == STDERR)
+
+
+@dataclass(frozen=True, slots=True)
+class ShellContext:
+    """How the attacker's shell was started (the SSH layer fills this in)."""
+
+    username: str
+    mode: Literal["interactive", "login", "exec"]  # PTY shell / shell without PTY / exec
+    src_ip: str = "0.0.0.0"  # noqa: S104 - attacker address, not a bind address
+    src_port: int = 0
+    dst_ip: str = "0.0.0.0"  # noqa: S104
+    term: str | None = None
+    width: int = 80
+    height: int = 24
 
 
 def new_session_id() -> str:
