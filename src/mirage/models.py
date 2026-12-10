@@ -49,6 +49,7 @@ class Route(StrEnum):
     LLM = "llm"
     NOT_FOUND = "not_found"
     BLOCKED = "blocked"
+    ECHO = "echo"  # M1 placeholder: the line is echoed back (no engine yet)
 
 
 def new_session_id() -> str:

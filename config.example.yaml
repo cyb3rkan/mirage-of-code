@@ -12,6 +12,7 @@ server:
   allow_non_loopback: false
   sensor: mirage-01          # sensor name written to every event
   host_key_dir: data/host_keys
+  login_timeout_seconds: 120 # OpenSSH LoginGraceTime
 
 auth:
   # list            -> only the credentials below are accepted
@@ -23,10 +24,13 @@ auth:
       password: "123456"
     - username: admin
       password: admin
+  common_credentials_file: null  # "username:password" per line; required for list_or_common
   nth_attempt: 3
-  fail_delay_seconds: 2.0      # OpenSSH/PAM-like delay after a failed password
-  fail_delay_jitter_seconds: 0.5
-  max_auth_tries: 6
+  # Measured on ref-ubuntu (OpenSSH 10.2 + PAM), see docs/fingerprint.md
+  fail_delay_seconds: 3.1        # delay before a failed password is reported
+  fail_delay_jitter_seconds: 0.05
+  max_auth_tries: 6              # 6th failure -> "Too many authentication failures"
+  max_tries_disconnect_delay_seconds: 1.55
 
 persona:
   name: web-prod-02

@@ -47,6 +47,7 @@ class ServerConfig(_Section):
     allow_non_loopback: bool = False
     sensor: str = Field(default="mirage-01", min_length=1, max_length=64)
     host_key_dir: Path = Path("data/host_keys")
+    login_timeout_seconds: float = Field(default=120, gt=0, le=3600)  # OpenSSH LoginGraceTime
 
     @field_validator("host")
     @classmethod
@@ -75,10 +76,21 @@ class Credential(_Section):
 class AuthConfig(_Section):
     policy: Literal["list", "list_or_common", "nth_attempt"] = "list"
     credentials: tuple[Credential, ...] = ()
+    # One "username:password" per line; required for policy list_or_common.
+    common_credentials_file: Path | None = None
     nth_attempt: int = Field(default=3, ge=1, le=100)
-    fail_delay_seconds: float = Field(default=2.0, ge=0, le=30)
-    fail_delay_jitter_seconds: float = Field(default=0.5, ge=0, le=10)
+    # Defaults measured on ref-ubuntu (OpenSSH 10.2 + PAM): ~3.11 s per failed password,
+    # MaxAuthTries 6, disconnect ~1.56 s into the 6th failed attempt (docs/fingerprint.md).
+    fail_delay_seconds: float = Field(default=3.1, ge=0, le=30)
+    fail_delay_jitter_seconds: float = Field(default=0.05, ge=0, le=10)
     max_auth_tries: int = Field(default=6, ge=1, le=100)
+    max_tries_disconnect_delay_seconds: float = Field(default=1.55, ge=0, le=30)
+
+    @model_validator(mode="after")
+    def _common_file_for_policy(self) -> AuthConfig:
+        if self.policy == "list_or_common" and self.common_credentials_file is None:
+            raise ValueError("auth.common_credentials_file is required for list_or_common")
+        return self
 
 
 class PersonaConfig(_Section):
@@ -197,6 +209,15 @@ class MirageConfig(_Section):
             update={
                 "server": self.server.model_copy(
                     update={"host_key_dir": resolve(self.server.host_key_dir)}
+                ),
+                "auth": self.auth.model_copy(
+                    update={
+                        "common_credentials_file": (
+                            resolve(self.auth.common_credentials_file)
+                            if self.auth.common_credentials_file is not None
+                            else None
+                        )
+                    }
                 ),
                 "persona": self.persona.model_copy(
                     update={"directory": resolve(self.persona.directory)}

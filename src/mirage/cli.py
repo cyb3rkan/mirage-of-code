@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 from pathlib import Path
 from typing import Annotated
 
@@ -9,6 +11,10 @@ import typer
 
 from mirage import __version__
 from mirage.config import ConfigError, MirageConfig, load_config
+from mirage.persona.loader import PersonaError, load_persona
+from mirage.ssh.commands import EchoHandler
+from mirage.ssh.server import Honeypot
+from mirage.storage.events import EventLog, LogLimits
 
 app = typer.Typer(
     name="mirage",
@@ -52,16 +58,62 @@ def _load(path: Path) -> MirageConfig:
         raise typer.Exit(code=2) from exc
 
 
+def log_limits(cfg: MirageConfig) -> LogLimits:
+    return LogLimits(
+        raw_bytes=cfg.limits.log_raw_limit_bytes,
+        session_bytes=cfg.limits.log_session_limit_bytes,
+        critical_bytes=cfg.limits.log_critical_limit_bytes,
+    )
+
+
+def _setup_logging(level: str) -> None:
+    logging.basicConfig(level=level, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
+    # AsyncSSH is chatty at INFO (and logs usernames); keep it quiet unless debugging.
+    logging.getLogger("asyncssh").setLevel(logging.DEBUG if level == "DEBUG" else logging.WARNING)
+
+
+async def _serve(cfg: MirageConfig) -> None:
+    persona = load_persona(cfg.persona.path)
+    async with EventLog(
+        cfg.logging.event_log, sensor=cfg.server.sensor, limits=log_limits(cfg)
+    ) as events:
+        honeypot = Honeypot(cfg, persona, events, EchoHandler())
+        await honeypot.start()
+        typer.echo(
+            f"mirage listening on {cfg.server.host}:{honeypot.port} "
+            f"(persona {persona.hostname}, events -> {cfg.logging.event_log})"
+        )
+        try:
+            await asyncio.Event().wait()
+        finally:
+            await honeypot.stop()
+
+
 @app.command()
-def serve(config: ConfigOption = Path("config.yaml")) -> None:
+def serve(
+    config: ConfigOption = Path("config.yaml"),
+    check: Annotated[
+        bool, typer.Option("--check", help="Validate config and persona, then exit.")
+    ] = False,
+) -> None:
     """Run the SSH honeypot."""
     cfg = _load(config)
+    try:
+        persona = load_persona(cfg.persona.path)
+    except PersonaError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
     typer.echo(
         f"config OK: listen {cfg.server.host}:{cfg.server.port}, "
-        f"persona {cfg.persona.name}, LLM {cfg.llm.model or 'disabled'}"
+        f"persona {persona.hostname}, LLM {cfg.llm.model or 'disabled'}"
     )
-    typer.echo("The SSH server is not implemented yet (milestone M1).", err=True)
-    raise typer.Exit(code=1)
+    if check:
+        return
+    _setup_logging(cfg.logging.level)
+    try:
+        asyncio.run(_serve(cfg))
+    except KeyboardInterrupt:
+        typer.echo("stopped")
 
 
 @app.command()

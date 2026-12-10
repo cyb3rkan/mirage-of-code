@@ -1,0 +1,347 @@
+"""One SSH session channel: interactive shell (with or without PTY) or exec.
+
+All input is processed by a single consumer task per channel, so commands run
+in order and typed-ahead input waits like in a real terminal.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import codecs
+import shlex
+import time
+from collections.abc import Mapping
+from typing import TYPE_CHECKING, Any
+
+import asyncssh
+
+from mirage.models import EventId
+from mirage.ssh.line_discipline import (
+    Bell,
+    ChunkStats,
+    ClearScreen,
+    Echo,
+    EndOfFile,
+    Interrupt,
+    Line,
+    LineDiscipline,
+)
+
+if TYPE_CHECKING:
+    from mirage.ssh.server import MirageServer
+
+MAX_ENV_LOGGED = 64
+MAX_PENDING = 65536  # unterminated input kept in non-PTY mode
+_QUEUE_PAUSE = 64
+_QUEUE_RESUME = 16
+_EOF = object()
+
+# bash 5.x with readline: bracketed paste is enabled while the prompt is shown.
+BRACKETED_PASTE_ON = "\x1b[?2004h"
+BRACKETED_PASTE_OFF = "\x1b[?2004l\r"
+CLEAR_SCREEN = "\x1b[H\x1b[2J"
+
+
+def _to_tty(text: str) -> str:
+    """Translate LF to CR LF like a tty with ``onlcr``."""
+    return text.replace("\r\n", "\n").replace("\n", "\r\n")
+
+
+class MirageSession(asyncssh.SSHServerSession[bytes]):
+    def __init__(self, server: MirageServer, channel_id: int) -> None:
+        self._server = server
+        self._channel_id = channel_id
+        self._chan: asyncssh.SSHServerChannel[bytes] | None = None
+        self._pty = False
+        self._term_type: str | None = None
+        self._term_size: tuple[int, int] | None = None
+        self._command: str | None = None
+        self._kind = "shell"
+        self._inbox: asyncio.Queue[Any] = asyncio.Queue()
+        self._paused = False
+        self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        self._ld = LineDiscipline()
+        self._runner: asyncio.Task[None] | None = None
+        self._last_input: float | None = None
+
+    # --- asyncssh callbacks -----------------------------------------------------
+
+    def connection_made(self, chan: asyncssh.SSHServerChannel[bytes]) -> None:  # type: ignore[override]
+        self._chan = chan
+
+    def pty_requested(
+        self, term_type: str, term_size: tuple[int, int, int, int], term_modes: Mapping[int, int]
+    ) -> bool:
+        self._pty = True
+        self._term_type = term_type
+        self._term_size = (term_size[0], term_size[1])
+        return True
+
+    def terminal_size_changed(self, width: int, height: int, pixwidth: int, pixheight: int) -> None:
+        self._term_size = (width, height)
+        self._server.spawn(
+            self._server.emit(
+                EventId.CLIENT_SIZE, channel_id=self._channel_id, width=width, height=height
+            )
+        )
+
+    def shell_requested(self) -> bool:
+        self._kind = "shell"
+        return True
+
+    def exec_requested(self, command: str) -> bool:
+        self._kind = "exec"
+        self._command = command
+        return True
+
+    def subsystem_requested(self, subsystem: str) -> bool:
+        if subsystem == "sftp":
+            coro = self._server.emit(
+                EventId.TRANSFER_REJECTED,
+                channel_id=self._channel_id,
+                kind="sftp",
+                detail=subsystem,
+            )
+        else:
+            coro = self._server.emit(
+                EventId.REQUEST_REJECTED,
+                channel_id=self._channel_id,
+                kind="subsystem",
+                detail=subsystem,
+            )
+        self._server.spawn(coro)
+        return False
+
+    def session_started(self) -> None:
+        self._runner = self._server.spawn(self._run())
+
+    def data_received(self, data: bytes, datatype: asyncssh.DataType) -> None:
+        self._server.touch()
+        self._inbox.put_nowait((data, time.monotonic()))
+        if not self._paused and self._inbox.qsize() >= _QUEUE_PAUSE and self._chan is not None:
+            self._chan.pause_reading()
+            self._paused = True
+
+    def eof_received(self) -> bool:
+        self._inbox.put_nowait(_EOF)
+        # Stay half-open: returning False would make AsyncSSH send EOF at once,
+        # dropping the output of the commands still queued. We close via exit().
+        return True
+
+    def connection_lost(self, exc: Exception | None) -> None:
+        if self._runner is not None and not self._runner.done():
+            self._runner.cancel()
+
+    # --- helpers ------------------------------------------------------------------
+
+    @property
+    def _username(self) -> str:
+        return self._server.username or "root"
+
+    def _write(self, text: str) -> None:
+        if self._chan is None or self._chan.is_closing():
+            return
+        if self._pty:
+            text = _to_tty(text)
+        self._chan.write(text.encode("utf-8"))
+
+    def _write_raw(self, text: str) -> None:
+        if self._chan is not None and not self._chan.is_closing():
+            self._chan.write(text.encode("utf-8"))
+
+    def _prompt(self) -> None:
+        persona = self._server.persona
+        user = self._username
+        cwd = "~"  # M1: always the home directory; the engine owns cwd from M2 on
+        sigil = "#" if user == "root" else "$"
+        self._write_raw(f"{BRACKETED_PASTE_ON}{user}@{persona.hostname}:{cwd}{sigil} ")
+
+    def _exit(self, status: int) -> None:
+        if self._chan is not None and not self._chan.is_closing():
+            self._chan.exit(status)
+
+    async def _next_input(self) -> Any:
+        item = await self._inbox.get()
+        if self._paused and self._inbox.qsize() <= _QUEUE_RESUME and self._chan is not None:
+            self._chan.resume_reading()
+            self._paused = False
+        return item
+
+    async def _emit_raw(self, stats: ChunkStats, received: float) -> None:
+        delta = None if self._last_input is None else round((received - self._last_input) * 1000)
+        self._last_input = received
+        await self._server.emit(
+            EventId.INPUT_RAW,
+            channel_id=self._channel_id,
+            len=stats.chars,
+            backspaces=stats.backspaces,
+            tabs=stats.tabs,
+            arrows=stats.arrows,
+            controls=stats.controls,
+            paste=stats.paste,
+            ts_delta_ms=delta,
+        )
+
+    # --- main loop ----------------------------------------------------------------
+
+    async def _run(self) -> None:
+        try:
+            await self._log_channel_open()
+            if self._kind == "exec":
+                await self._run_exec(self._command or "")
+            elif self._pty:
+                await self._run_interactive()
+            else:
+                await self._run_noninteractive()
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            self._server.logger.exception("session failed")
+            self._exit(1)
+
+    async def _log_channel_open(self) -> None:
+        assert self._chan is not None  # noqa: S101
+        env = self._chan.get_environment()
+        for name, value in list(env.items())[:MAX_ENV_LOGGED]:
+            await self._server.emit(
+                EventId.CLIENT_VAR, channel_id=self._channel_id, name=name, value=value
+            )
+        await self._server.emit(
+            EventId.CHANNEL_OPEN,
+            channel_id=self._channel_id,
+            channel_type=self._kind,
+            pty_requested=self._pty,
+            term_type=self._term_type,
+            term_size=list(self._term_size) if self._term_size else None,
+            command=self._command,
+        )
+
+    async def _execute(self, line: str, *, pasted: bool = False) -> int:
+        """Run one command line and write its output. Returns the exit status."""
+        start = time.monotonic()
+        result = await self._server.handler.run(line, username=self._username)
+        latency_ms = round((time.monotonic() - start) * 1000)
+        await self._server.emit(
+            EventId.COMMAND_INPUT,
+            channel_id=self._channel_id,
+            input=line,
+            route=str(result.route),
+            pasted=pasted,
+        )
+        self._write(result.output)
+        await self._server.emit(
+            EventId.COMMAND_OUTPUT,
+            channel_id=self._channel_id,
+            input=line,
+            output_len=len(result.output),
+            latency_ms=latency_ms,
+            route=str(result.route),
+            exit_status=result.exit_status,
+        )
+        return result.exit_status
+
+    async def _run_exec(self, command: str) -> None:
+        if await self._reject_scp(command):
+            return
+        status = await self._execute(command) if command.strip() else 0
+        self._exit(status)
+
+    async def _reject_scp(self, command: str) -> bool:
+        try:
+            argv = shlex.split(command)
+        except ValueError:
+            return False
+        if not argv or argv[0].rsplit("/", 1)[-1] != "scp":
+            return False
+        if not {"-t", "-f"} & set(argv[1:]):
+            return False
+        await self._server.emit(
+            EventId.TRANSFER_REJECTED, channel_id=self._channel_id, kind="scp", detail=command
+        )
+        target = argv[-1] if len(argv) > 1 else "."
+        # scp protocol error message: 0x01 + text + LF
+        if self._chan is not None:
+            self._chan.write(
+                b"\x01scp: " + target.encode("utf-8", "replace") + b": Permission denied\n"
+            )
+        self._exit(1)
+        return True
+
+    async def _run_interactive(self) -> None:
+        persona = self._server.persona
+        if persona.motd:
+            self._write(persona.motd)
+        self._prompt()
+        while True:
+            item = await self._next_input()
+            if item is _EOF:
+                self._exit(0)
+                return
+            data, received = item
+            text = self._decoder.decode(data)
+            actions, stats = self._ld.feed(text)
+            await self._emit_raw(stats, received)
+            for action in actions:
+                if isinstance(action, Echo):
+                    self._write_raw(action.text)
+                elif isinstance(action, Bell):
+                    self._write_raw("\x07")
+                elif isinstance(action, ClearScreen):
+                    self._write_raw(CLEAR_SCREEN)
+                    self._prompt()
+                    self._write_raw(self._ld.buffer)
+                elif isinstance(action, Interrupt):
+                    self._write_raw("^C\r\n" + BRACKETED_PASTE_OFF)
+                    self._prompt()
+                elif isinstance(action, EndOfFile):
+                    self._write_raw(BRACKETED_PASTE_OFF + "\r\nlogout\r\n")
+                    self._exit(0)
+                    return
+                elif isinstance(action, Line):
+                    self._write_raw(BRACKETED_PASTE_OFF)
+                    if await self._run_lines(action.text, pasted=action.pasted):
+                        return
+                    self._prompt()
+
+    async def _run_lines(self, text: str, *, pasted: bool) -> bool:
+        """Run each line of ``text``. Returns True if the session ended (exit/logout)."""
+        for line in text.split("\n"):
+            stripped = line.strip()
+            if not stripped:
+                continue
+            if stripped.split()[0] in ("exit", "logout"):
+                await self._server.emit(
+                    EventId.COMMAND_INPUT,
+                    channel_id=self._channel_id,
+                    input=line,
+                    route="builtin",
+                    pasted=pasted,
+                )
+                if self._pty:
+                    self._write_raw("logout\r\n")
+                self._exit(0)
+                return True
+            await self._execute(line, pasted=pasted)
+        return False
+
+    async def _run_noninteractive(self) -> None:
+        """Shell without PTY: no prompt, no echo; LF-separated lines (e.g. piped scripts)."""
+        pending = ""
+        while True:
+            item = await self._next_input()
+            if item is _EOF:
+                pending += self._decoder.decode(b"", final=True)
+                if pending.strip() and await self._run_lines(pending.rstrip("\r"), pasted=False):
+                    return
+                self._exit(0)
+                return
+            data, received = item
+            text = self._decoder.decode(data)
+            await self._emit_raw(ChunkStats(chars=len(text)), received)
+            pending += text
+            if len(pending) > MAX_PENDING:
+                pending = pending[-MAX_PENDING:]
+            *lines, pending = pending.split("\n")
+            for line in lines:
+                if await self._run_lines(line.rstrip("\r"), pasted=False):
+                    return

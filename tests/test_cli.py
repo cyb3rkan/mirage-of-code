@@ -22,10 +22,20 @@ def test_version():
     assert result.output.strip() == f"mirage {__version__}"
 
 
-def test_serve_validates_config_then_stops_until_m1():
-    result = runner.invoke(app, ["serve", "--config", str(REPO_ROOT / "config.example.yaml")])
-    assert result.exit_code == 1
-    assert "config OK: listen 127.0.0.1:2222" in result.output
+def test_serve_check_validates_config_and_persona():
+    result = runner.invoke(
+        app, ["serve", "--check", "--config", str(REPO_ROOT / "config.example.yaml")]
+    )
+    assert result.exit_code == 0
+    assert "config OK: listen 127.0.0.1:2222, persona web-prod-02" in result.output
+
+
+def test_serve_reports_missing_persona(tmp_path):
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("persona:\n  directory: nowhere\n", encoding="utf-8")
+    result = runner.invoke(app, ["serve", "--check", "-c", str(cfg)])
+    assert result.exit_code == 2
+    assert "persona file not found" in result.output
 
 
 def test_serve_reports_config_errors(tmp_path):

@@ -1,0 +1,63 @@
+# Persona: web-prod-02 — small company's Ubuntu 26.04 LTS web server on a KVM VPS
+# (docs/SPEC.md §5.2). Single source of truth for everything the attacker can observe.
+#
+# M1 contains the identity and the SSH fingerprint only; M2 adds files, outputs,
+# users and the rest of the system facts collected from ref-ubuntu.
+
+hostname: web-prod-02
+
+# Printed after a successful interactive login (PTY). Filled from ref-ubuntu in M2.
+motd: ""
+
+ssh:
+  # Measured on ref-ubuntu 2026-12-10 (data/raw/ref-ssh-kexinit.json).
+  # Without the "SSH-2.0-" prefix; the server adds it.
+  version: OpenSSH_10.2p1 Ubuntu-2ubuntu3.8
+
+  # Host keys generated per installation, in this order (order defines the
+  # server_host_key_algorithms list). Types and sizes as on ref-ubuntu.
+  host_keys:
+    - type: ssh-rsa
+      bits: 3072
+    - type: ecdsa-sha2-nistp256
+    - type: ssh-ed25519
+
+  # Exact server KEXINIT lists of ref-ubuntu, in server preference order.
+  # Algorithms AsyncSSH cannot offer are dropped at startup and logged;
+  # the differences are documented in docs/fingerprint.md.
+  # ext-info-s and kex-strict-s-v00@openssh.com are added by AsyncSSH itself.
+  kex_algs:
+    - mlkem768x25519-sha256
+    - sntrup761x25519-sha512
+    - sntrup761x25519-sha512@openssh.com
+    - curve25519-sha256
+    - curve25519-sha256@libssh.org
+    - ecdh-sha2-nistp256
+    - ecdh-sha2-nistp384
+    - ecdh-sha2-nistp521
+  host_key_algs:
+    - rsa-sha2-512
+    - rsa-sha2-256
+    - ecdsa-sha2-nistp256
+    - ssh-ed25519
+  encryption_algs:
+    - chacha20-poly1305@openssh.com
+    - aes128-gcm@openssh.com
+    - aes256-gcm@openssh.com
+    - aes128-ctr
+    - aes192-ctr
+    - aes256-ctr
+  mac_algs:
+    - umac-64-etm@openssh.com
+    - umac-128-etm@openssh.com
+    - hmac-sha2-256-etm@openssh.com
+    - hmac-sha2-512-etm@openssh.com
+    - hmac-sha1-etm@openssh.com
+    - umac-64@openssh.com
+    - umac-128@openssh.com
+    - hmac-sha2-256
+    - hmac-sha2-512
+    - hmac-sha1
+  compression_algs:
+    - none
+    - zlib@openssh.com
