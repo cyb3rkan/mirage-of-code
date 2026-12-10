@@ -266,8 +266,10 @@ mirage-of-code/
   - `list_or_common`: config çiftleri + yaygın zayıf çiftler listesi,
   - `nth_attempt`: aynı kaynak IP'den N. denemede (varsayılan 3) kabul — Cowrie benzeri.
   Kabul edilen şifre oturum boyunca "doğru şifre" olarak hatırlanır (`sudo` tutarlılığı).
-- **OpenSSH davranışı taklidi:** başarısız şifrede gecikme (config, varsayılan ~2 sn ± jitter; PAM
-  `pam_faildelay` benzeri), `MaxAuthTries` (varsayılan 6) sonrası OpenSSH ile aynı kopma mesajı.
+- **OpenSSH davranışı taklidi:** başarısız şifrede gecikme (config; ref-ubuntu'da ölçülen 3.1 sn ± 0.05),
+  `MaxAuthTries` (varsayılan 6; public key denemeleri de sayılır) dolunca ~1.55 sn sonra OpenSSH ile aynı kopma
+  (`Disconnect code 2: Too many authentication failures`). Auth yöntemleri `publickey,password`
+  (keyboard-interactive kapalı). Ölçümler ve farklar: `docs/fingerprint.md`.
 - Persona'nın `sshd_config`'i bu davranışla **tutarlı** olmalı: kötü yapılandırılmış sunucu →
   `PermitRootLogin yes`, `PasswordAuthentication yes`.
 
@@ -281,7 +283,9 @@ mirage-of-code/
   - Log'a: `channel_id`, `channel_type` (`shell`/`exec`), `pty_requested`, `term_type`, `term_size`.
 - **Reddedilip loglanan istekler:** `direct-tcpip` / `forwarded-tcpip` (port yönlendirme — botlar SSH'ı proxy
   olarak kullanır), `tcpip-forward`, `env` değişkenleri (loglanır, kabul edilmez), agent forwarding, X11.
-  Hiçbir dış bağlantı açılmaz.
+  Hiçbir dış bağlantı açılmaz. `direct-tcpip` "Connection refused" ile reddedilir (çıkışı filtrelenmiş sunucu
+  görüntüsü). `env`: protokol düzeyinde kabul edilir ama sadece loglanır, hiçbir yere uygulanmaz. Agent ve X11
+  istekleri reddedilir ama **loglanamaz** (AsyncSSH bu istekler için kanca sunmuyor).
 - **SCP / SFTP:** Faz 1'de desteklenmez. SFTP subsystem isteği ve `scp -t/-f` exec'leri **loglanır** ve gerçekçi
   bir hatayla reddedilir. Olayın gerçekten log'a düştüğü testle doğrulanır.
 
@@ -554,15 +558,15 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 | `cowrie.session.connect` | `protocol: ssh` |
 | `cowrie.client.version` | `version` |
 | `cowrie.login.failed` / `cowrie.login.success` | `username`, `password` |
-| `mirage.auth.publickey` | `username`, `key_fingerprint` |
-| `mirage.channel.open` | `channel_type`, `pty_requested`, `term_type`, `term_size` |
+| `mirage.auth.publickey` | `username`, `key_type`, `key_fingerprint` |
+| `mirage.channel.open` | `channel_type`, `pty_requested`, `term_type`, `term_size`, `command` (exec) |
 | `cowrie.client.size` | `width`, `height` (pencere boyutu değişimi) |
 | `cowrie.client.var` | `name`, `value` (env isteği; reddedildi) |
-| `cowrie.direct-tcpip.request` | `dst_ip`, `dst_port` (reddedildi) |
+| `cowrie.direct-tcpip.request` | `dest_host`, `dest_port`, `orig_host`, `orig_port` (reddedildi). Cowrie `dst_ip`/`dst_port` kullanır; bunlar bizde ortak alan (honeypot adresi) olduğu için çakışmamak adına farklı ad seçildi |
 | `mirage.request.rejected` | `kind` (`tcpip-forward`/`agent`/`x11`/...), `detail` |
-| `cowrie.command.input` | `input`, `route` (`builtin`/`static`/`vfs`/`handler`/`pregen`/`llm`/`not_found`/`blocked`) |
+| `cowrie.command.input` | `input`, `route` (`builtin`/`static`/`vfs`/`handler`/`pregen`/`llm`/`not_found`/`blocked`; M1'de geçici `echo`), `pasted` |
 | `mirage.command.output` | `input`, `output_len`, `latency_ms`, `route`, `exit_status` |
-| `mirage.input.raw` | `len`, `backspaces`, `tabs`, `arrows`, `paste`, `ts_delta_ms` (içerik yok) |
+| `mirage.input.raw` | `len`, `backspaces`, `tabs`, `arrows`, `controls`, `paste`, `ts_delta_ms` (içerik yok) |
 | `cowrie.session.file_download` | `url`, `outfile` (indirilmez) |
 | `mirage.ioc.decoded` | `encoding` (`base64`), `decoded` (kısaltılmış), `sha256` |
 | `mirage.transfer.rejected` | `kind: scp/sftp`, `detail` |
