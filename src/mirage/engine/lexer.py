@@ -1,230 +1,358 @@
-"""A small shell word splitter (M2a skeleton; the full parser is an M2b decision).
+"""Shell tokenizer for bot payloads (docs/SPEC.md §5.3.2, T3). Hand-written, no GPL code.
 
-Supported: quoting ('...', "...", backslash), comments, lists joined by ``;``,
-``&&`` and ``||``, parameter expansion ($NAME, ${NAME}, $?, $$, $#, $0-$9),
-tilde expansion and glob patterns (expanded by the router against the VFS).
+Turns a command line into words and operators. Words keep their quoting and
+expansion parts; expansion happens later, at execution time, so ``$?`` and
+``$(...)`` see the effects of earlier commands. Nothing here executes anything.
 
-Everything else (pipes, redirections, subshells, command substitution,
-arithmetic, background jobs, here-documents) raises :class:`Unsupported`; the
-router then answers with ``Route.PENDING``. Nothing here executes anything.
+- :class:`Incomplete`: bash would print PS2 (``> ``) and read another line
+  (unclosed quote, ``$(``, backtick, trailing backslash).
+- :class:`ShellSyntaxError`: bash would print a syntax error and set $? to 2.
+- :class:`UnsupportedSyntax`: valid bash that mirage does not model; reported
+  like a syntax error and logged, so missing constructs show up in real data.
 """
 
 from __future__ import annotations
 
 import re
-from collections.abc import Callable
 from dataclasses import dataclass
 
 GLOB_CHARS = "*?["
-OPERATOR_CHARS = ";&|<>()"
-SUPPORTED_OPERATORS = (";", "&&", "||")
+# Longest first. Operators mirage does not model are still recognised, so the
+# parser can reject them precisely.
+OPERATORS = (
+    "&>>", "<<<", "<<-", ";;&",
+    "&&", "||", ";;", ";&", "|&", ">>", "<<", "<&", ">&", "<>", ">|", "&>", "<(", ">(",
+    ";", "&", "|", "<", ">", "(", ")", "\n",
+)  # fmt: skip
+OPERATOR_START = frozenset(op[0] for op in OPERATORS)
 _NAME_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _TILDE_USER_RE = re.compile(r"[a-z_][a-z0-9_-]*")
+# ${name} ${#name} ${name:-word} ${name-word} ${name:+word} ${name+word} ${name:=word} ${name=word}
+_PARAM_RE = re.compile(r"^(#)?([A-Za-z_][A-Za-z0-9_]*|[0-9]|[?$#!@*-])(?:(:?[-+=])(.*))?$", re.S)
+
+
+class Incomplete(Exception):
+    """More input is needed (bash shows PS2). ``quote`` is set for an open quote."""
+
+    def __init__(self, quote: str | None = None) -> None:
+        super().__init__(quote or "more input")
+        self.quote = quote
 
 
 class ShellSyntaxError(Exception):
-    """bash would print ``message`` (after its error prefix) and set $? to 2."""
-
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, *, line: int = 1) -> None:
         super().__init__(message)
         self.message = message
+        self.line = line
 
 
-class Unsupported(Exception):
-    """A construct the M2a skeleton does not model."""
+class UnsupportedSyntax(ShellSyntaxError):
+    """Valid bash that mirage does not model (logged as mirage.syntax.unsupported)."""
+
+    def __init__(self, construct: str, message: str, *, line: int = 1) -> None:
+        super().__init__(message, line=line)
+        self.construct = construct
+
+
+def near(token: str) -> str:
+    return f"syntax error near unexpected token `{token}'"
+
+
+# --- word parts ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class Lit:
+    text: str
+    quoted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Param:
+    """``$name``; ``op`` is "" or one of "#" (length), ":-", "-", ":+", "+", ":=", "="."""
+
+    name: str
+    quoted: bool
+    op: str = ""
+    arg: str = ""
+
+
+@dataclass(frozen=True, slots=True)
+class CmdSub:
+    source: str
+    quoted: bool
+
+
+@dataclass(frozen=True, slots=True)
+class Tilde:
+    user: str
+
+
+Part = Lit | Param | CmdSub | Tilde
 
 
 @dataclass(frozen=True, slots=True)
 class Word:
-    text: str
-    pattern: str | None  # glob pattern if the word had unquoted glob characters
-    plain: bool  # no quoting and no expansion (candidate for alias / assignment)
+    parts: tuple[Part, ...]
     start: int
     end: int
+
+    @property
+    def plain(self) -> str | None:
+        """The text if the word is unquoted literal text only (aliases, keywords)."""
+        texts = [p.text for p in self.parts if isinstance(p, Lit) and not p.quoted]
+        return "".join(texts) if len(texts) == len(self.parts) else None
+
+    @property
+    def literal(self) -> str | None:
+        """The text if the word has no expansions (quotes allowed)."""
+        texts = [p.text for p in self.parts if isinstance(p, Lit)]
+        return "".join(texts) if len(texts) == len(self.parts) else None
 
 
 @dataclass(frozen=True, slots=True)
 class Op:
-    text: str
+    text: str  # e.g. ";", "&&", ">", "2>", "2>&", "&>"
     start: int
     end: int
 
 
-def glob_escape(text: str) -> str:
-    return "".join(f"[{c}]" if c in GLOB_CHARS else c for c in text)
+Token = Word | Op
 
 
-Lookup = Callable[[str], str | None]
+def line_of(text: str, pos: int) -> int:
+    return text.count("\n", 0, pos) + 1
 
 
-def tokenize(line: str, lookup: Lookup, tilde: Callable[[str], str | None]) -> list[Word | Op]:
-    """Split ``line`` into words and operators, expanding parameters and ``~``.
+def _matching_paren(line: str, i: int) -> int:
+    """Index of the ``)`` closing ``line[i] == "("`` (quotes respected), or -1."""
+    depth = 0
+    j = i
+    while j < len(line):
+        c = line[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c == "'":
+            k = line.find("'", j + 1)
+            if k == -1:
+                return -1
+            j = k + 1
+            continue
+        if c == '"':
+            k = j + 1
+            while k < len(line) and line[k] != '"':
+                k += 2 if line[k] == "\\" else 1
+            if k >= len(line):
+                return -1
+            j = k + 1
+            continue
+        if c == "(":
+            depth += 1
+        elif c == ")":
+            depth -= 1
+            if depth == 0:
+                return j
+        j += 1
+    return -1
 
-    ``lookup(name)`` returns a parameter's value (None if unset); ``tilde(user)``
-    returns a home directory ("" means the current user).
-    """
-    tokens: list[Word | Op] = []
-    buf: list[str] = []
-    pat: list[str] = []
-    state = {"in_word": False, "glob": False, "plain": True, "start": 0}
 
-    def begin(i: int) -> None:
-        if not state["in_word"]:
-            state.update(in_word=True, glob=False, plain=True, start=i)
+class _Lexer:
+    def __init__(self, line: str) -> None:
+        self.line = line
+        self.tokens: list[Token] = []
+        self.parts: list[Part] = []
+        self.buf: list[str] = []
+        self.buf_quoted = False
+        self.in_word = False
+        self.start = 0
 
-    def add(text: str, *, quoted: bool) -> None:
-        buf.append(text)
-        pat.append(glob_escape(text) if quoted else text)
-        if not quoted and any(c in GLOB_CHARS for c in text):
-            state["glob"] = True
+    # --- word building --------------------------------------------------------------
 
-    def finish(i: int) -> None:
-        if state["in_word"]:
-            text = "".join(buf)
-            tokens.append(
-                Word(
-                    text, "".join(pat) if state["glob"] else None, state["plain"], state["start"], i
-                )
-            )
-        buf.clear()
-        pat.clear()
-        state["in_word"] = False
+    def begin(self, i: int) -> None:
+        if not self.in_word:
+            self.in_word = True
+            self.start = i
 
-    def expand(i: int, *, quoted: bool) -> tuple[str | None, int]:
-        """Parameter expansion at ``line[i] == '$'``. Returns (value, next index)."""
+    def flush_text(self) -> None:
+        if self.buf:
+            self.parts.append(Lit("".join(self.buf), self.buf_quoted))
+            self.buf.clear()
+
+    def add(self, text: str, *, quoted: bool) -> None:
+        if self.buf and self.buf_quoted != quoted:
+            self.flush_text()
+        self.buf_quoted = quoted
+        self.buf.append(text)
+
+    def add_part(self, part: Part) -> None:
+        self.flush_text()
+        self.parts.append(part)
+
+    def finish(self, i: int) -> None:
+        self.flush_text()
+        if self.in_word:
+            self.tokens.append(Word(tuple(self.parts), self.start, i))
+        self.parts = []
+        self.in_word = False
+
+    def io_number(self) -> str | None:
+        """The current word if it is an unquoted 1-2 digit number (the 2 in ``2>``)."""
+        if not self.in_word or self.parts or self.buf_quoted:
+            return None
+        text = "".join(self.buf)
+        return text if text.isdigit() and len(text) <= 2 else None
+
+    # --- expansions -------------------------------------------------------------------
+
+    def dollar(self, i: int, *, quoted: bool) -> int:
+        line = self.line
         nxt = line[i + 1] if i + 1 < len(line) else ""
         if nxt == "(":
-            raise Unsupported("command substitution")
+            if line.startswith("((", i + 1):
+                raise UnsupportedSyntax("arithmetic expansion", near("("), line=line_of(line, i))
+            close = _matching_paren(line, i + 1)
+            if close == -1:
+                raise Incomplete("$(")
+            self.add_part(CmdSub(line[i + 2 : close], quoted))
+            return close + 1
         if nxt == "{":
             close = line.find("}", i + 2)
-            name = line[i + 2 : close] if close != -1 else ""
-            if close == -1 or not _NAME_RE.fullmatch(name):
-                raise Unsupported("parameter expansion operator")
-            return lookup(name) or "", close + 1
-        if nxt and (nxt in "?$#!-@*" or nxt.isdigit()):
-            if nxt in "!-@*":
-                raise Unsupported(f"special parameter ${nxt}")
-            return lookup(nxt) or "", i + 2
-        match = _NAME_RE.match(line, i + 1)
-        if match:
-            return lookup(match.group()) or "", match.end()
-        return None, i + 1  # a lone "$" is literal
-
-    i = 0
-    n = len(line)
-    while i < n:
-        c = line[i]
-        if c in " \t\n":
-            finish(i)
-            i += 1
-        elif c == "#" and not state["in_word"]:
-            break
-        elif c in OPERATOR_CHARS:
-            finish(i)
-            two = line[i : i + 2]
-            text = two if two in ("&&", "||", ">>", ";;", "<<", "&>", ">&", "|&") else c
-            tokens.append(Op(text, i, i + len(text)))
-            i += len(text)
-        elif c == "'":
-            begin(i)
-            close = line.find("'", i + 1)
             if close == -1:
-                raise ShellSyntaxError("unexpected EOF while looking for matching `''")
-            add(line[i + 1 : close], quoted=True)
-            state["plain"] = False
-            i = close + 1
-        elif c == '"':
-            begin(i)
-            state["plain"] = False
-            i += 1
-            while True:
-                if i >= n:
-                    raise ShellSyntaxError("unexpected EOF while looking for matching `\"'")
-                d = line[i]
-                if d == '"':
-                    i += 1
-                    break
-                if d == "\\" and i + 1 < n and line[i + 1] in '$`"\\\n':
-                    add(line[i + 1], quoted=True)
-                    i += 2
-                elif d == "`":
-                    raise Unsupported("command substitution")
-                elif d == "$":
-                    value, i = expand(i, quoted=True)
-                    add("$" if value is None else value, quoted=True)
-                else:
-                    add(d, quoted=True)
-                    i += 1
-        elif c == "\\":
-            begin(i)
-            state["plain"] = False
-            if i + 1 < n:
-                add(line[i + 1], quoted=True)
-            i += 2
-        elif c == "`":
-            raise Unsupported("command substitution")
-        elif c == "$":
-            value, j = expand(i, quoted=False)
-            if value is None:
-                begin(i)
-                add("$", quoted=False)
-            elif value:
-                # unquoted expansion: split on whitespace into separate words
-                parts = value.split()
-                if value[0].isspace():
-                    finish(i)
-                for k, part in enumerate(parts):
-                    if k > 0:
-                        finish(i)
-                    begin(i)
-                    state["plain"] = False
-                    add(part, quoted=False)
-                if value[-1].isspace():
-                    finish(i)
-            i = j
-        elif c == "~" and not state["in_word"]:
-            match = _TILDE_USER_RE.match(line, i + 1)
-            user = match.group() if match else ""
-            j = i + 1 + len(user)
-            home = tilde(user) if j >= n or line[j] in "/ \t;&|<>()" else None
-            begin(i)
-            if home is None:
-                add("~" + user, quoted=False)
+                raise Incomplete("${")
+            body = line[i + 2 : close]
+            m = _PARAM_RE.match(body)
+            if not m or (m.group(1) and m.group(3)):
+                raise UnsupportedSyntax(
+                    "parameter expansion", f"${{{body}}}: bad substitution", line=line_of(line, i)
+                )
+            length, name, op, arg = m.group(1), m.group(2), m.group(3) or "", m.group(4) or ""
+            self.add_part(Param(name, quoted, "#" if length else op, arg))
+            return close + 1
+        if nxt and (nxt in "?$#!@*-" or nxt.isdigit()):
+            self.add_part(Param(nxt, quoted))
+            return i + 2
+        m = _NAME_RE.match(line, i + 1)
+        if m:
+            self.add_part(Param(m.group(), quoted))
+            return m.end()
+        self.add("$", quoted=quoted)  # a lone "$" is literal
+        return i + 1
+
+    def backtick(self, i: int, *, quoted: bool) -> int:
+        line = self.line
+        j = i + 1
+        source: list[str] = []
+        while j < len(line):
+            c = line[j]
+            if c == "\\" and j + 1 < len(line) and line[j + 1] in "`\\$":
+                source.append(line[j + 1])
+                j += 2
+                continue
+            if c == "`":
+                self.add_part(CmdSub("".join(source), quoted))
+                return j + 1
+            source.append(c)
+            j += 1
+        raise Incomplete("`")
+
+    def double_quoted(self, i: int) -> int:
+        line = self.line
+        n = len(line)
+        empty = True
+        while True:
+            if i >= n:
+                raise Incomplete('"')
+            d = line[i]
+            if d == '"':
+                if empty:
+                    self.add_part(Lit("", True))
+                return i + 1
+            empty = False
+            if d == "\\" and i + 1 < n and line[i + 1] in '$`"\\\n':
+                if line[i + 1] != "\n":
+                    self.add(line[i + 1], quoted=True)
+                i += 2
+            elif d == "`":
+                i = self.backtick(i, quoted=True)
+            elif d == "$":
+                i = self.dollar(i, quoted=True)
             else:
-                add(home, quoted=True)
-                state["plain"] = False
-            i = j
-        else:
-            begin(i)
-            add(c, quoted=False)
-            i += 1
-    finish(n)
-    return tokens
+                self.add(d, quoted=True)
+                i += 1
+
+    # --- main loop --------------------------------------------------------------------
+
+    def run(self) -> list[Token]:
+        line = self.line
+        n = len(line)
+        i = 0
+        while i < n:
+            c = line[i]
+            if c in " \t":
+                self.finish(i)
+                i += 1
+            elif c == "#" and not self.in_word:
+                end = line.find("\n", i)
+                i = n if end == -1 else end
+            elif c in OPERATOR_START:
+                op = next(o for o in OPERATORS if line.startswith(o, i))
+                fd = self.io_number() if op[0] in "<>" else None
+                if fd is not None:
+                    start = self.start
+                    self.buf.clear()
+                    self.in_word = False
+                else:
+                    self.finish(i)
+                    start = i
+                self.tokens.append(Op((fd or "") + op, start, i + len(op)))
+                i += len(op)
+            elif c == "'":
+                self.begin(i)
+                close = line.find("'", i + 1)
+                if close == -1:
+                    raise Incomplete("'")
+                if close == i + 1:
+                    self.add_part(Lit("", True))
+                else:
+                    self.add(line[i + 1 : close], quoted=True)
+                i = close + 1
+            elif c == '"':
+                self.begin(i)
+                i = self.double_quoted(i + 1)
+            elif c == "\\":
+                if i + 1 >= n:
+                    raise Incomplete("\\")
+                if line[i + 1] == "\n":  # line continuation
+                    i += 2
+                    continue
+                self.begin(i)
+                self.add(line[i + 1], quoted=True)
+                i += 2
+            elif c == "`":
+                self.begin(i)
+                i = self.backtick(i, quoted=False)
+            elif c == "$":
+                self.begin(i)
+                i = self.dollar(i, quoted=False)
+            elif c == "~" and not self.in_word:
+                m = _TILDE_USER_RE.match(line, i + 1)
+                user = m.group() if m else ""
+                j = i + 1 + len(user)
+                self.begin(i)
+                if j >= n or line[j] in "/ \t\n;&|<>()":
+                    self.add_part(Tilde(user))
+                else:
+                    self.add("~" + user, quoted=False)
+                i = j
+            else:
+                self.begin(i)
+                self.add(c, quoted=False)
+                i += 1
+        self.finish(n)
+        return self.tokens
 
 
-def split_commands(line: str) -> list[tuple[str, str]]:
-    """Split a line into ``(connector, command text)`` pairs; connector is "" first.
-
-    Raises :class:`ShellSyntaxError` or :class:`Unsupported`.
-    """
-    # Placeholder values: only the positions of the operators matter here.
-    tokens = tokenize(line, lambda _name: "x", lambda _user: "x")
-    commands: list[tuple[str, str]] = []
-    connector, start, has_word = "", 0, False
-    for token in tokens:
-        if isinstance(token, Word):
-            has_word = True
-            continue
-        if token.text not in SUPPORTED_OPERATORS:
-            if token.text in (";;", ")"):
-                raise ShellSyntaxError(f"syntax error near unexpected token `{token.text}'")
-            raise Unsupported(f"operator {token.text}")
-        if not has_word:
-            raise ShellSyntaxError(f"syntax error near unexpected token `{token.text}'")
-        commands.append((connector, line[start : token.start]))
-        connector, start, has_word = token.text, token.end, False
-    if has_word:
-        commands.append((connector, line[start:]))
-    elif connector in ("&&", "||"):
-        raise ShellSyntaxError("syntax error: unexpected end of file")
-    return commands
+def tokenize(line: str) -> list[Token]:
+    """Split ``line`` into words and operators (no expansion)."""
+    return _Lexer(line).run()

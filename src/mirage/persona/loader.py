@@ -192,6 +192,7 @@ class User(_Model):
 class Group(_Model):
     name: str
     gid: int = Field(ge=0, le=65535)
+    members: tuple[str, ...] = ()  # supplementary members (4th field of /etc/group)
 
     @field_validator("name")
     @classmethod
@@ -203,7 +204,7 @@ class FsEntry(_Model):
     """Metadata for a path in the virtual file system (contents come from files/)."""
 
     path: str
-    type: Literal["dir", "file", "link"] = "dir"
+    type: Literal["dir", "file", "link", "char"] = "dir"
     mode: str | None = None  # octal, e.g. "1777"; default 0755 dir, 0644 file, 0777 link
     owner: str = "root"
     group: str = "root"
@@ -211,6 +212,7 @@ class FsEntry(_Model):
     target: str | None = None  # link target, as stored (relative or absolute)
     size: int | None = Field(default=None, ge=0)  # shown size if it differs from the content
     nlink: int | None = Field(default=None, ge=1)
+    rdev: str | None = None  # character devices: "major, minor" as ls -l shows it
 
     @field_validator("path")
     @classmethod
@@ -245,6 +247,11 @@ class Persona(_Model):
     users: tuple[User, ...] = Field(min_length=1)
     groups: tuple[Group, ...] = Field(min_length=1)
     filesystem: Filesystem
+    # First line(s) of `<program> --version` etc., keyed by program (ref values).
+    versions: dict[str, str] = Field(default_factory=dict)
+    # Ubuntu command-not-found text for programs that are not installed (ref).
+    command_not_found: dict[str, str] = Field(default_factory=dict)
+    timezone: str = "UTC"  # local time zone of the persona's clock (date, wget, ls)
     # Contents of files/, keyed by absolute virtual path. Filled by load_persona().
     files: dict[str, bytes] = Field(default_factory=dict)
 

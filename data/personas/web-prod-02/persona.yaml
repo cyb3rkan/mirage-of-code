@@ -23,9 +23,28 @@ coreutils:
   nlink: 116
   mtime: 2026-09-03T08:01:00Z
   link_mtime: 2026-03-30T00:00:00Z
-  # M2a: the commands mirage implements or that bots probe first; M2b: full list from ref.
-  commands: [cat, chmod, cp, date, df, echo, head, id, ln, ls, mkdir, mv, nproc, pwd,
-             rm, rmdir, sleep, tail, touch, uname, wc, whoami]
+  # Commands mirage implements or bots probe first (ref: /usr/bin/<cmd> -> coreutils/<cmd>).
+  # cp, mv and df are GNU on ref (/usr/bin/gnucp ...), see filesystem entries below.
+  commands: [base64, cat, chmod, date, du, echo, env, head, id, ln, ls, mkdir, nohup, nproc,
+             pwd, rm, rmdir, sleep, tail, timeout, touch, uname, wc, who, whoami]
+
+timezone: UTC   # a cloud VPS image keeps UTC
+
+versions:   # ref (package versions in docs/fingerprint.md)
+  python3: "Python 3.14.4"
+  perl: "This is perl 5, version 40, subversion 1 (v5.40.1) built for x86_64-linux-gnu-thread-multi"
+  wget: "GNU Wget 1.25.0 built on linux-gnu."
+  curl: "curl 8.18.0 (x86_64-pc-linux-gnu) libcurl/8.18.0 OpenSSL/3.5.5 zlib/1.3.1 brotli/1.2.0 zstd/1.5.7 libidn2/2.3.8 libpsl/0.21.2 libssh2/1.11.1 nghttp2/1.68.0 librtmp/2.3 mit-krb5/1.22.1 OpenLDAP/2.6.10"
+  busybox: "BusyBox v1.37.0 (Ubuntu 1:1.37.0-7ubuntu1) multi-call binary."
+
+command_not_found:   # ref, Ubuntu's command-not-found handler (interactive shells)
+  php: |
+    Command 'php' not found, but can be installed with:
+    sudo apt install php8.5-cli  # version 8.5.4-0ubuntu1.1, or
+    sudo apt install php-cli     # version 2:8.5+99ubuntu1
+  node: |
+    Command 'node' not found, but can be installed with:
+    sudo apt install nodejs
 
 users:
   - {name: root, uid: 0, gid: 0, home: /root}
@@ -35,10 +54,12 @@ users:
 groups:
   - {name: root, gid: 0}
   - {name: adm, gid: 4}
+  - {name: tty, gid: 5}
   - {name: mail, gid: 8}
   - {name: www-data, gid: 33}
   - {name: shadow, gid: 42}
-  - {name: syslog, gid: 102}
+  - {name: syslog, gid: 103}       # ref
+  - {name: crontab, gid: 987}      # ref
   - {name: deploy, gid: 1000}
 
 # File system skeleton. Contents come from files/; directories of files/ paths are
@@ -53,6 +74,11 @@ filesystem:
     - {path: /sbin, type: link, target: usr/sbin, mtime: 2026-04-20T00:00:00Z}
     - {path: /boot, mtime: 2026-11-28T00:14:00Z}
     - {path: /dev, size: 4020, nlink: 19, mtime: 2026-12-10T19:45:00Z}
+    - {path: /dev/null, type: char, rdev: "1, 3", mtime: 2026-12-10T19:45:00Z}
+    - {path: /dev/zero, type: char, rdev: "1, 5", mtime: 2026-12-10T19:45:00Z}
+    - {path: /dev/random, type: char, rdev: "1, 8", mtime: 2026-12-10T19:45:00Z}
+    - {path: /dev/urandom, type: char, rdev: "1, 9", mtime: 2026-12-10T19:45:00Z}
+    - {path: /dev/tty, type: char, group: tty, rdev: "5, 0", mtime: 2026-12-10T19:45:00Z}
     - {path: /etc, mtime: 2026-11-28T00:15:00Z}
     - {path: /home}
     - {path: /home/deploy, mode: "0750", owner: deploy, group: deploy}
@@ -89,7 +115,72 @@ filesystem:
     - {path: /var/www/html, owner: www-data, group: www-data}
     - {path: /var/lock, type: link, target: /run/lock}
     - {path: /var/run, type: link, target: /run}
-    - {path: /usr/bin/bash, type: file, mode: "0755", size: 1540520, mtime: 2026-02-13T00:00:00Z}  # ref
+    # Programs outside coreutils (ref: path, size, mtime; links as on ref). The engine
+    # decides by the resolved file name what runs; everything else is "pending".
+    - {path: /usr/bin/bash, type: file, mode: "0755", size: 1540520, mtime: 2026-02-13T12:16:00Z}
+    - {path: /usr/bin/rbash, type: link, target: bash, mtime: 2026-02-13T12:16:00Z}
+    - {path: /usr/bin/dash, type: file, mode: "0755", size: 129856, mtime: 2026-02-02T20:26:00Z}
+    - {path: /usr/bin/sh, type: link, target: dash, mtime: 2026-02-02T20:26:00Z}
+    - {path: /usr/bin/wget, type: file, mode: "0755", size: 531536, mtime: 2026-08-19T23:59:00Z}
+    - {path: /usr/bin/curl, type: file, mode: "0755", size: 334360, mtime: 2026-10-13T12:01:00Z}
+    - {path: /usr/bin/python3.14, type: file, mode: "0755", size: 7477160, mtime: 2026-08-20T10:41:00Z}
+    - {path: /usr/bin/python3, type: link, target: python3.14, mtime: 2026-03-21T09:46:00Z}
+    - {path: /usr/bin/perl, type: file, mode: "0755", size: 4064448, mtime: 2026-11-05T04:52:00Z}
+    - {path: /usr/bin/gawk, type: file, mode: "0755", size: 901712, mtime: 2026-07-20T22:37:00Z}
+    - {path: /usr/bin/mawk, type: file, mode: "0755", size: 183128, mtime: 2026-02-03T20:30:00Z}
+    - {path: /etc/alternatives/awk, type: link, target: /usr/bin/gawk, mtime: 2026-08-26T04:46:00Z}
+    - {path: /usr/bin/awk, type: link, target: /etc/alternatives/awk, mtime: 2026-02-03T20:30:00Z}
+    - {path: /usr/bin/grep, type: file, mode: "0755", size: 191056, mtime: 2025-09-27T15:19:00Z}
+    - {path: /usr/bin/sed, type: file, mode: "0755", size: 117392, mtime: 2026-04-17T17:58:00Z}
+    - {path: /usr/bin/busybox, type: file, mode: "0755", size: 2190672, mtime: 2026-01-14T15:50:00Z}
+    - {path: /usr/bin/chattr, type: file, mode: "0755", size: 14728, mtime: 2026-02-13T12:17:00Z}
+    - {path: /usr/bin/crontab, type: file, mode: "2755", group: crontab, size: 39744, mtime: 2025-11-05T10:57:00Z}
+    - {path: /usr/sbin/chpasswd, type: file, mode: "0755", size: 72872, mtime: 2026-02-02T20:45:00Z}
+    - {path: /usr/bin/passwd, type: file, mode: "4755", size: 93640, mtime: 2026-02-02T20:45:00Z}
+    - {path: /usr/bin/pgrep, type: file, mode: "0755", size: 39544, mtime: 2025-12-01T19:50:00Z}
+    - {path: /usr/bin/pkill, type: link, target: pgrep, mtime: 2025-12-01T19:50:00Z}
+    - {path: /usr/bin/killall, type: file, mode: "0755", size: 31632, mtime: 2026-02-02T20:37:00Z}
+    - {path: /usr/lib/cargo/bin/sudo, type: file, mode: "4755", size: 1090848, mtime: 2026-08-27T08:15:00Z}
+    - {path: /etc/alternatives/sudo, type: link, target: /usr/lib/cargo/bin/sudo, mtime: 2026-11-28T00:13:00Z}
+    - {path: /usr/bin/sudo, type: link, target: /etc/alternatives/sudo, mtime: 2026-03-13T11:02:00Z}
+    - {path: /usr/bin/gnucp, type: file, mode: "0755", size: 137840, mtime: 2026-08-25T15:07:00Z}
+    - {path: /usr/bin/cp, type: link, target: gnucp, mtime: 2026-03-30T16:50:00Z}
+    - {path: /usr/bin/gnumv, type: file, mode: "0755", size: 133744, mtime: 2026-08-25T15:07:00Z}
+    - {path: /usr/bin/mv, type: link, target: gnumv, mtime: 2026-03-30T16:50:00Z}
+    - {path: /usr/bin/gnudf, type: file, mode: "0755", size: 93256, mtime: 2026-08-25T15:07:00Z}
+    - {path: /usr/bin/df, type: link, target: gnudf, mtime: 2026-03-30T16:50:00Z}
+    - {path: /usr/bin/which.debianutils, type: file, mode: "0755", size: 1080, mtime: 2026-02-02T20:29:00Z}
+    - {path: /etc/alternatives/which, type: link, target: /usr/bin/which.debianutils, mtime: 2026-08-26T04:45:00Z}
+    - {path: /usr/bin/which, type: link, target: /etc/alternatives/which, mtime: 2026-02-02T20:29:00Z}
+    - {path: /usr/bin/hostname, type: file, mode: "0755", size: 26928, mtime: 2025-12-06T10:11:00Z}
+    - {path: /usr/bin/free, type: file, mode: "0755", size: 27160, mtime: 2025-12-01T19:50:00Z}
+    - {path: /usr/bin/ps, type: file, mode: "0755", size: 146576, mtime: 2025-12-01T19:50:00Z}
+    - {path: /usr/bin/uptime, type: file, mode: "0755", size: 14872, mtime: 2025-12-01T19:50:00Z}
+    - {path: /usr/bin/w, type: file, mode: "0755", size: 35352, mtime: 2025-12-01T19:50:00Z}
+    - {path: /usr/bin/top, type: file, mode: "0755", size: 135064, mtime: 2025-12-01T19:50:00Z}
+    - {path: /usr/bin/ip, type: file, mode: "0755", size: 808000, mtime: 2026-04-09T08:47:00Z}
+    - {path: /usr/sbin/ip, type: link, target: ../bin/ip, mtime: 2026-04-09T08:47:00Z}
+    - {path: /usr/bin/ss, type: file, mode: "0755", size: 136072, mtime: 2026-04-09T08:47:00Z}
+    - {path: /usr/bin/lscpu, type: file, mode: "0755", size: 117208, mtime: 2026-08-19T14:23:00Z}
+    - {path: /usr/bin/lsb_release, type: file, mode: "0755", size: 2834, mtime: 2025-12-18T12:47:00Z}
+    - {path: /usr/bin/systemctl, type: file, mode: "0755", size: 302112, mtime: 2026-07-27T20:44:00Z}
+    - {path: /usr/bin/su, type: file, mode: "4755", size: 55760, mtime: 2026-08-19T14:23:00Z}
+    - {path: /usr/bin/apt, type: file, mode: "0755", size: 23072, mtime: 2026-11-02T13:39:00Z}
+    - {path: /usr/bin/dpkg, type: file, mode: "0755", size: 322728, mtime: 2026-03-31T14:52:00Z}
+    - {path: /usr/bin/nc.openbsd, type: file, mode: "0755", size: 39160, mtime: 2025-10-23T09:09:00Z}
+    - {path: /etc/alternatives/nc, type: link, target: /usr/bin/nc.openbsd, mtime: 2025-10-23T09:09:00Z}
+    - {path: /usr/bin/nc, type: link, target: /etc/alternatives/nc, mtime: 2025-10-23T09:09:00Z}
+    - {path: /usr/bin/ping, type: file, mode: "0755", size: 159552, mtime: 2025-10-31T14:32:00Z}
+    - {path: /usr/bin/ssh, type: file, mode: "0755", size: 924800, mtime: 2026-10-08T16:36:00Z}
+    - {path: /usr/bin/scp, type: file, mode: "0755", size: 137976, mtime: 2026-10-08T16:36:00Z}
+    - {path: /usr/bin/git, type: file, mode: "0755", size: 4547768, mtime: 2026-10-16T14:11:00Z}
+    - {path: /usr/bin/tar, type: file, mode: "0755", size: 452624, mtime: 2026-07-20T13:45:00Z}
+    - {path: /usr/bin/gzip, type: file, mode: "0755", size: 97560, mtime: 2026-07-03T11:51:00Z}
+    - {path: /usr/bin/mount, type: file, mode: "4755", size: 51664, mtime: 2026-08-19T14:23:00Z}
+    - {path: /usr/bin/lsblk, type: file, mode: "0755", size: 174552, mtime: 2026-08-19T14:23:00Z}
+    - {path: /usr/bin/dmesg, type: file, mode: "0755", size: 74528, mtime: 2026-08-19T14:23:00Z}
+    - {path: /usr/bin/openssl, type: file, mode: "0755", size: 1132128, mtime: 2026-09-30T18:46:00Z}
+    - {path: /usr/sbin/service, type: file, mode: "0755", size: 9207, mtime: 2025-08-15T18:46:00Z}
 
 # Printed after a successful interactive login (PTY). Filled from ref-ubuntu in M2.
 motd: ""

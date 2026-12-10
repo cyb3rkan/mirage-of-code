@@ -14,6 +14,7 @@ MAX_VAR_BYTES = 8192
 MAX_VARS = 256
 MAX_ALIASES = 128
 HISTSIZE = 1000  # Ubuntu's bashrc
+MAX_OUTPUT_CHARS = 1_000_000  # per command line, everything a command prints
 
 # Aliases defined by Ubuntu's /root/.bashrc (= /usr/share/base-files/dot.bashrc on
 # ref-ubuntu); only interactive shells read it. Non-root users get /etc/skel/.bashrc,
@@ -41,18 +42,33 @@ SKEL_ALIASES = {
 
 
 class Out:
-    """Collects what a command writes, keeping stdout/stderr order."""
+    """What one command reads (``stdin``) and writes (stdout/stderr, in order)."""
 
-    def __init__(self) -> None:
+    def __init__(self, stdin: str | None = None, *, tty: bool = False) -> None:
         self.chunks: list[tuple[int, str]] = []
+        self.stdin = stdin  # None: the terminal (nothing to read)
+        self.tty = tty  # stdout is the terminal
+        self._size = 0
+
+    def write(self, fd: int, text: str) -> None:
+        if not text or self._size >= MAX_OUTPUT_CHARS:
+            return
+        text = text[: MAX_OUTPUT_CHARS - self._size]
+        self._size += len(text)
+        if self.chunks and self.chunks[-1][0] == fd:
+            self.chunks[-1] = (fd, self.chunks[-1][1] + text)
+        else:
+            self.chunks.append((fd, text))
 
     def out(self, text: str) -> None:
-        if text:
-            self.chunks.append((STDOUT, text))
+        self.write(STDOUT, text)
 
     def err(self, text: str) -> None:
-        if text:
-            self.chunks.append((STDERR, text))
+        self.write(STDERR, text)
+
+    @property
+    def stdout(self) -> str:
+        return "".join(t for fd, t in self.chunks if fd == STDOUT)
 
 
 @dataclass
@@ -72,15 +88,30 @@ class ShellState:
     term: str | None = None
     width: int = 80
     height: int = 24
+    # The shell that is "running" the current command: the login shell, or a
+    # nested ``bash -c`` / ``sh`` (dash) started by the attacker.
+    shell_name: str = "-bash"
+    dialect: Literal["bash", "dash"] = "bash"
+    command_string: bool = False  # bash -c "...": syntax errors say "-c: line N"
+    stdout_tty: bool = False  # stdout of the current command is the terminal
+    depth: int = 0  # nesting of $(...), bash -c, | sh
+    commands_run: int = 0  # per input line, bounded
+    events: list[tuple[str, dict[str, object]]] = field(default_factory=list)
+    crontabs: dict[str, str] = field(default_factory=dict)  # user -> crontab text
 
     @property
     def interactive(self) -> bool:
-        return self.mode == "interactive"
+        return self.mode == "interactive" and self.shell_name == "-bash"
 
     @property
     def tty(self) -> bool:
-        """stdout is a terminal (PTY shell)."""
-        return self.mode == "interactive"
+        """stdout of the current command is a terminal."""
+        return self.stdout_tty
+
+    def emit(self, eventid: str, **fields: object) -> None:
+        """Queue an event; the SSH layer writes it through storage/events.py."""
+        if len(self.events) < 64:
+            self.events.append((eventid, fields))
 
     @property
     def home(self) -> str:
@@ -126,10 +157,19 @@ class ShellState:
         ref-ubuntu: interactive login shell "-bash: ", shell without PTY
         "-bash: line N: ", exec (bash -c) "bash: line N: ".
         """
-        if self.mode == "interactive":
+        if self.interactive:
             return "-bash: "
-        name = "-bash" if self.mode == "login" else "bash"
-        return f"{name}: line {self.line_no}: "
+        if self.dialect == "dash":
+            return f"sh: {self.line_no}: "
+        return f"{self.shell_name}: line {self.line_no}: "
+
+    def syntax_prefix(self, line: int) -> str:
+        if self.interactive:
+            return "-bash: "
+        if self.dialect == "dash":
+            return f"sh: {line}: "
+        c = "-c: " if self.command_string else ""
+        return f"{self.shell_name}: {c}line {line}: "
 
     def bash_error(self, out: Out, message: str) -> None:
         out.err(f"{self.error_prefix()}{message}\n")
@@ -167,10 +207,11 @@ def initial_env(
         "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{user.uid}/bus",
         "XDG_DATA_DIRS": "/usr/local/share:/usr/share:/var/lib/snapd/desktop",
     }
+    # pam_env reads /etc/default/locale for every SSH session, exec included (ref:
+    # /etc/pam.d/sshd "pam_env.so envfile=/etc/default/locale").
+    env["LANG"] = persona.system.lang
     if mode != "exec":
-        # set by login scripts (/etc/default/locale via pam_env, /etc/profile.d)
-        env["LANG"] = persona.system.lang
-        env["DEBUGINFOD_URLS"] = "https://debuginfod.ubuntu.com "
+        env["DEBUGINFOD_URLS"] = "https://debuginfod.ubuntu.com "  # /etc/profile.d (login)
     if term is not None:
         env["TERM"] = term
         env["SSH_TTY"] = "/dev/pts/0"

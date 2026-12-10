@@ -19,7 +19,7 @@ from typing import Literal
 
 from mirage.persona.loader import Persona, as_utc
 
-Kind = Literal["file", "dir", "link"]
+Kind = Literal["file", "dir", "link", "char"]
 ROOT = "/"
 MAX_SYMLINKS = 40  # Linux MAXSYMLINKS
 DIR_SIZE = 4096
@@ -60,6 +60,7 @@ class Node:
     target: str = ""  # symlink target
     size: int | None = None  # shown size when it differs from len(data)
     nlink: int | None = None  # shown link count (else computed)
+    rdev: str = ""  # character device "major, minor" (reads are empty, writes discarded)
 
     @property
     def is_dir(self) -> bool:
@@ -155,7 +156,7 @@ class BaseFS:
         for entry in persona.filesystem.entries:
             ensure_dirs(entry.path)
             existing = nodes.get(entry.path)
-            default_mode = {"dir": 0o755, "file": 0o644, "link": 0o777}[entry.type]
+            default_mode = {"dir": 0o755, "file": 0o644, "link": 0o777, "char": 0o666}[entry.type]
             nodes[entry.path] = Node(
                 kind=entry.type,
                 mode=int(entry.mode, 8) if entry.mode else default_mode,
@@ -166,6 +167,7 @@ class BaseFS:
                 target=entry.target or "",
                 size=entry.size,
                 nlink=entry.nlink,
+                rdev=entry.rdev or "",
             )
         return cls(nodes)
 
@@ -332,6 +334,8 @@ class SessionFS:
             raise FSError(errno.EISDIR, path)
         if not self.allowed(node, uid, gids, 2):
             raise FSError(errno.EACCES, path)
+        if node.kind == "char":
+            return  # /dev/null and friends swallow writes
         new = node.data + data if append else data
         self._put(physical, replace(node, data=new, size=None, mtime=self._clock()))
 

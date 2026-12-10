@@ -25,8 +25,8 @@ class Shell(Protocol):
         """The rendered PS1 (without the bracketed-paste switch)."""
         ...
 
-    def ps0(self) -> str:
-        """Bytes bash prints after a line is read, before it runs (PS0)."""
+    def finish(self) -> CommandResult | None:
+        """End of input: report an incomplete command (unclosed quote), if any."""
         ...
 
     def interrupted(self) -> None:
@@ -59,8 +59,8 @@ class EchoShell:
         sigil = "#" if self.ctx.username == "root" else "$"
         return f"{self.ctx.username}@web-prod-02:~{sigil} "
 
-    def ps0(self) -> str:
-        return ""
+    def finish(self) -> CommandResult | None:
+        return None
 
     def interrupted(self) -> None:
         pass

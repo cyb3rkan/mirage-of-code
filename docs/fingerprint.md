@@ -135,3 +135,11 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 | `direct-tcpip` (ssh -L / -D / -W) | `AllowTcpForwarding` varsayılan açık → gerçekten bağlanır | Persona `AllowTcpForwarding no` → OpenSSH'ın bu ayardaki yanıtı: `open failed: administratively prohibited: open failed` (serverloop.c). Asla bağlanmaz | Kasıtlı (güvenlik kuralı 3); persona hikâyesi: yönetici forwarding'i kapatmış |
 | Agent / X11 forwarding istekleri | reddedilir/kabul edilir | reddedilir, **ama loglanamıyor** (AsyncSSH bu istekler için kanca sunmuyor) | Bilinen eksik |
 | Geçersiz kullanıcı vs geçerli kullanıcı zamanlaması | OpenSSH sabit gecikmeye çalışır | tüm kullanıcılar aynı gecikme | — |
+| Yorumlayıcı kodu (`python3 -c 'print(1)'`, `perl -e 'print 1'`) | kodu çalıştırır (`1`) | sessiz başarı, çıktı yok | Kasıtlı (güvenlik kuralı 1/8) |
+| `sleep N`, `timeout` | gerçekten bekler | beklemez (`timeout 1 sleep 2` yine 124 döner) | Bilinen fark |
+| Arka plan işi `cmd &` | `[1] PID`, sonraki prompt'ta `[1]+  Done ...` | `[1] PID` var, `Done` satırı yok | Bilinen eksik |
+| Normal kullanıcıyla PTY'de `sudo` | sudo-rs şifre sorar | `pending` (şifre istemi sonraki adım) | M2b+/M3 |
+| `wget` / `curl` | gerçekten bağlanır | asla bağlanmaz: ad → DNS hatası, IP → `Connection refused` (ref metinleri); URL `cowrie.session.file_download` | Kasıtlı (güvenlik kuralı 3) |
+| `for`/`if`/`while`, here-doc, `$((...))`, fonksiyon tanımı | çalışır | sözdizimi hatası + `mirage.syntax.unsupported` | Kasıtlı (kapsam), gerçek veriyle genişletilecek |
+| Komut çalışırken yazılan tuşlar (type-ahead) | tty yankılar | komut anında bittiği için görünmez | Bilinen fark |
+| `cat` / `bash` stdin'den okuma (PTY) | klavyeyi bekler | boş girdiyle hemen biter | Bilinen eksik |

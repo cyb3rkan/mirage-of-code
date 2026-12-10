@@ -228,7 +228,7 @@ mirage-of-code/
 | `pytest`, `pytest-asyncio` | test (dev) | 1 |
 | `ruff` | lint + format (dev) | 1 |
 | `paramiko` | `scripts/bot_sim.py` (dev) | 1 |
-| `bashlex` | **değerlendirilecek** (M2b) — shell ayrıştırma; eklenmeden önce Erkan'a sorulur | 1? |
+| ~~`bashlex`~~ | **eklenmedi** (M2b kararı): GPLv3+, son sürüm 0.18 (2023-01); proje MIT. Yerine elle yazılmış tokenizer/parser (`engine/lexer.py`, `engine/parser.py`) | — |
 | `aiosqlite` | oturum veritabanı | 2 |
 | `scikit-learn` | ML sınıflandırıcı | 2 |
 | `mitreattack-python` | ATT&CK eşleme | 2 |
@@ -431,14 +431,20 @@ paket listesi), MAC/IP (`ip a`, `ifconfig`), CPU/RAM (bkz. yukarı), `sshd_confi
 #### 5.3.2 Yönlendirici (`router.py`)
 Satır gelince:
 1. Uzunluk sınırı (varsayılan 1024 karakter) aşılırsa → gerçekçi hata, LLM'e gitmez.
-2. **Ayrıştırma:** hedef bash'in tamamı değil, **bot payload kalıplarıdır**. Önce `bashlex` değerlendirilir
-   (Windows uyumu, bakım durumu, hata davranışı); kullanılıp kullanılmayacağına Erkan karar verir. Desteklenmesi
-   gerekenler:
+2. **Ayrıştırma:** hedef bash'in tamamı değil, **bot payload kalıplarıdır**. Karar (M2b): GPL bağımlılık yok,
+   **elle yazılmış küçük tokenizer + parser** (`lexer.py` → `parser.py` → `router.py` yürütücü, `expand.py`
+   genişletme). Desteklenmesi gerekenler:
    - `;`, `&&`, `||` (exit status semantiğiyle), `|`,
    - yönlendirmeler: `>`, `>>`, `2>/dev/null`, `>/dev/null 2>&1`, `&>`,
    - `$VAR`, `${VAR}`, `$?`, `~`, basit `*` glob (VFS üzerinde),
    - `$(...)` ve backtick komut ikamesi (iç komut aynı router'dan geçer),
-   - kapanmamış tırnak → PS2 devam satırı (5.1).
+   - kapanmamış tırnak → PS2 devam satırı (5.1); exec / PTY'siz kabukta bash'in EOF hatası,
+   - alt kabuk `( )`, grup `{ ;}`, `!`, arka plan `&`, `|&`, `eval`, `source`/`.`.
+   Kapsam dışı ama geçerli bash (here-doc, here-string, process substitution, fonksiyon tanımı,
+   `if/for/while/case/[[`, `$((...))`, `${x/a/b}`) → bash'e benzeyen sözdizimi hatası (status 2) ve
+   `mirage.syntax.unsupported` olayı: hangi kalıpların eksik kaldığı gerçek veriden görülür. Sınırlar:
+   iç içe kabuk/`$(...)`/`eval` derinliği 8, satır başına 1000 basit komut, komut çıktısı 1 MB, grup
+   iç içeliği 32. `sh` = dash (hata metinleri `sh: N: ...`), `bash -c` hataları `bash: -c: line N: ...`.
 3. **Sarmalayıcılar** router'a özyinelemeli geri verilir: `sudo X`, `bash -c '...'`, `sh -c '...'`,
    `env A=1 X`, `nohup X`, `timeout N X`, `busybox X`, `exec X`.
 4. Her basit komut için **ilk token**:
@@ -581,6 +587,7 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 | `mirage.input.raw` | `len`, `backspaces`, `tabs`, `arrows`, `controls`, `paste`, `ts_delta_ms` (içerik yok) |
 | `cowrie.session.file_download` | `url`, `outfile` (indirilmez) |
 | `mirage.ioc.decoded` | `encoding` (`base64`), `decoded` (kısaltılmış), `sha256` |
+| `mirage.syntax.unsupported` | `input` (en çok 1024 karakter), `construct` (ör. `keyword for`, `here-document`) |
 | `mirage.transfer.rejected` | `kind: scp/sftp`, `detail` |
 | `mirage.llm.call` | `model`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms`, `cached` |
 | `mirage.llm.blocked` | `reason` |
@@ -751,7 +758,7 @@ Her milestone sonunda Türkçe özet + commit (push yok), Erkan'ın onayı bekle
   `web-prod-02` persona'sının dosyaları, kullanıcıları, `/etc/ssh/sshd_config`'i (persona `ssh.sshd_config`'ten).
 - Persona handler'ları (`uname`, `id`, `whoami`, `ps`, `free`, `df`, ...) + `outputs/index.yaml` (statik çıktılar),
   hata mesajı şablonları.
-- **T3: bot payload sözdizimi.** `bashlex` değerlendirmesi → **Erkan'a sor** → ayrıştırıcı kararı. Ardından
+- **T3: bot payload sözdizimi.** Karar: lisans MIT, `bashlex` (GPLv3) yok, elle yazılmış tokenizer. Ardından
   `;`/`&&`/`||`, yönlendirmeler, basit pipe, `$VAR`/`$?`/`$(...)`, sarmalayıcılar, yorumlayıcı kuralı,
   base64 çözme, `wget/curl` IOC, PS2.
 - **Kabul:**
@@ -837,7 +844,7 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 - **AsyncSSH dokümantasyonu:** asyncssh.readthedocs.io (algoritma parametreleri, `line_editor`, kanal istekleri).
 - **Ollama API:** `docs/api.md` (native `/api/chat`, `think`, `keep_alive`, `options`), Windows kurulum ve
   ortam değişkenleri (FAQ).
-- **bashlex:** github.com/idank/bashlex (M2b'de değerlendirilecek).
+- **bashlex:** github.com/idank/bashlex (değerlendirildi, GPLv3 olduğu için kullanılmadı).
 - **ssh-audit:** github.com/jtesta/ssh-audit; **HASSH:** github.com/salesforce/hassh.
 - **Açık veri setleri:**
   - CyberLab honeynet dataset (Zenodo) — ~50 düğümlük Cowrie ağı, 2019–2020, oturum bazlı JSON. En sık komutlar,
@@ -871,7 +878,8 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 | Persona: kötü yapılandırılmış KVM VPS (virtio, `52:54:00`, Xeon/EPYC, şifreyle root) | Tutarlı sanallaştırma hikâyesi; ref-ubuntu Hyper-V izleri maskelenir |
 | LLM çıktısı Faz 1'de satır tamponlu stream; 512 karakter sınırı | Gecikmeyi gizler, filtre yine çalışır |
 | Hafif ön üretim M3'te; `num_predict` ~150 | Çalışma anında LLM'e nadiren gitmek |
-| Ayrıştırma hedefi bot payload kalıpları; elle parser'dan önce bashlex değerlendirilir | Kapsamı dar tutmak |
+| Ayrıştırma hedefi bot payload kalıpları; elle yazılmış tokenizer (bashlex GPLv3, eklenmedi) | Kapsamı dar tutmak; MIT lisansını korumak |
+| Proje lisansı MIT | GPL bağımlılık eklenmez (dağıtılan imaj GPL'e tabi olurdu) |
 | SSH fingerprint kabulü: "neredeyse aynı + farklar belgelenmiş" | AsyncSSH yeni OpenSSH KEX'lerini desteklemeyebilir |
 | Git: HTTPS + Git Credential Manager | Windows'ta SSH anahtarı yönetmemek |
 
@@ -880,7 +888,6 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 ## 15. Açık konular
 
 - Model seçimi (M0 ölçümü → M3 kararı).
-- `bashlex` mi kendi minimal ayrıştırıcı mı (M2b başında).
 - Persona ayrıntıları: şirket kurgusu, kurgusal public IP, CPU modeli, kullanıcılar (M2).
 - Auth politikası varsayılanı (`list` / `list_or_common` / `nth_attempt`) ve yaygın çift listesi (M1).
 - AsyncSSH ile ref-ubuntu arasındaki algoritma farkları (M1, `docs/fingerprint.md`).

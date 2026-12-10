@@ -1,29 +1,31 @@
-"""Command routing (docs/SPEC.md §5.3): builtin → path → $PATH → program or pending.
+"""Command execution (docs/SPEC.md §5.3): parse → expand → redirect → builtin / program.
 
 :class:`Engine` is created once per process; :meth:`Engine.open_shell` gives each
 SSH channel its own :class:`EngineShell` (state + copy-on-write file system).
+
+Nothing is ever executed for real: "running" a command means calling a Python
+function that reads and writes the in-memory state. Pipes pass strings, files
+are VFS nodes, nested shells (``bash -c``, ``| sh``) are a recursive call with a
+depth limit, and every command line has a command budget.
 """
 
 from __future__ import annotations
 
+import contextlib
 import errno
-import fnmatch
 import itertools
 import secrets
 import time
 import uuid
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, suppress
+from dataclasses import dataclass
 
 from mirage.config import LimitsConfig
-from mirage.engine import builtins, fsutils, prompt
-from mirage.engine.lexer import (
-    GLOB_CHARS,
-    ShellSyntaxError,
-    Unsupported,
-    Word,
-    split_commands,
-    tokenize,
-)
+from mirage.engine import builtins, fsutils, programs, prompt, textutils
+from mirage.engine.expand import Expander
+from mirage.engine.lexer import Incomplete, ShellSyntaxError, UnsupportedSyntax
+from mirage.engine.parser import AndOr, Group, Pipeline, Redirect, Simple, parse
 from mirage.engine.state import (
     HISTSIZE,
     ROOT_ALIASES,
@@ -33,12 +35,68 @@ from mirage.engine.state import (
     initial_env,
 )
 from mirage.engine.vfs import BaseFS, FSError, SessionFS, join, name_of, normalize
-from mirage.models import CommandResult, Route, ShellContext
+from mirage.models import STDERR, STDOUT, CommandResult, EventId, Route, ShellContext
 from mirage.persona.loader import Persona, User
 
-_ASSIGNMENT_CHARS = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_"
-_ROUTE_PRIORITY = (Route.PENDING, Route.NOT_FOUND)
 FIRST_DYNAMIC_UID = 1001
+MAX_DEPTH = 8  # nested $(...), bash -c, | sh
+MAX_COMMANDS = 1000  # simple commands per input line
+MAX_LOGGED_INPUT = 1024
+_ROUTE_PRIORITY = (Route.PENDING, Route.BLOCKED, Route.NOT_FOUND)
+_CLOSERS = {'"': '"', "'": "'", "`": "`", "$(": ")", "${": "}"}
+
+Program = Callable[[ShellState, list[str], Out], int]
+
+# coreutils programs (resolved file in persona.coreutils.directory, by name)
+COREUTILS: dict[str, Program] = {
+    **fsutils.PROGRAMS,
+    "base64": textutils.base64,
+    "echo": builtins.echo,
+    "head": textutils.head,
+    "pwd": builtins.pwd,
+    "tail": textutils.tail,
+    "wc": textutils.wc,
+}
+# other programs, by the name of the resolved file (links followed)
+PROGRAMS: dict[str, tuple[Program, Route]] = {
+    "chattr": (programs.chattr, Route.HANDLER),
+    "chpasswd": (programs.chpasswd, Route.HANDLER),
+    "crontab": (programs.crontab, Route.HANDLER),
+    "curl": (programs.curl, Route.HANDLER),
+    "gawk": (textutils.awk, Route.BLOCKED),
+    "grep": (textutils.grep, Route.HANDLER),
+    "killall": (programs.killall, Route.HANDLER),
+    "mawk": (textutils.awk, Route.BLOCKED),
+    "passwd": (programs.passwd, Route.HANDLER),
+    "perl": (programs.perl, Route.BLOCKED),
+    "pgrep": (programs.pkill, Route.HANDLER),
+    "python3.14": (programs.python3, Route.BLOCKED),
+    "wget": (programs.wget, Route.HANDLER),
+    "which.debianutils": (programs.which, Route.HANDLER),
+}
+# applets the persona's busybox answers itself; others map to the normal program
+BUSYBOX_OWN: dict[str, Program] = {
+    "ftpget": programs.busybox_tftp,
+    "tftp": programs.busybox_tftp,
+    "wget": programs.busybox_wget,
+}
+BUSYBOX_APPLETS = frozenset({
+    "ash", "awk", "base64", "cat", "chmod", "cp", "echo", "false", "grep", "head", "id", "kill",
+    "ls", "mkdir", "mv", "nohup", "ps", "pwd", "rm", "sh", "sleep", "tail", "timeout", "touch",
+    "true", "uname", "wc", "whoami",
+})  # fmt: skip
+DOWNLOADERS = frozenset({"wget", "curl", "tftp", "ftpget"})
+
+
+class _Budget(Exception):
+    """The command budget of this input line is used up: stop quietly."""
+
+
+@dataclass(frozen=True, slots=True)
+class _Sink:
+    kind: str  # "fd" (the caller's stdout/stderr), "file", "null"
+    fd: int = STDOUT
+    path: str = ""
 
 
 class Engine:
@@ -109,10 +167,11 @@ class EngineShell:
         )
         cwd = user.home if fs.exists(user.home) else "/"
         env["PWD"] = cwd
+        gids = {user.gid} | {g.gid for g in persona.groups if user.name in g.members}
         self.state = ShellState(
             persona=persona,
             user=user,
-            gids={user.gid},
+            gids=gids,
             mode=ctx.mode,
             fs=fs,
             cwd=cwd,
@@ -120,6 +179,7 @@ class EngineShell:
             term=ctx.term,
             width=ctx.width,
             height=ctx.height,
+            shell_name="-bash" if ctx.mode != "exec" else "bash",
         )
         if ctx.mode == "interactive":
             self.state.aliases = dict(ROOT_ALIASES if user.uid == 0 else SKEL_ALIASES)
@@ -129,6 +189,12 @@ class EngineShell:
             boot_id=engine.boot_id,
             pid=1000 + secrets.randbelow(60000),
         )
+        self._pending: list[str] = []  # lines of an incomplete command (PS2)
+        self._pending_start = 1
+        self._routes: list[Route] = []
+        self._sub_status: int | None = None  # status of the last $(...) of a command
+        self._jobs = 0
+        self._last_pid = self.osc.pid
 
     # --- Shell protocol (mirage.ssh.commands) ----------------------------------------
 
@@ -142,42 +208,130 @@ class EngineShell:
         return self.osc.ps0(self.state)
 
     def interrupted(self) -> None:
+        self._pending.clear()
         self.state.last_status = 130
 
     def resize(self, width: int, height: int) -> None:
         self.state.width, self.state.height = width, height
 
     async def run(self, line: str) -> CommandResult:
-        """Run one input line (several if it contains newlines, e.g. a paste or exec)."""
+        """Run one input line: a typed/pasted line (PTY), a stdin line, or an exec command."""
         state = self.state
-        out = Out()
-        routes: list[Route] = []
+        state.events.clear()
+        state.commands_run = 0
+        self._routes = []
+        out = Out(tty=state.mode == "interactive")
+        text = line[: self.engine.max_input_length]
         end_status: int | None = None
-        for raw in line[: self.engine.max_input_length].split("\n"):
-            text = raw.rstrip("\r")
-            if state.interactive:
-                self._remember(text)
+        preamble = ""
+        try:
+            if state.mode == "exec":
+                self._run_text(text, out, start_line=1, at_eof=True)
             else:
-                state.line_no += 1
-            try:
-                self._run_line(text, out, routes)
-            except builtins.ExitShell as exc:
-                end_status = exc.status
-                routes.append(Route.BUILTIN)
-                break
+                for raw in text.split("\n"):
+                    if state.mode == "login":
+                        state.line_no += 1
+                    ran = self._feed(raw.rstrip("\r"), out)
+                    if ran and state.interactive and not preamble:
+                        preamble = self.ps0()
+        except builtins.ExitShell as exc:
+            end_status = exc.status
+            self._pending.clear()
+        except _Budget:
+            self._pending.clear()  # a loop of nested shells: stop quietly
+        finally:
+            self._reset_nesting()
+        return self._result(out, end_status, preamble)
+
+    def _reset_nesting(self) -> None:
+        """Back to the login shell (subshell context managers restore this too)."""
+        state = self.state
+        state.depth = 0
+        state.shell_name = "bash" if state.mode == "exec" else "-bash"
+        state.dialect = "bash"
+        state.command_string = False
+
+    def finish(self) -> CommandResult | None:
+        """End of input: an incomplete command is a syntax error (bash at EOF)."""
+        if not self._pending:
+            return None
+        self.state.events.clear()
+        self._routes = []
+        out = Out(tty=self.state.mode == "interactive")
+        self._eof_error("\n".join(self._pending), self._pending_start, out)
+        self._pending.clear()
+        return self._result(out, None, "")
+
+    def _result(self, out: Out, end_status: int | None, preamble: str) -> CommandResult:
+        state = self.state
+        routes = self._routes
         route = next((r for r in _ROUTE_PRIORITY if r in routes), routes[-1] if routes else None)
-        status = state.last_status if end_status is None else end_status
+        events = tuple(state.events)
+        state.events.clear()
         return CommandResult(
             tuple(out.chunks),
-            status,
+            state.last_status if end_status is None else end_status,
             route or Route.BUILTIN,
             end_session=end_status is not None,
+            continuation=bool(self._pending) and state.mode == "interactive",
+            preamble=preamble,
+            events=events,
         )
 
-    # --- internals ----------------------------------------------------------------------
+    # --- reading commands ---------------------------------------------------------------
+
+    def _feed(self, raw: str, out: Out) -> bool:
+        """One physical line of an interactive/login shell. Returns True if it ran something."""
+        state = self.state
+        if not self._pending:
+            self._pending_start = state.line_no if state.mode == "login" else 1
+        self._pending.append(raw)
+        source = "\n".join(self._pending)
+        try:
+            items = parse(source, state.aliases if state.interactive else None)
+        except Incomplete:
+            return False
+        except ShellSyntaxError as exc:
+            self._pending.clear()
+            self._remember(source)
+            self._syntax_error(exc, source, self._pending_start, out)
+            return True
+        self._pending.clear()
+        self._remember(source)
+        self._execute(items, out, self._pending_start)
+        return bool(items)
+
+    def _run_text(self, text: str, out: Out, *, start_line: int, at_eof: bool) -> None:
+        """A script (exec command, ``bash -c``, ``| sh``, ``source``): run each complete command."""
+        lines = text.split("\n")
+        buffer: list[str] = []
+        start = start_line
+        for index, raw in enumerate(lines):
+            if not buffer:
+                start = start_line + index
+            buffer.append(raw)
+            source = "\n".join(buffer)
+            try:
+                items = parse(source, None)
+            except Incomplete as exc:
+                if exc.quote == "\\" and index == len(lines) - 1:
+                    buffer[-1] = raw[:-1]  # a backslash at the very end is dropped
+                    self._run_text("\n".join(buffer), out, start_line=start, at_eof=at_eof)
+                    return
+                continue
+            except ShellSyntaxError as exc:
+                buffer = []
+                self._syntax_error(exc, source, start, out)
+                continue
+            buffer = []
+            self._execute(items, out, start)
+        if buffer and at_eof:
+            self._eof_error("\n".join(buffer), start, out)
 
     def _remember(self, text: str) -> None:
         """Interactive history with Ubuntu's HISTCONTROL=ignoreboth."""
+        if not self.state.interactive:
+            return
         history = self.state.history
         if not text.strip() or text.startswith((" ", "\t")):
             return
@@ -186,196 +340,723 @@ class EngineShell:
         history.append(text)
         del history[:-HISTSIZE]
 
-    def _run_line(self, line: str, out: Out, routes: list[Route]) -> None:
+    # --- syntax errors ------------------------------------------------------------------
+
+    def _syntax_error(self, exc: ShellSyntaxError, source: str, start: int, out: Out) -> None:
         state = self.state
-        try:
-            commands = split_commands(line)
-        except ShellSyntaxError as exc:
-            state.bash_error(out, exc.message)
-            state.last_status = 2
-            routes.append(Route.BUILTIN)
-            return
-        except Unsupported:
-            state.last_status = 0
-            routes.append(Route.PENDING)
-            return
-        for connector, text in commands:
-            if (connector == "&&" and state.last_status != 0) or (
-                connector == "||" and state.last_status == 0
-            ):
-                continue
-            try:
-                status, route = self._run_simple(text, out)
-            except ShellSyntaxError as exc:
+        line = start + exc.line - 1
+        state.last_status = 2
+        self._routes.append(Route.BUILTIN)
+        if isinstance(exc, UnsupportedSyntax):
+            state.emit(
+                EventId.SYNTAX_UNSUPPORTED, input=source[:MAX_LOGGED_INPUT], construct=exc.construct
+            )
+            if exc.construct == "parameter expansion":  # a runtime error in bash
+                state.line_no = line
                 state.bash_error(out, exc.message)
-                status, route = 2, Route.BUILTIN
-            except Unsupported:
-                status, route = 0, Route.PENDING
-            state.last_status = status
-            routes.append(route)
+                state.last_status = 1
+                return
+        if state.dialect == "dash":
+            out.err(f"sh: {line}: {_dash_message(exc.message)}\n")
+            return
+        out.err(f"{state.syntax_prefix(line)}{exc.message}\n")
+        if not state.interactive:
+            physical = (
+                source.split("\n")[exc.line - 1] if exc.line <= source.count("\n") + 1 else ""
+            )
+            out.err(f"{state.syntax_prefix(line)}`{physical}'\n")
 
-    def _lookup(self, name: str) -> str | None:
+    def _eof_error(self, source: str, start: int, out: Out) -> None:
+        """bash/dash at end of input with an unclosed quote or a trailing operator."""
         state = self.state
-        if name == "?":
-            return str(state.last_status)
-        if name == "$":
-            return str(self.osc.pid)
-        if name == "#":
-            return "0"
-        if name == "0":
-            return "bash" if state.mode == "exec" else "-bash"
-        if name.isdigit():
-            return ""
-        return state.get_var(name)
+        state.last_status = 2
+        self._routes.append(Route.BUILTIN)
+        try:
+            parse(source, None)
+            return
+        except Incomplete as exc:
+            quote = exc.quote
+        except ShellSyntaxError:
+            quote = None
+        if state.dialect == "dash":
+            line = start + source.count("\n")
+            message = (
+                "Unterminated quoted string" if quote in ('"', "'") else "end of file unexpected"
+            )
+            out.err(f"sh: {line}: Syntax error: {message}\n")
+            return
+        newlines = source.rstrip("\n").count("\n")
+        if quote in _CLOSERS:
+            line = start + newlines
+            message = f"unexpected EOF while looking for matching `{_CLOSERS[quote]}'"
+        else:
+            line = start + newlines + 1
+            message = "syntax error: unexpected end of file"
+        if state.interactive:
+            out.err(f"-bash: {message}\n")
+        else:
+            out.err(f"{state.syntax_prefix(line)}{message}\n")
 
-    def _tilde(self, user: str) -> str | None:
-        if not user:
-            return self.state.home
-        known = self.state.persona.user(user)
-        return known.home if known else None
+    # --- lists and pipelines ------------------------------------------------------------
 
-    def _words(self, text: str) -> list[Word]:
-        tokens = tokenize(text, self._lookup, self._tilde)
-        if any(not isinstance(t, Word) for t in tokens):
-            raise Unsupported("operator inside a command")
-        words: list[Word] = [t for t in tokens if isinstance(t, Word)]
-        # alias expansion of the first word (interactive shells only)
-        if words and words[0].plain and words[0].text in self.state.aliases:
-            value = self.state.aliases[words[0].text]
-            expanded = tokenize(value + text[words[0].end :], self._lookup, self._tilde)
-            if any(not isinstance(t, Word) for t in expanded):
-                raise Unsupported("operator inside an alias")
-            words = [t for t in expanded if isinstance(t, Word)]
-        return words
+    def _execute(self, items: list[AndOr], out: Out, start: int) -> None:
+        for item in items:
+            if item.background:
+                self._background(item, out, start)
+            else:
+                self._and_or(item, out, start)
 
-    def _run_simple(self, text: str, out: Out) -> tuple[int, Route]:
+    def _background(self, item: AndOr, out: Out, start: int) -> None:
+        """``cmd &``: runs at once in a subshell; interactive shells print the job line."""
         state = self.state
-        words = self._words(text)
-        assignments: list[tuple[str, str]] = []
-        while words and _is_assignment(words[0].text):
-            name, _, value = words[0].text.partition("=")
-            assignments.append((name, value))
-            words = words[1:]
-        if not words:
-            for name, value in assignments:
-                state.set_var(name, value)
-            return 0, Route.BUILTIN
-        argv: list[str] = []
-        for word in words:
-            argv.extend(self._glob(word))
+        self._jobs += 1
+        self._last_pid += 1 + secrets.randbelow(40)
+        if state.interactive:
+            out.err(f"[{self._jobs}] {self._last_pid}\n")
+        with self._subshell(), suppress(builtins.ExitShell):
+            self._and_or(item, out, start)
+        state.last_status = 0
+
+    def _and_or(self, item: AndOr, out: Out, start: int) -> None:
+        state = self.state
+        state.last_status = self._pipeline(item.first, out, start)
+        for op, pipeline in item.rest:
+            if (op == "&&") == (state.last_status == 0):
+                state.last_status = self._pipeline(pipeline, out, start)
+
+    def _pipeline(self, pipeline: Pipeline, out: Out, start: int) -> int:
+        commands = pipeline.commands
+        if len(commands) == 1:
+            status = self._command(commands[0], out, start)
+        else:
+            stdin = out.stdin
+            status = 0
+            for index, command in enumerate(commands):
+                last = index == len(commands) - 1
+                stage = Out(stdin, tty=out.tty and last)
+                with self._subshell():  # every element of a pipeline is a subshell
+                    try:
+                        status = self._command(command, stage, start)
+                    except builtins.ExitShell as exc:
+                        status = exc.status
+                for fd, text in stage.chunks:
+                    if fd == STDOUT and not last:
+                        continue
+                    out.write(fd, text)
+                stdin = stage.stdout
+        return (0 if status else 1) if pipeline.negate else status
+
+    def _command(self, command: Simple | Group, out: Out, start: int) -> int:
+        if isinstance(command, Group):
+            return self._group(command, out, start)
+        return self._simple(command, out, start)
+
+    def _group(self, group: Group, out: Out, start: int) -> int:
+        state = self.state
+        expander = Expander(state, self._capturer(out), self.osc.pid)
+        inner = Out(out.stdin)
+        table = self._redirect(group.redirects, inner, out, expander)
+        if table is None:
+            return 1 if state.dialect == "bash" else 2
+        inner.tty = out.tty and table[STDOUT] == _Sink("fd", STDOUT)
+        try:
+            if group.subshell:
+                with self._subshell():
+                    try:
+                        self._execute(group.body, inner, start)
+                    except builtins.ExitShell as exc:
+                        state.last_status = exc.status
+            else:
+                self._execute(group.body, inner, start)
+        finally:
+            self._deliver(inner, table, out)
+        return state.last_status
+
+    # --- simple commands ----------------------------------------------------------------
+
+    def _simple(self, cmd: Simple, out: Out, start: int) -> int:
+        state = self.state
+        state.line_no = start + cmd.line - 1
+        state.commands_run += 1
+        if state.commands_run > MAX_COMMANDS:
+            raise _Budget
+        self._sub_status = None
+        expander = Expander(state, self._capturer(out), self.osc.pid)
+        argv = expander.words(cmd.words)
+        assignments = [(name, expander.string(word)) for name, word in cmd.assignments]
+        inner = Out(out.stdin)
+        table = self._redirect(cmd.redirects, inner, out, expander)
+        if table is None:
+            self._routes.append(Route.BUILTIN)
+            return 1 if state.dialect == "bash" else 2
+        inner.tty = out.tty and table.get(STDOUT) == _Sink("fd", STDOUT)
+        state.stdout_tty = inner.tty
+        try:
+            if not argv:
+                for name, value in assignments:
+                    state.set_var(name, value)
+                self._routes.append(Route.BUILTIN)
+                return self._sub_status or 0
+            with self._temp_env(assignments):
+                return self._dispatch(argv, inner)
+        finally:
+            self._deliver(inner, table, out)
+
+    @contextmanager
+    def _temp_env(self, assignments: list[tuple[str, str]]) -> Iterator[None]:
+        """``A=1 cmd``: exported to ``cmd`` only."""
+        state = self.state
+        saved = [(name, name in state.env, state.env.get(name)) for name, _ in assignments]
+        for name, value in assignments:
+            state.env[name] = value[:8192]
+        try:
+            yield
+        finally:
+            for name, existed, value in saved:
+                if existed:
+                    state.env[name] = value
+                else:
+                    state.env.pop(name, None)
+
+    def _dispatch(self, argv: list[str], out: Out) -> int:
+        """Run one expanded command: shell builtin, else a program from $PATH."""
+        state = self.state
         name, args = argv[0], argv[1:]
+        special = self._special_builtin(name)
+        if special is not None:
+            self._routes.append(Route.BUILTIN)
+            return special(args, out)
         if name in builtins.BUILTINS:
-            return builtins.BUILTINS[name](state, args, out), Route.BUILTIN
+            self._routes.append(Route.BUILTIN)
+            return builtins.BUILTINS[name](state, args, out)
         if "/" in name:
             return self._exec_path(name, args, out)
         path = builtins.find_in_path(state, name)
         if path is None:
-            if state.interactive:
-                out.err(f"{name}: command not found\n")  # Ubuntu's command-not-found
-            else:
-                state.bash_error(out, f"{name}: command not found")
-            return 127, Route.NOT_FOUND
+            return self._not_found(name, args, out)
         return self._run_binary(state.fs.resolve(path), name, args, out)
 
-    def _exec_path(self, name: str, args: list[str], out: Out) -> tuple[int, Route]:
+    def _not_found(self, name: str, args: list[str], out: Out) -> int:
+        state = self.state
+        self._routes.append(Route.NOT_FOUND)
+        if name in DOWNLOADERS:  # the URL is an IOC even if the tool is missing
+            for arg in args:
+                if "://" in arg or ("." in arg and not arg.startswith("-")):
+                    programs.log_download(state, arg, "-")
+        if state.dialect == "dash":
+            state.bash_error(out, f"{name}: not found")
+        elif state.interactive:
+            suggestion = state.persona.command_not_found.get(name)
+            out.err(suggestion if suggestion else f"{name}: command not found\n")
+        else:
+            state.bash_error(out, f"{name}: command not found")
+        return 127
+
+    def _exec_path(self, name: str, args: list[str], out: Out) -> int:
         state = self.state
         try:
             physical, node = state.fs.lookup(normalize(name, state.cwd))
         except FSError as exc:
+            self._routes.append(Route.NOT_FOUND)
             state.bash_error(out, f"{name}: {exc.message}")
-            return (127 if exc.code in (errno.ENOENT, errno.ENOTDIR) else 126), Route.NOT_FOUND
-        if node.is_dir:
-            state.bash_error(out, f"{name}: Is a directory")
-            return 126, Route.BUILTIN
-        if not SessionFS.allowed(node, state.uid, state.gids, 1):
-            state.bash_error(out, f"{name}: Permission denied")
-            return 126, Route.BUILTIN
+            return 127 if exc.code in (errno.ENOENT, errno.ENOTDIR) else 126
+        problem = "Is a directory" if node.is_dir else None
+        if problem is None and not SessionFS.allowed(node, state.uid, state.gids, 1):
+            problem = "Permission denied"
+        if problem is not None:
+            self._routes.append(Route.BUILTIN)
+            state.bash_error(out, f"{name}: {problem}")
+            return 126
         return self._run_binary(physical, name, args, out)
 
-    def _run_binary(self, physical: str, name: str, args: list[str], out: Out) -> tuple[int, Route]:
-        program = name_of(physical)
-        coreutils = self.state.persona.coreutils.directory
-        if physical == join(coreutils, program) and program in fsutils.PROGRAMS:
-            return fsutils.run_program(self.state, program, args, out), Route.VFS
-        # In the persona but not modelled yet: persona handlers (M2b) / LLM (M3).
-        return 0, Route.PENDING
-
-    def _glob(self, word: Word) -> list[str]:
-        """Pathname expansion against the session's file system (no match: literal)."""
-        if word.pattern is None:
-            return [word.text]
+    def _run_binary(self, physical: str, name: str, args: list[str], out: Out) -> int:
         state = self.state
-        absolute = word.pattern.startswith("/")
-        parts = [p for p in word.pattern.split("/") if p]
-        found: list[tuple[str, str]] = [
-            ("/" if absolute else "", state.cwd if not absolute else "/")
-        ]
-        for index, part in enumerate(parts):
-            last = index == len(parts) - 1
-            matches: list[tuple[str, str]] = []
-            literal = _unescape(part)
-            for shown, physical_dir in found:
-                if not _has_glob(part):
-                    matches.append((shown + literal, join(physical_dir, literal)))
-                    continue
+        program = name_of(physical)
+        in_coreutils = physical == join(state.persona.coreutils.directory, program)
+        if in_coreutils and program in COREUTILS:
+            self._routes.append(Route.VFS)
+            if program in fsutils.PROGRAMS:
+                return fsutils.run_program(state, program, args, out)
+            return COREUTILS[program](state, args, out)
+        wrapper = (
+            self._wrapper(program)
+            if in_coreutils or program in ("bash", "dash", "sudo", "busybox")
+            else None
+        )
+        if wrapper is not None:
+            return wrapper(name, args, out)
+        if not in_coreutils and program in PROGRAMS:
+            function, route = PROGRAMS[program]
+            self._routes.append(route)
+            return function(state, args, out)
+        node = state.fs.get(physical)
+        if node is not None and node.kind == "file" and not node.data and node.size is None:
+            self._routes.append(Route.BUILTIN)
+            return 0  # an empty file (e.g. after a failed wget -O): runs and does nothing
+        # In the persona but not modelled yet: persona handlers (M2b) / LLM (M3).
+        self._routes.append(Route.PENDING)
+        return 0
+
+    # --- redirections -----------------------------------------------------------------
+
+    def _redirect(
+        self, redirects: list[Redirect], inner: Out, out: Out, expander: Expander
+    ) -> dict[int, _Sink] | None:
+        """Apply redirections left to right; on error print bash's message and return None."""
+        table: dict[int, _Sink] = {STDOUT: _Sink("fd", STDOUT), STDERR: _Sink("fd", STDERR)}
+        for redirect in redirects:
+            target = expander.string(redirect.target)
+            op = redirect.op
+            if op in (">&", "<&"):
+                if target == "-":
+                    table[redirect.fd] = _Sink("null")
+                elif target.isdigit():
+                    if int(target) in table:
+                        table[redirect.fd] = table[int(target)]
+                    elif op == ">&":
+                        return self._redirect_error(f"{target}: Bad file descriptor", table, out)
+                elif op == ">&":  # ">& file" = "&> file"
+                    sink = self._open(target, append=False, table=table, out=out)
+                    if sink is None:
+                        return None
+                    table[STDOUT] = table[STDERR] = sink
+                continue
+            if op == "<":
+                data = self._read_target(target, table, out)
+                if data is None:
+                    return None
+                inner.stdin = data
+                continue
+            sink = self._open(target, append=op in (">>", "&>>"), table=table, out=out)
+            if sink is None:
+                return None
+            if op in ("&>", "&>>"):
+                table[STDOUT] = table[STDERR] = sink
+            else:
+                table[redirect.fd] = sink
+        return table
+
+    def _open(
+        self, target: str, *, append: bool, table: dict[int, _Sink], out: Out
+    ) -> _Sink | None:
+        state = self.state
+        path = normalize(target, state.cwd) if target else ""
+        try:
+            if not target:
+                raise FSError(errno.ENOENT, target)
+            physical = state.fs.resolve(path)
+            node = state.fs.get(physical)
+            if node is not None and node.kind == "char":
+                return _Sink("null")
+            state.fs.write_file(physical, b"", uid=state.uid, gids=state.gids, append=append)
+        except FSError as exc:
+            if state.dialect == "dash":
+                reason = {errno.ENOENT: "Directory nonexistent"}.get(exc.code, exc.message)
+                self._redirect_error(f"cannot create {target}: {reason}", table, out)
+            else:
+                self._redirect_error(f"{target}: {exc.message}", table, out)
+            return None
+        return _Sink("file", path=physical)
+
+    def _read_target(self, target: str, table: dict[int, _Sink], out: Out) -> str | None:
+        state = self.state
+        try:
+            _, node = state.fs.lookup(normalize(target, state.cwd))
+            if node.is_dir:
+                return ""  # bash: reading a directory fails later, in the program
+            if not SessionFS.allowed(node, state.uid, state.gids, 4):
+                raise FSError(errno.EACCES, target)
+        except FSError as exc:
+            if state.dialect == "dash":
+                self._redirect_error(f"cannot open {target}: No such file", table, out)
+            else:
+                self._redirect_error(f"{target}: {exc.message}", table, out)
+            return None
+        return node.data.decode("utf-8", errors="replace")
+
+    def _redirect_error(self, message: str, table: dict[int, _Sink], out: Out) -> None:
+        errors = Out()
+        self.state.bash_error(errors, message)
+        self._deliver(errors, table, out)
+        return None
+
+    def _deliver(self, inner: Out, table: dict[int, _Sink], out: Out) -> None:
+        """Send what a command wrote to where its redirections point."""
+        state = self.state
+        files: dict[str, list[str]] = {}
+        for fd, text in inner.chunks:
+            sink = table.get(fd)
+            if sink is None or sink.kind == "null":
+                continue
+            if sink.kind == "fd":
+                out.write(sink.fd, text)
+            else:
+                files.setdefault(sink.path, []).append(text)
+        for path, texts in files.items():
+            data = "".join(texts).encode("utf-8", "surrogateescape")
+            # e.g. overlay full: bash would report ENOSPC on write
+            with contextlib.suppress(FSError):
+                state.fs.write_file(path, data, uid=state.uid, gids=state.gids, append=True)
+
+    # --- command substitution and subshells ----------------------------------------------
+
+    def _capturer(self, out: Out) -> Callable[[str], str]:
+        def capture(source: str) -> str:
+            state = self.state
+            if state.depth >= MAX_DEPTH:
+                state.bash_error(out, "fork: retry: Resource temporarily unavailable")
+                return ""
+            sub = Out()
+            with self._subshell():
+                state.depth += 1
                 try:
-                    real_dir, node = state.fs.lookup(physical_dir)
-                except FSError:
-                    continue
-                if not node.is_dir or not SessionFS.allowed(node, state.uid, state.gids, 4):
-                    continue
-                for child in state.fs.list_names(real_dir):
-                    if child.startswith(".") and not part.startswith("."):
-                        continue
-                    if fnmatch.fnmatchcase(child, part):
-                        matches.append((shown + child, join(physical_dir, child)))
-            if not last:
-                matches = [(s + "/", p) for s, p in matches if _is_dir(state.fs, p)]
-            found = matches
-        trailing = word.pattern.endswith("/")
-        results = [
-            shown if trailing else shown.rstrip("/") or "/"
-            for shown, path in found
-            if _lexists(state.fs, path)
-        ]
-        # en_US.UTF-8 collation, approximately: case-insensitive first
-        results.sort(key=lambda s: (s.lower(), s))
-        return results or [word.text]
+                    self._run_text(source, sub, start_line=state.line_no, at_eof=True)
+                except builtins.ExitShell as exc:
+                    state.last_status = exc.status
+            self._sub_status = state.last_status
+            for fd, text in sub.chunks:
+                if fd == STDERR:
+                    out.err(text)
+            return sub.stdout
+
+        return capture
+
+    @contextmanager
+    def _subshell(self) -> Iterator[None]:
+        """A copy of the shell state; the file system is shared (like a forked shell)."""
+        s = self.state
+        saved = (s.cwd, dict(s.env), dict(s.variables), dict(s.aliases), s.shell_name, s.dialect,
+                 s.command_string, s.line_no, s.depth, s.stdout_tty)  # fmt: skip
+        try:
+            yield
+        finally:
+            (s.cwd, s.env, s.variables, s.aliases, s.shell_name, s.dialect,
+             s.command_string, s.line_no, s.depth, s.stdout_tty) = saved  # fmt: skip
+
+    # --- builtins that need the executor ----------------------------------------------------
+
+    def _special_builtin(self, name: str) -> Callable[[list[str], Out], int] | None:
+        return {
+            "exec": self._exec,
+            "eval": self._eval,
+            "source": self._source,
+            ".": self._source,
+            "command": self._command_builtin,
+        }.get(name)
+
+    def _exec(self, args: list[str], out: Out) -> int:
+        if not args:
+            return 0
+        if name_of(args[0]) in ("bash", "sh", "dash") and len(args) == 1:
+            return 0  # "exec bash": the new shell looks the same
+        status = self._dispatch(args, out)
+        raise builtins.ExitShell(status)
+
+    def _eval(self, args: list[str], out: Out) -> int:
+        return self._in_same_shell(" ".join(args), out, start_line=self.state.line_no)
+
+    def _source(self, args: list[str], out: Out) -> int:
+        state = self.state
+        if not args:
+            state.bash_error(out, ".: filename argument required")
+            out.err(".: usage: . filename [arguments]\n")
+            return 2
+        text = self._read_script(args[0], out)
+        if text is None:
+            return 1
+        return self._in_same_shell(text, out, start_line=1)
+
+    def _in_same_shell(self, text: str, out: Out, *, start_line: int) -> int:
+        """eval / source: no subshell, but nested like one (``X='eval $X'; eval $X``)."""
+        state = self.state
+        if state.depth >= MAX_DEPTH:
+            state.bash_error(out, "maximum nesting level exceeded")
+            return 1
+        state.depth += 1
+        try:
+            self._run_text(text, out, start_line=start_line, at_eof=True)
+        finally:
+            state.depth -= 1
+        return state.last_status
+
+    def _command_builtin(self, args: list[str], out: Out) -> int:
+        state = self.state
+        if args and args[0] in ("-v", "-V"):
+            status = 1
+            for name in args[1:]:
+                if name in builtins.BUILTINS or self._special_builtin(name) is not None:
+                    out.out(name + "\n")
+                    status = 0
+                elif (path := builtins.find_in_path(state, name)) is not None:
+                    out.out(path + "\n")
+                    status = 0
+            return status
+        return self._dispatch(args, out) if args else 0
+
+    def _read_script(self, path: str, out: Out) -> str | None:
+        state = self.state
+        try:
+            _, node = state.fs.lookup(normalize(path, state.cwd))
+            if node.is_dir:
+                raise FSError(errno.EISDIR, path)
+        except FSError as exc:
+            state.bash_error(out, f"{path}: {exc.message}")
+            return None
+        return node.data.decode("utf-8", errors="replace")
+
+    # --- wrappers: programs that run other commands --------------------------------------------
+
+    def _wrapper(self, program: str) -> Callable[[str, list[str], Out], int] | None:
+        return {
+            "bash": self._bash,
+            "dash": self._dash,
+            "sudo": self._sudo,
+            "env": self._env,
+            "nohup": self._nohup,
+            "timeout": self._timeout,
+            "busybox": self._busybox,
+            "sleep": self._sleep,
+        }.get(program)
+
+    def _bash(self, name: str, args: list[str], out: Out) -> int:
+        return self._shell_program("bash", "bash", args, out)
+
+    def _dash(self, name: str, args: list[str], out: Out) -> int:
+        return self._shell_program("dash", "sh", args, out)
+
+    def _shell_program(self, dialect: str, shown: str, args: list[str], out: Out) -> int:
+        """``bash -c STRING``, ``sh FILE``, ``... | sh`` (script from stdin)."""
+        state = self.state
+        self._routes.append(Route.BUILTIN)
+        script: str | None = None
+        command_string = False
+        rest = list(args)
+        while rest and rest[0].startswith(("-", "+")) and rest[0] not in ("-", "--"):
+            option = rest.pop(0)
+            if "c" in option[1:]:
+                if not rest:
+                    state.bash_error(out, f"{option}: option requires an argument")
+                    return 2
+                script, command_string = rest.pop(0), True
+                break
+        if script is None and rest:
+            path = rest[0] if rest[0] != "--" else (rest[1] if len(rest) > 1 else "")
+            loaded = self._read_nested_script(dialect, shown, path, out)
+            if isinstance(loaded, int):
+                return loaded
+            script = loaded
+        stdin = out.stdin
+        if script is None:
+            if stdin is None:
+                return 0  # an interactive sub-shell: mirage keeps the current one
+            script, stdin = stdin, None  # the script is what the shell reads from stdin
+        if state.depth >= MAX_DEPTH:
+            state.bash_error(out, "fork: retry: Resource temporarily unavailable")
+            return 254
+        inner = Out(stdin, tty=out.tty)
+        with self._subshell():
+            state.variables = {}
+            state.aliases = {}
+            state.shell_name = shown
+            state.dialect = dialect  # type: ignore[assignment]
+            state.command_string = command_string
+            state.depth += 1
+            try:
+                self._run_text(script, inner, start_line=1, at_eof=True)
+                status = state.last_status
+            except builtins.ExitShell as exc:
+                status = exc.status
+            finally:
+                for fd, text in inner.chunks:
+                    out.write(fd, text)
+        return status
+
+    def _read_nested_script(self, dialect: str, shown: str, path: str, out: Out) -> str | int:
+        """The script's text, or the exit status after printing the shell's error."""
+        state = self.state
+        try:
+            _, node = state.fs.lookup(normalize(path, state.cwd))
+            if node.is_dir:
+                raise FSError(errno.EISDIR, path)
+        except FSError as exc:
+            if dialect == "dash":  # ref: "sh: 0: cannot open nope.sh: No such file"
+                out.err(f"sh: 0: cannot open {path}: No such file\n")
+                return 2
+            if exc.code == errno.EISDIR:  # ref: "/tmp: /tmp: Is a directory", 126
+                out.err(f"{path}: {path}: Is a directory\n")
+                return 126
+            out.err(f"{shown}: {path}: {exc.message}\n")
+            return 127
+        return node.data.decode("utf-8", errors="replace")
+
+    def _sudo(self, name: str, args: list[str], out: Out) -> int:
+        state = self.state
+        rest = list(args)
+        non_interactive = False
+        while rest and rest[0].startswith("-"):
+            option = rest.pop(0)
+            if option in ("-u", "-g", "-C", "-D", "-p", "-r", "-t", "-U", "-h") and rest:
+                rest.pop(0)
+            if option == "-n" or (not option.startswith("--") and "n" in option[1:]):
+                non_interactive = True
+            if option == "--":
+                break
+        if state.uid == 0:
+            if not rest:
+                self._routes.append(Route.BUILTIN)
+                return 0
+            return self._dispatch(rest, out)
+        self._routes.append(Route.HANDLER)
+        if non_interactive:
+            out.err("sudo: interactive authentication is required\n")
+            return 1
+        if state.mode != "interactive":
+            out.err("sudo: A terminal is required to authenticate\n")
+            return 1
+        self._routes[-1] = Route.PENDING  # password prompt: later milestone
+        return 1
+
+    def _env(self, name: str, args: list[str], out: Out) -> int:
+        state = self.state
+        rest = list(args)
+        clear = False
+        unset: list[str] = []
+        while rest and rest[0].startswith("-") and rest[0] != "-":
+            option = rest.pop(0)
+            if option in ("-i", "--ignore-environment"):
+                clear = True
+            elif option == "-u" and rest:
+                unset.append(rest.pop(0))
+            elif option == "--":
+                break
+        assignments = []
+        while rest and "=" in rest[0] and not rest[0].startswith("="):
+            key, _, value = rest.pop(0).partition("=")
+            assignments.append((key, value))
+        if not rest:
+            self._routes.append(Route.VFS)
+            env = (
+                {}
+                if clear
+                else {k: v for k, v in state.env.items() if v is not None and k not in unset}
+            )
+            env.update(assignments)
+            out.out("".join(f"{k}={v}\n" for k, v in env.items()))
+            return 0
+        # The program is looked up before the environment changes (execvp in env).
+        path = rest[0] if "/" in rest[0] else builtins.find_in_path(state, rest[0])
+        if path is None:
+            self._routes.append(Route.NOT_FOUND)
+            out.err(f"env: '{rest[0]}': No such file or directory\n")
+            return 127
+        saved = dict(state.env)
+        try:
+            if clear:
+                state.env = {}
+            for key in unset:
+                state.env.pop(key, None)
+            for key, value in assignments:
+                state.env[key] = value[:8192]
+            if "/" in rest[0]:
+                return self._exec_path(rest[0], rest[1:], out)
+            return self._run_binary(state.fs.resolve(path), rest[0], rest[1:], out)
+        finally:
+            state.env = saved
+
+    def _nohup(self, name: str, args: list[str], out: Out) -> int:
+        state = self.state
+        if not args:
+            self._routes.append(Route.VFS)
+            out.err("nohup: missing operand\nTry 'nohup --help' for more information.\n")
+            return 125
+        if not out.tty:
+            return self._dispatch(args, out)
+        out.err("nohup: ignoring input and appending output to 'nohup.out'\n")
+        captured = Out(None)
+        status = self._dispatch(args, captured)
+        table = {
+            STDOUT: _Sink("file", path=join(state.cwd, "nohup.out")),
+            STDERR: _Sink("fd", STDERR),
+        }
+        try:
+            state.fs.write_file(
+                table[STDOUT].path, b"", uid=state.uid, gids=state.gids, append=True
+            )
+        except FSError:
+            table[STDOUT] = _Sink("null")
+        self._deliver(captured, table, out)
+        return status
+
+    def _timeout(self, name: str, args: list[str], out: Out) -> int:
+        rest = [a for a in args if not a.startswith("-")] if args else []
+        if len(rest) < 2:
+            self._routes.append(Route.VFS)
+            out.err(
+                "error: the following required arguments were not provided:\n"
+                "  <duration>\n  <command>...\n\n"
+                "Usage: timeout [OPTION] DURATION COMMAND...\n\n"
+                "For more information, try '--help'.\n"
+            )
+            return 125
+        start = args.index(rest[0])
+        limit = _seconds(rest[0])
+        command = args[start + 1 :]
+        if name_of(command[0]) == "sleep" and limit is not None:
+            wanted = sum(filter(None, (_seconds(a) for a in command[1:])), 0.0)
+            if wanted > limit:
+                self._routes.append(Route.VFS)
+                return 124
+        return self._dispatch(command, out)
+
+    def _sleep(self, name: str, args: list[str], out: Out) -> int:
+        """No real delay: the session must stay responsive (known difference)."""
+        self._routes.append(Route.VFS)
+        if not args:
+            out.err("sleep: missing operand\nTry 'sleep --help' for more information.\n")
+            return 1
+        return 0
+
+    def _busybox(self, name: str, args: list[str], out: Out) -> int:
+        state = self.state
+        if not args or args[0] in ("--help", "--list"):
+            self._routes.append(Route.PENDING)  # help text: persona outputs (M2b)
+            return 0
+        applet, rest = args[0], args[1:]
+        if applet in BUSYBOX_OWN:
+            self._routes.append(Route.HANDLER)
+            return BUSYBOX_OWN[applet](state, rest, out)
+        if applet not in BUSYBOX_APPLETS:
+            self._routes.append(Route.HANDLER)
+            out.err(f"{applet}: applet not found\n")
+            return 127
+        if applet in ("sh", "ash"):
+            return self._shell_program("dash", "sh", rest, out)
+        if applet in builtins.BUILTINS:
+            self._routes.append(Route.HANDLER)
+            return builtins.BUILTINS[applet](state, rest, out)
+        return self._dispatch([applet, *rest], out)
 
 
-def _lexists(fs: SessionFS, path: str) -> bool:
+def _seconds(text: str) -> float | None:
+    units = {"s": 1, "m": 60, "h": 3600, "d": 86400}
+    number, unit = (text[:-1], text[-1]) if text and text[-1] in units else (text, "s")
     try:
-        fs.lookup(path, follow=False)
-    except FSError:
-        return False
-    return True
+        return float(number) * units[unit]
+    except ValueError:
+        return None
 
 
-def _is_dir(fs: SessionFS, path: str) -> bool:
-    try:
-        return fs.lookup(path)[1].is_dir
-    except FSError:
-        return False
-
-
-def _has_glob(part: str) -> bool:
-    return any(
-        c in GLOB_CHARS for c in part.replace("[*]", "").replace("[?]", "").replace("[[]", "")
-    )
-
-
-def _unescape(part: str) -> str:
-    return part.replace("[*]", "*").replace("[?]", "?").replace("[[]", "[")
-
-
-def _is_assignment(text: str) -> bool:
-    name, sep, _ = text.partition("=")
-    return (
-        bool(sep)
-        and bool(name)
-        and name[0] in _ASSIGNMENT_CHARS
-        and (name.replace("_", "a").isalnum() and name.isascii())
-    )
+def _dash_message(message: str) -> str:
+    """bash's "syntax error near unexpected token `X'" in dash's words."""
+    if message.endswith("bad substitution"):
+        return "Bad substitution"
+    marker = "unexpected token `"
+    if marker in message:
+        word = message.split(marker, 1)[1].rstrip("'")
+        if word == "newline":
+            return "Syntax error: end of file unexpected"
+        return f'Syntax error: "{word}" unexpected'
+    return "Syntax error: " + message
 
 
 def _safe_name(name: str) -> bool:

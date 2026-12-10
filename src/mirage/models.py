@@ -38,6 +38,7 @@ class EventId(StrEnum):
     INJECTION_SUSPECTED = "mirage.injection.suspected"
     LOG_TRUNCATED = "mirage.log.truncated"
     CONNECTION_DROPPED = "mirage.connection.dropped"  # MaxStartups / connection limit summary
+    SYNTAX_UNSUPPORTED = "mirage.syntax.unsupported"  # valid bash mirage does not model
 
 
 class Route(StrEnum):
@@ -69,6 +70,10 @@ class CommandResult:
     exit_status: int
     route: Route
     end_session: bool = False  # exit / logout
+    # The line is incomplete (open quote, trailing |): show PS2 and read more.
+    continuation: bool = False
+    preamble: str = ""  # terminal bytes before the output (bash PS0), written raw
+    events: tuple[tuple[str, dict[str, object]], ...] = ()  # (EventId, fields) to log
 
     @property
     def text(self) -> str:

@@ -6,6 +6,7 @@ import errno
 import re
 from collections.abc import Callable
 
+from mirage.engine import textutils
 from mirage.engine.state import Out, ShellState
 from mirage.engine.vfs import FSError, SessionFS, join, normalize
 
@@ -77,14 +78,15 @@ def cd(state: ShellState, args: list[str], out: Out) -> int:
     new = normalize(target, state.cwd)  # bash cd is logical: ".." is lexical
     try:
         _, node = state.fs.lookup(new)
+        if not node.is_dir:
+            raise FSError(errno.ENOTDIR, target)
+        if not SessionFS.allowed(node, state.uid, state.gids, 1):
+            raise FSError(errno.EACCES, target)
     except FSError as exc:
+        if state.dialect == "dash":  # ref: "sh: 1: cd: can't cd to /nope", status 2
+            state.bash_error(out, f"cd: can't cd to {target}")
+            return 2
         state.bash_error(out, f"cd: {target}: {exc.message}")
-        return 1
-    if not node.is_dir:
-        state.bash_error(out, f"cd: {target}: Not a directory")
-        return 1
-    if not SessionFS.allowed(node, state.uid, state.gids, 1):
-        state.bash_error(out, f"cd: {target}: Permission denied")
         return 1
     state.env["OLDPWD"] = state.cwd
     state.cwd = new
@@ -322,6 +324,78 @@ def type_(state: ShellState, args: list[str], out: Out) -> int:
     return status
 
 
+def kill(state: ShellState, args: list[str], out: Out) -> int:
+    """The persona runs no attacker processes: every PID is gone (ref text)."""
+    if args and args[0] == "-l":
+        out.out(" 1) SIGHUP\t 2) SIGINT\t 3) SIGQUIT\t 4) SIGILL\t 5) SIGTRAP\n")
+        return 0
+    targets = args
+    if args and args[0] in ("-s", "-n"):
+        targets = args[2:]
+    elif args and args[0].startswith("-"):  # -9, -KILL, -SIGTERM
+        targets = args[1:]
+    if not targets:
+        state.bash_error(
+            out,
+            "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ..."
+            " or kill -l [sigspec]",
+        )
+        return 2
+    status = 0
+    for target in targets:
+        if target.lstrip("-").isdigit():
+            state.bash_error(out, f"kill: ({target}) - No such process")
+        elif target.startswith("%"):
+            state.bash_error(out, f"kill: {target}: no such job")
+        else:
+            state.bash_error(out, f"kill: {target}: arguments must be process or job IDs")
+        status = 1
+    return status
+
+
+_ULIMITS = {
+    "n": ("open files", "1024"),
+    "u": ("max user processes", "7591"),
+    "s": ("stack size", "8192"),
+    "c": ("core file size", "0"),
+    "f": ("file size", "unlimited"),
+    "v": ("virtual memory", "unlimited"),
+}
+
+
+def ulimit(state: ShellState, args: list[str], out: Out) -> int:
+    flag, value = "f", None
+    for arg in args:
+        if arg.startswith("-") and len(arg) > 1:
+            flag = arg[-1] if arg[-1] in _ULIMITS else flag
+        else:
+            value = arg
+    name, current = _ULIMITS[flag]
+    if value is None:
+        out.out(current + "\n")
+        return 0
+    raising = (
+        value == "unlimited"
+        or not value.isdigit()
+        or (current != "unlimited" and int(value) > int(current))
+    )
+    if state.uid != 0 and raising:
+        state.bash_error(out, f"ulimit: {name}: cannot modify limit: Operation not permitted")
+        return 1
+    return 0
+
+
+def set_(state: ShellState, args: list[str], out: Out) -> int:
+    """``set +o history``, ``set -e`` ... are accepted; without arguments: list variables."""
+    if not args:
+        merged = {**{k: v for k, v in state.env.items() if v is not None}, **state.variables}
+        for name in sorted(merged):
+            value = merged[name]
+            shown = _quote_alias(value) if re.search(r"[^\w/.:,=@%+-]", value) else value
+            out.out(f"{name}={shown}\n")
+    return 0
+
+
 def true(state: ShellState, args: list[str], out: Out) -> int:
     return 0
 
@@ -339,9 +413,13 @@ BUILTINS: dict[str, Builtin] = {
     "export": export,
     "false": false,
     "history": history,
+    "kill": kill,
     "logout": logout,
+    "printf": textutils.printf,
     "pwd": pwd,
+    "set": set_,
     "true": true,
+    "ulimit": ulimit,
     "type": type_,
     "unalias": unalias,
     "unset": unset,

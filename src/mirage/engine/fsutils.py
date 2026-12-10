@@ -87,7 +87,7 @@ class Entry:
 
 
 def mode_string(node: Node) -> str:
-    kind = {"dir": "d", "link": "l", "file": "-"}[node.kind]
+    kind = {"dir": "d", "link": "l", "file": "-", "char": "c"}[node.kind]
     m = node.mode
     chars = []
     for shift, special, special_char in ((6, 0o4000, "s"), (3, 0o2000, "s"), (0, 0o1000, "t")):
@@ -122,6 +122,8 @@ def color_of(node: Node | None, name: str, *, dangling: bool = False) -> str | N
         return None
     if node.is_link:
         return "40;31;01" if dangling else "01;36"
+    if node.kind == "char":
+        return "40;33;01"
     if node.is_dir:
         sticky, other_w = node.mode & 0o1000, node.mode & 0o002
         if sticky and other_w:
@@ -268,7 +270,7 @@ def _long_lines(state: ShellState, entries: list[Entry], opts: set[str], paint: 
                 str(state.fs.nlink(e.path, e.node)),
                 users.get(e.node.uid, str(e.node.uid)),
                 groups.get(e.node.gid, str(e.node.gid)),
-                _human(size) if "h" in opts else str(size),
+                e.node.rdev or (_human(size) if "h" in opts else str(size)),
                 ls_time(e.node.mtime, now),
                 e,
             )
@@ -411,9 +413,13 @@ def cat(state: ShellState, argv: list[str], out: Out) -> int:
         return _usage_error(out, "cat", exc)
     status = 0
     line_no = 0
-    for operand in operands:
+    for operand in operands or ["-"]:
         if operand == "-":
-            continue  # stdin: nothing is piped in yet (M2b)
+            text = out.stdin or ""
+            if "n" in opts:
+                text, line_no = _number(text, line_no)
+            out.out(text)
+            continue
         try:
             _, node = state.fs.lookup(normalize(operand, state.cwd))
             if node.is_dir:
@@ -426,13 +432,17 @@ def cat(state: ShellState, argv: list[str], out: Out) -> int:
             continue
         text = node.data.decode("utf-8", errors="replace")
         if "n" in opts:
-            numbered = []
-            for line in text.splitlines(keepends=True):
-                line_no += 1
-                numbered.append(f"{line_no:>6}\t{line}")
-            text = "".join(numbered)
+            text, line_no = _number(text, line_no)
         out.out(text)
     return status
+
+
+def _number(text: str, line_no: int) -> tuple[str, int]:
+    numbered = []
+    for line in text.splitlines(keepends=True):
+        line_no += 1
+        numbered.append(f"{line_no:>6}\t{line}")
+    return "".join(numbered), line_no
 
 
 # --- mkdir / touch / rm ------------------------------------------------------------

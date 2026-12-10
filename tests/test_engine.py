@@ -10,14 +10,15 @@ from pathlib import Path
 import pytest
 
 from mirage.engine import fsutils
-from mirage.engine.lexer import ShellSyntaxError, Unsupported, split_commands
+from mirage.engine.lexer import Incomplete, ShellSyntaxError
+from mirage.engine.parser import parse
 from mirage.engine.router import Engine
 from mirage.engine.vfs import BaseFS, FSError, Node, SessionFS, normalize
 from mirage.models import Route, ShellContext
 from mirage.persona.loader import PersonaError, load_persona
 from tests.conftest import PERSONA_DIR
 
-NOW = 1_797_000_000.0  # 2026-12-10
+NOW = 1_797_000_000.0  # 2026-12-11 14:40:00 UTC
 
 
 @pytest.fixture(scope="module")
@@ -232,7 +233,6 @@ async def test_coreutils_version(engine):
         ("rm /tmp", "rm: cannot remove '/tmp': Is a directory\n", 1),
         ("touch /nope/x", "touch: cannot touch '/nope/x': No such file or directory\n", 1),
         ("export 1x=2", "-bash: export: `1x=2': not a valid identifier\n", 1),
-        ("echo 'open", "-bash: unexpected EOF while looking for matching `''\n", 2),
         ("; ls", "-bash: syntax error near unexpected token `;'\n", 2),
     ],
 )
@@ -314,11 +314,15 @@ async def test_glob_and_tilde(engine):
     assert (await run(sh, "echo /e*/host*")).stdout == "/etc/hostname\n"
 
 
-async def test_unsupported_syntax_is_pending(engine):
+async def test_m2a_pending_syntax_now_runs(engine):
+    # M2a answered these with "pending"; T3 (M2b) executes them.
     sh = shell(engine)
-    for line in ("echo hi | base64", "cat x > /tmp/y", "echo $(id)", "(ls)", "sleep 1 &"):
-        result = await run(sh, line)
-        assert (result.route, result.text) == (Route.PENDING, ""), line
+    assert (await run(sh, "echo hi | base64")).stdout == "aGkK\n"
+    assert (await run(sh, "echo x > /tmp/y; cat /tmp/y")).stdout == "x\n"
+    assert (await run(sh, "echo $(echo id)")).stdout == "id\n"
+    assert (await run(sh, "(cd /tmp; pwd); pwd")).stdout == "/tmp\n/root\n"
+    result = await run(sh, "true &")
+    assert result.stdout == "" and result.stderr.startswith("[1] ")
 
 
 async def test_known_programs_without_implementation_are_pending(engine):
@@ -326,17 +330,17 @@ async def test_known_programs_without_implementation_are_pending(engine):
     assert (result.route, result.exit_status, result.text) == (Route.PENDING, 0, "")
 
 
-def test_split_commands():
-    assert split_commands("a; b && c || d #; e") == [
-        ("", "a"),
-        (";", " b "),
-        ("&&", " c "),
-        ("||", " d #; e"),
+def test_lists_split_on_operators_and_comments():
+    # replaces the M2a split_commands test (tests/test_parser.py covers the parser)
+    items = parse("a; b && c || d #; e")
+    assert [(i.first.commands[0].words[0].plain, [op for op, _ in i.rest]) for i in items] == [
+        ("a", []),
+        ("b", ["&&", "||"]),
     ]
+    with pytest.raises(Incomplete):
+        parse("a &&")
     with pytest.raises(ShellSyntaxError):
-        split_commands("a &&")
-    with pytest.raises(Unsupported):
-        split_commands("a | b")
+        parse("&& a")
 
 
 async def test_input_length_is_limited(persona):

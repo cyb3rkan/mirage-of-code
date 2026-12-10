@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 
 import asyncssh
 
-from mirage.models import STDERR, EventId, ShellContext
+from mirage.models import STDERR, CommandResult, EventId, ShellContext
 from mirage.ssh.commands import Shell
 from mirage.ssh.line_discipline import (
     Bell,
@@ -42,6 +42,7 @@ _EOF = object()
 BRACKETED_PASTE_ON = "\x1b[?2004h"
 BRACKETED_PASTE_OFF = "\x1b[?2004l\r"
 CLEAR_SCREEN = "\x1b[H\x1b[2J"
+PS2 = "> "  # bash's default continuation prompt (Ubuntu does not change it)
 INTERRUPT_ECHO = "^C" + BRACKETED_PASTE_OFF + BRACKETED_PASTE_ON + BRACKETED_PASTE_OFF + "\r\n"
 
 
@@ -67,6 +68,7 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         self._runner: asyncio.Task[None] | None = None
         self._shell: Shell | None = None
         self._last_status = 0
+        self._continuation = False  # the last line was incomplete (PS2 shown)
         self._last_input: float | None = None
 
     # --- asyncssh callbacks -----------------------------------------------------
@@ -256,7 +258,16 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         start = time.monotonic()
         result = await self.shell.run(line)
         latency_ms = round((time.monotonic() - start) * 1000)
+        self._continuation = result.continuation
+        return await self._show(line, result, latency_ms=latency_ms, pasted=pasted)
+
+    async def _show(
+        self, line: str, result: CommandResult, *, latency_ms: int = 0, pasted: bool = False
+    ) -> bool:
+        """Log and write a command's result. Returns True if the shell ended."""
         self._last_status = result.exit_status
+        if result.preamble:
+            self._write_raw(result.preamble)
         if line.strip():
             await self._server.emit(
                 EventId.COMMAND_INPUT,
@@ -265,6 +276,8 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                 route=str(result.route),
                 pasted=pasted,
             )
+        for eventid, fields in result.events:
+            await self._server.emit(EventId(eventid), channel_id=self._channel_id, **fields)
         for fd, text in result.chunks:
             # With a PTY both streams go to the terminal; without one they stay apart.
             if fd == STDERR and not self._pty:
@@ -346,14 +359,23 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                     self.shell.interrupted()
                     self._prompt()
                 elif isinstance(action, EndOfFile):
-                    self._write_raw(BRACKETED_PASTE_OFF + "\r\nlogout\r\n")
+                    self._write_raw(BRACKETED_PASTE_OFF + "\r\n")
+                    final = self.shell.finish()
+                    if final is not None:
+                        await self._show("", final)
+                    self._write_raw("logout\r\n")
                     self._exit(0)
                     return
                 elif isinstance(action, Line):
-                    self._write_raw(BRACKETED_PASTE_OFF + self.shell.ps0())
+                    # PS0 (if any) comes with the result: bash prints it only once the
+                    # command is complete, never after a continuation line.
+                    self._write_raw(BRACKETED_PASTE_OFF)
                     if await self._execute(action.text, pasted=action.pasted):
                         return
-                    self._prompt()
+                    if self._continuation:
+                        self._write_raw(BRACKETED_PASTE_ON + PS2)
+                    else:
+                        self._prompt()
 
     async def _run_noninteractive(self) -> None:
         """Shell without PTY: no prompt, no echo; LF-separated lines (e.g. piped scripts)."""
@@ -366,6 +388,9 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
             if item is _EOF:
                 pending += self._decoder.decode(b"", final=True)
                 if pending and await self._execute(pending.rstrip("\r")):
+                    return
+                final = self.shell.finish()  # e.g. an unclosed quote at end of input
+                if final is not None and await self._show("", final):
                     return
                 self._exit(self._last_status)
                 return
