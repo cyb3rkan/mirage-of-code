@@ -1,6 +1,6 @@
 """Benchmark candidate Ollama models for mirage's LLM fallback (docs/SPEC.md §5.3.5).
 
-Standalone: talks to Ollama's native /api/chat with httpx and does not import mirage.
+Standalone: talks to Ollama's native /api/chat with httpx2 and does not import mirage.
 Run it on AC power, with nothing else heavy running:
 
     uv run python scripts/bench_llm.py --models qwen3:4b,qwen2.5-coder:3b \
@@ -25,7 +25,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-import httpx
+import httpx2
 
 DEFAULT_MODELS = "qwen3:4b,qwen2.5-coder:3b"
 DEFAULT_HOST = "http://localhost:11434"
@@ -105,7 +105,7 @@ class Row:
 
 
 def chat(
-    client: httpx.Client,
+    client: httpx2.Client,
     host: str,
     model: str,
     messages: list[dict[str, str]],
@@ -177,7 +177,7 @@ def chat(
     )
 
 
-def unload(client: httpx.Client, host: str, model: str) -> None:
+def unload(client: httpx2.Client, host: str, model: str) -> None:
     """Ask Ollama to unload the model so the next call measures a cold start."""
     resp = client.post(
         f"{host}/api/chat",
@@ -187,7 +187,7 @@ def unload(client: httpx.Client, host: str, model: str) -> None:
         raise BenchError(f"{model}: unload failed: HTTP {resp.status_code}: {resp.text[:300]}")
 
 
-def installed_models(client: httpx.Client, host: str) -> set[str]:
+def installed_models(client: httpx2.Client, host: str) -> set[str]:
     resp = client.get(f"{host}/api/tags")
     resp.raise_for_status()
     return {m.get("name", "") for m in resp.json().get("models", [])}
@@ -232,7 +232,7 @@ def to_row(model: str, command: str, run: int, cold: bool, result: ChatResult) -
 
 
 def bench_model(
-    client: httpx.Client,
+    client: httpx2.Client,
     host: str,
     model: str,
     commands: Iterable[str],
@@ -373,11 +373,11 @@ def main(argv: list[str] | None = None) -> int:
         "temperature": args.temperature,
     }
 
-    timeout = httpx.Timeout(args.timeout, connect=5)
-    with httpx.Client(timeout=timeout) as client:
+    timeout = httpx2.Timeout(args.timeout, connect=5)
+    with httpx2.Client(timeout=timeout) as client:
         try:
             available = installed_models(client, host)
-        except httpx.HTTPError as exc:
+        except httpx2.HTTPError as exc:
             print(f"error: Ollama is not reachable at {host}: {exc}", file=sys.stderr)
             return 2
 
@@ -403,7 +403,7 @@ def main(argv: list[str] | None = None) -> int:
                     keep_alive=args.keep_alive,
                     progress=print,
                 )
-            except (BenchError, httpx.HTTPError) as exc:
+            except (BenchError, httpx2.HTTPError) as exc:
                 print(f"error: {exc}", file=sys.stderr)
 
     if not rows:

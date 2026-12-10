@@ -9,7 +9,7 @@ authors = [
 requires-python = ">=3.12"
 dependencies = [
     "asyncssh>=2.24.2",
-    "httpx>=0.29.0",
+    "httpx2>=2.18.1",
     "pydantic>=2.14.4",
     "pyyaml>=6.0.4",
     "typer>=0.29.3",

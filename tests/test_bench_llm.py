@@ -1,11 +1,11 @@
-"""Tests for scripts/bench_llm.py, using a fake Ollama (httpx.MockTransport)."""
+"""Tests for scripts/bench_llm.py, using a fake Ollama (httpx2.MockTransport)."""
 
 import importlib.util
 import json
 import sys
 from pathlib import Path
 
-import httpx
+import httpx2
 import pytest
 
 SCRIPT = Path(__file__).resolve().parents[1] / "scripts" / "bench_llm.py"
@@ -33,18 +33,18 @@ def ndjson(*chunks):
 def fake_ollama(chat_chunks, *, reject_think=False, tags=("qwen3:4b",)):
     seen = []
 
-    def handler(request: httpx.Request) -> httpx.Response:
+    def handler(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/api/tags":
-            return httpx.Response(200, json={"models": [{"name": n} for n in tags]})
+            return httpx2.Response(200, json={"models": [{"name": n} for n in tags]})
         body = json.loads(request.content)
         seen.append(body)
         if not body["messages"]:  # unload request
-            return httpx.Response(200, json={"done": True, "done_reason": "unload"})
+            return httpx2.Response(200, json={"done": True, "done_reason": "unload"})
         if reject_think and "think" in body:
-            return httpx.Response(400, json={"error": "model does not support think"})
-        return httpx.Response(200, content=ndjson(*chat_chunks))
+            return httpx2.Response(400, json={"error": "model does not support think"})
+        return httpx2.Response(200, content=ndjson(*chat_chunks))
 
-    return httpx.Client(transport=httpx.MockTransport(handler)), seen
+    return httpx2.Client(transport=httpx2.MockTransport(handler)), seen
 
 
 def clock_from(values):
@@ -125,7 +125,7 @@ def test_bench_model_marks_only_first_call_cold():
 
 def test_main_skips_missing_models(tmp_path, monkeypatch, capsys):
     client, _ = fake_ollama([{"message": {"content": "x"}, **FINAL}], tags=("qwen3:4b",))
-    monkeypatch.setattr(bench.httpx, "Client", lambda **_kw: client)
+    monkeypatch.setattr(bench.httpx2, "Client", lambda **_kw: client)
     out = tmp_path / "r.csv"
     samples = tmp_path / "s.md"
     code = bench.main(

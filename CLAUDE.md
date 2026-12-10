@@ -44,7 +44,7 @@ Erkan inceleyip öğrenir.
 7. Sanal dosya sistemi tamamen **bellek içinde**; saldırgan yolları **`PurePosixPath`** ile işlenir, asla gerçek
    bir yola çevrilmez.
 8. Saldırgan kaynaklı metin terminale sadece `render.py` üzerinden basılır (ANSI/kontrol karakterleri görünür).
-9. LLM istemcisi: `httpx.AsyncClient` + Ollama native API, satır tamponlu stream. Senkron istemci yok.
+9. LLM istemcisi: `httpx2.AsyncClient` + Ollama native API, satır tamponlu stream. Senkron istemci yok.
 
 ## Platform kuralları
 - Kod Windows ve Linux'ta aynı çalışır. Dosyalar `encoding="utf-8"` ile açılır.
