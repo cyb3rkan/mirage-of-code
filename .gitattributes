@@ -1,0 +1,16 @@
+# Normalize all text files to LF, in the repo and in the working tree.
+# Shell scripts run on Linux (e.g. `bash -s` on ref-ubuntu) and break with CRLF.
+* text=auto eol=lf
+
+# Windows-only scripts keep CRLF
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.gif binary
+*.tar binary
+*.gz binary
+*.zip binary
