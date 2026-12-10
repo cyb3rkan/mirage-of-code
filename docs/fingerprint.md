@@ -24,6 +24,14 @@ diff ref.txt mirage.txt
 nmap -p 2222 --script ssh2-enum-algos,ssh-hostkey,ssh-auth-methods 127.0.0.1
 ```
 
+## K1 durumu
+
+- **nmap `ssh2-enum-algos`, `ssh-auth-methods` (Kali → honeypot, 2026-12-10):** aşağıdaki tabloyla aynı; tek
+  fark Windows'ta sntrup761/umac yokluğu.
+- **ssh-audit karşılaştırması: henüz yapılmadı.** Kali'de `ssh-audit` komutu bulunamadı (`dpkg` paketi yok,
+  PATH'te yok); geçici `uvx ssh-audit` çalıştırması da bu ortamda onay gerektirdi. Çalıştırılınca ham çıktılar
+  `data/raw/ssh-audit-{ref,mirage}.txt`'ye, özet buraya eklenecek.
+
 ## Sonuç (Windows, AsyncSSH 2.24.2)
 
 | Alan | ref-ubuntu | mirage | Durum |
@@ -39,13 +47,19 @@ nmap -p 2222 --script ssh2-enum-algos,ssh-hostkey,ssh-auth-methods 127.0.0.1
 | Başarısız şifre | ~3.11 s gecikme | config: 3.1 s ± 0.05 | ✅ |
 | MaxAuthTries | 6. başarısız denemede ~1.56 s sonra `Disconnect (code 2): Too many authentication failures` | aynı (config) | ✅ |
 
-### Fark 1 — sntrup761 KEX yok
+### Linux (üretim) — fark yok olmalı
+CI'daki `ubuntu-latest` job'u libnettle'ı (`nettle-dev`) kurar ve liboqs 0.17.0'ı sabit bir commit'ten derler
+(Ubuntu liboqs'u paketlemiyor). `tests/test_ssh_server.py::test_linux_offers_exact_persona_algorithms`
+Linux'ta hiçbir algoritmanın düşürülmediğini ve KEX/MAC listelerinin persona ile **birebir** aynı olduğunu
+doğrular; Windows'ta atlanır. Üretim sunucusunda da aynı iki kütüphane kurulmalıdır.
+
+### Fark 1 — sntrup761 KEX yok (yalnızca Windows)
 AsyncSSH `sntrup761x25519` için **liboqs**'u çalışma zamanında `ctypes` ile yükler. Windows'ta yok.
 **Linux üretimde düzeltilebilir:** liboqs kurulursa algoritma desteklenir ve persona listesinden
 otomatik olarak sunulur (kod değişikliği gerekmez). Doğrulama: başlangıç log'unda
 "not supported by AsyncSSH" uyarısı kaybolur.
 
-### Fark 2 — umac MAC'ler yok
+### Fark 2 — umac MAC'ler yok (yalnızca Windows)
 AsyncSSH `umac-*` için **libnettle**'ı (`ctypes`) kullanır. Windows'ta yok. Ubuntu'da `libnettle8`
 genelde kuruludur; Linux'ta bu fark büyük ihtimalle kendiliğinden kapanır.
 
@@ -62,7 +76,7 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 | Davranış | ref-ubuntu | mirage | Plan |
 |---|---|---|---|
 | `PerSourcePenalties` / bağlantı hızı sınırı | Çok bağlantı yapan kaynak geçici olarak yanıt alamıyor | yok | Faz 2 (internete açılmadan önce değerlendirilecek) |
-| `direct-tcpip` (ssh -L / -D) | `AllowTcpForwarding` varsayılan açık → gerçekten bağlanır | Asla bağlanmaz; `open failed: connect failed: Connection refused` (çıkışı filtrelenmiş sunucu gibi) | Kasıtlı (güvenlik kuralı 3) |
+| `direct-tcpip` (ssh -L / -D / -W) | `AllowTcpForwarding` varsayılan açık → gerçekten bağlanır | Persona `AllowTcpForwarding no` → OpenSSH'ın bu ayardaki yanıtı: `open failed: administratively prohibited: open failed` (serverloop.c). Asla bağlanmaz | Kasıtlı (güvenlik kuralı 3); persona hikâyesi: yönetici forwarding'i kapatmış |
 | Agent / X11 forwarding istekleri | reddedilir/kabul edilir | reddedilir, **ama loglanamıyor** (AsyncSSH bu istekler için kanca sunmuyor) | Bilinen eksik |
 | Geçersiz kullanıcı vs geçerli kullanıcı zamanlaması | OpenSSH sabit gecikmeye çalışır | tüm kullanıcılar aynı gecikme | — |
 | Etkileşimli giriş: MOTD, `Last login`, bracketed paste dizileri, Tab tepkisi | ref'ten toplanacak | MOTD boş, `Last login` yok; bracketed paste bash 5.x varsayımıyla | M2 (`collect_ref.sh`, `script` kaydı) |
