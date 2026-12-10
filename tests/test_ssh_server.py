@@ -3,6 +3,7 @@
 import asyncio
 import socket
 import struct
+import sys
 
 import asyncssh
 import paramiko
@@ -28,7 +29,7 @@ def host_key_dir(tmp_path_factory):
 async def make_honeypot(tmp_path, host_key_dir):
     started = []
 
-    async def factory(**overrides):
+    async def factory(*, sshd=None, **overrides):
         data = {
             "server": {"host": "127.0.0.1", "port": 0, "host_key_dir": str(host_key_dir)},
             "auth": {
@@ -45,7 +46,14 @@ async def make_honeypot(tmp_path, host_key_dir):
         config = MirageConfig.model_validate(data)
         events = EventLog(config.logging.event_log, sensor="test", limits=LIMITS)
         await events.open()
-        hp = Honeypot(config, load_persona(PERSONA_DIR), events, EchoHandler())
+        persona = load_persona(PERSONA_DIR)
+        if sshd:
+            ssh = persona.ssh
+            new_sshd = ssh.sshd_config.model_copy(update=sshd)
+            persona = persona.model_copy(
+                update={"ssh": ssh.model_copy(update={"sshd_config": new_sshd})}
+            )
+        hp = Honeypot(config, persona, events, EchoHandler())
         await hp.start()
         started.append((hp, events))
         return hp, config.logging.event_log
@@ -126,6 +134,24 @@ async def test_banner_and_kexinit_match_persona(make_honeypot):
     everything = ",".join(",".join(x) for x in lists) + banner.decode()
     assert "@ssh.com" not in everything  # ssh.com-specific algorithms (not @openssh.com)
     assert "asyncssh" not in everything.lower()
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="liboqs/libnettle are only set up on Linux")
+async def test_linux_offers_exact_persona_algorithms(make_honeypot):
+    """K1 on the production platform: no algorithm may be dropped.
+
+    Needs liboqs (sntrup761) and libnettle (umac) where ctypes can find them;
+    CI builds liboqs from source (see .github/workflows/ci.yml).
+    """
+    hp, _ = await make_honeypot()
+    assert hp.plan.dropped == {}, (
+        f"algorithms missing on this host: {hp.plan.dropped} (install liboqs and libnettle)"
+    )
+    _, lists = await asyncio.to_thread(read_kexinit, hp.port)
+    fp = hp.persona.ssh
+    assert lists[0] == [*fp.kex_algs, "ext-info-s", "kex-strict-s-v00@openssh.com"]
+    assert lists[6] == lists[7] == list(fp.compression_algs)
+    assert lists[4] == lists[5] == list(fp.mac_algs)
 
 
 def _allowed_auth_methods(port):
@@ -245,14 +271,38 @@ async def test_sftp_rejected_and_logged(make_honeypot):
 # --- forwarding --------------------------------------------------------------------
 
 
-async def test_direct_tcpip_rejected_without_connecting(make_honeypot):
+async def test_direct_tcpip_administratively_prohibited(make_honeypot):
+    # Persona: AllowTcpForwarding no -> same reply as OpenSSH (serverloop.c).
     hp, log = await make_honeypot()
     async with await connect(hp.port) as conn:
-        with pytest.raises(asyncssh.ChannelOpenError):
+        with pytest.raises(asyncssh.ChannelOpenError) as info:
             await asyncio.wait_for(conn.open_connection("example.com", 80), 5)
+    assert info.value.code == asyncssh.OPEN_ADMINISTRATIVELY_PROHIBITED
+    assert info.value.reason == "open failed"
     event = await wait_for_event(log, "cowrie.direct-tcpip.request")
     assert event["dest_host"] == "example.com"
     assert event["dest_port"] == 80
+
+
+async def test_direct_tcpip_never_connects_even_if_persona_allows(make_honeypot):
+    hp, _ = await make_honeypot(sshd={"allow_tcp_forwarding": "yes"})
+    async with await connect(hp.port) as conn:
+        with pytest.raises(asyncssh.ChannelOpenError) as info:
+            await asyncio.wait_for(conn.open_connection("127.0.0.1", hp.port), 5)
+        assert hp.active_connections == 1  # only ours: nothing was proxied to the target
+    assert info.value.code == asyncssh.OPEN_CONNECT_FAILED
+
+
+async def test_permit_root_login_respected(make_honeypot):
+    hp, log = await make_honeypot(sshd={"permit_root_login": "prohibit-password"})
+    with pytest.raises(asyncssh.PermissionDenied):
+        await connect(hp.port)  # correct password, but root may not log in with it
+    await wait_for_event(log, "cowrie.login.failed", username="root")
+
+
+async def test_password_authentication_no(make_honeypot):
+    hp, _ = await make_honeypot(sshd={"password_authentication": "no"})
+    assert await asyncio.to_thread(_allowed_auth_methods, hp.port) == ["publickey"]
 
 
 async def test_remote_forward_rejected(make_honeypot):

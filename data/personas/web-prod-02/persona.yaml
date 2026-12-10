@@ -14,6 +14,16 @@ ssh:
   # Without the "SSH-2.0-" prefix; the server adds it.
   version: OpenSSH_10.2p1 Ubuntu-2ubuntu3.8
 
+  # The persona's sshd_config (OpenSSH keywords). The server behaves accordingly
+  # and M2 renders /etc/ssh/sshd_config from these values. Story: a badly
+  # configured VPS (root password login allowed) whose admin did disable
+  # TCP forwarding, so tunnel attempts get OpenSSH's "administratively prohibited".
+  sshd_config:
+    PermitRootLogin: "yes"
+    PasswordAuthentication: "yes"
+    AllowTcpForwarding: "no"
+    X11Forwarding: "no"
+
   # Host keys generated per installation, in this order (order defines the
   # server_host_key_algorithms list). Types and sizes as on ref-ubuntu.
   host_keys:

@@ -18,6 +18,33 @@ def test_repo_persona_loads():
     assert persona.home_of("deploy") == "/home/deploy"
 
 
+def test_repo_persona_sshd_config():
+    sshd = load_persona(PERSONA_DIR).ssh.sshd_config
+    assert sshd.permit_root_login == "yes"
+    assert sshd.password_authentication == "yes"
+    assert sshd.allow_tcp_forwarding == "no"
+    assert not sshd.local_forwarding_allowed
+    assert not sshd.remote_forwarding_allowed
+
+
+@pytest.mark.parametrize(
+    ("setting", "local", "remote"),
+    [("yes", True, True), ("all", True, True), ("local", True, False), ("remote", False, True)],
+)
+def test_forwarding_setting(tmp_path, setting, local, remote):
+    data = base()
+    data["ssh"]["sshd_config"]["AllowTcpForwarding"] = setting
+    sshd = load_persona(write_persona(tmp_path, data)).ssh.sshd_config
+    assert (sshd.local_forwarding_allowed, sshd.remote_forwarding_allowed) == (local, remote)
+
+
+def test_sshd_config_rejects_unknown_value(tmp_path):
+    data = base()
+    data["ssh"]["sshd_config"]["AllowTcpForwarding"] = "maybe"
+    with pytest.raises(PersonaError, match="AllowTcpForwarding"):
+        load_persona(write_persona(tmp_path, data))
+
+
 def test_persona_has_no_hyperv_or_asyncssh_traces():
     # Check the values (what an attacker can see), not the explanatory comments.
     data = yaml.safe_load((PERSONA_DIR / "persona.yaml").read_text(encoding="utf-8"))

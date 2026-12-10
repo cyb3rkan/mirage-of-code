@@ -37,8 +37,39 @@ class HostKeySpec(_Model):
     bits: int | None = Field(default=None, ge=2048, le=8192)
 
 
+ForwardingSetting = Literal["yes", "no", "all", "local", "remote"]
+
+
+class SshdConfig(_Model):
+    """The persona's sshd_config facts that change observable server behaviour.
+
+    Keys use the OpenSSH keyword spelling so the same values can render
+    /etc/ssh/sshd_config in the virtual file system (M2).
+    """
+
+    model_config = ConfigDict(extra="forbid", frozen=True, populate_by_name=True)
+
+    permit_root_login: Literal["yes", "no", "prohibit-password", "forced-commands-only"] = Field(
+        alias="PermitRootLogin"
+    )
+    password_authentication: Literal["yes", "no"] = Field(alias="PasswordAuthentication")
+    allow_tcp_forwarding: ForwardingSetting = Field(alias="AllowTcpForwarding")
+    x11_forwarding: Literal["yes", "no"] = Field(default="no", alias="X11Forwarding")
+
+    @property
+    def local_forwarding_allowed(self) -> bool:
+        """direct-tcpip (ssh -L / -D / -W) permitted by AllowTcpForwarding."""
+        return self.allow_tcp_forwarding in ("yes", "all", "local")
+
+    @property
+    def remote_forwarding_allowed(self) -> bool:
+        """tcpip-forward (ssh -R) permitted by AllowTcpForwarding."""
+        return self.allow_tcp_forwarding in ("yes", "all", "remote")
+
+
 class SSHFingerprint(_Model):
     version: str = Field(min_length=1, max_length=200)
+    sshd_config: SshdConfig
     host_keys: tuple[HostKeySpec, ...] = Field(min_length=1)
     kex_algs: tuple[str, ...] = Field(min_length=1)
     host_key_algs: tuple[str, ...] = Field(min_length=1)

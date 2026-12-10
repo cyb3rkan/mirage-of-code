@@ -223,7 +223,7 @@ class MirageServer(asyncssh.SSHServer):
         return True
 
     def password_auth_supported(self) -> bool:
-        return True
+        return self.persona.ssh.sshd_config.password_authentication == "yes"  # noqa: S105
 
     def kbdint_auth_supported(self) -> bool:
         # ref-ubuntu offers "publickey,password" only.
@@ -246,7 +246,10 @@ class MirageServer(asyncssh.SSHServer):
     async def validate_password(self, username: str, password: str) -> bool:
         self.touch()
         assert self.info is not None  # noqa: S101
-        if self.honeypot.policy.check(self.info.src_ip, username, password):
+        root_password_ok = self.persona.ssh.sshd_config.permit_root_login == "yes"
+        if (username != "root" or root_password_ok) and self.honeypot.policy.check(
+            self.info.src_ip, username, password
+        ):
             self.username = username
             await self.emit(EventId.LOGIN_SUCCESS, username=username, password=password)
             return True
@@ -280,6 +283,7 @@ class MirageServer(asyncssh.SSHServer):
         self, dest_host: str, dest_port: int, orig_host: str, orig_port: int
     ) -> bool:
         self.touch()
+        allowed = self.persona.ssh.sshd_config.local_forwarding_allowed
         self.spawn(
             self.emit(
                 EventId.DIRECT_TCPIP_REQUEST,
@@ -289,8 +293,14 @@ class MirageServer(asyncssh.SSHServer):
                 orig_port=orig_port,
             )
         )
-        # Never open outbound connections (security rule 3). Look like an
-        # egress-filtered server rather than a disabled feature.
+        # Never open outbound connections (security rule 3), whatever the persona says.
+        if not allowed:
+            # OpenSSH serverloop.c with AllowTcpForwarding no: reason
+            # ADMINISTRATIVELY_PROHIBITED, default description "open failed".
+            raise asyncssh.ChannelOpenError(
+                asyncssh.OPEN_ADMINISTRATIVELY_PROHIBITED, "open failed"
+            )
+        # Forwarding "allowed" by the persona: look like an egress-filtered host.
         raise asyncssh.ChannelOpenError(asyncssh.OPEN_CONNECT_FAILED, "Connection refused")
 
     def _reject(self, kind: str, detail: str) -> bool:
