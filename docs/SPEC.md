@@ -842,6 +842,12 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 - Docker ile dağıtım, VPS'te internete açma, egress engelleme, log döndürme, KVKK politikası.
 - `PerSourcePenalties` taklidi: `server.per_source_penalties` config seçeneği, **varsayılan kapalı**.
 - Web paneli güvenliği: Jinja2 `autoescape=True`, saldırgan verisi asla `|safe`; CSP başlığı.
+- **Persona'nın ağ hikâyesi deploy edilecek VPS sağlayıcısına göre kesinleşir:** NAT'lı özel IP aralığı,
+  MAC öneki (OUI), arayüz adı (`ens3`/`eth0`…), ağ geçidi ve DNS çözücü, gerçek sağlayıcının o bölgedeki
+  imajlarıyla aynı olmalı. Saldırgan bağlandığı IP'nin whois kaydına bakıp (ör. "DigitalOcean") persona'daki
+  ağ ayrıntılarıyla karşılaştırabilir; şu anki değerler (`10.114.0.7/20`, `52:54:00:…`, `ens3`) geçicidir.
+- **`/var/www/html/.env` yemi** honeytoken olarak eklenir (Canarytokens ile veritabanı/API anahtarı; tetiklenme
+  takibi). Faz 1'de bilerek yok: içi boş ya da sahte bir anahtar honeytoken altyapısı olmadan değer üretmez.
 
 ---
 

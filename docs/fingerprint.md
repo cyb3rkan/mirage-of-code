@@ -127,6 +127,33 @@ fark edilen bir AsyncSSH izi. `signature_algs` parametresi bu listeyi filtreleme
 Çözüm: `ssh/algorithms.py::restrict_host_keypairs` her anahtar çiftinin `host_key_algorithms`
 listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 
+## Ölçülen hata metinleri (ref-ubuntu, 2026-12-12)
+
+`scripts/collect_ref.sh` (hata metinleri bölümü) ref'te normal kullanıcıyla çalıştırıldı; ham çıktı
+`data/raw/ref2/` (git dışı). Her şey geçici bir dosya üzerinde; `kill`/`pkill`/`killall` **sinyal 0** ile
+(sinyal gönderilmez, yalnızca izin kontrolü yapılır), yani ref'te hiçbir süreç etkilenmedi.
+
+| Komut | Ölçülen | Not |
+|---|---|---|
+| `base64` | `-d` geçersiz girdi `base64: error: invalid input` (kısmi çıktı yok); dolgusuz girdi kabul; `-i` çöpü atlar; `-w x` → `invalid wrap size: 'x'`; `-w 0` sonda satır sonu yok; bilinmeyen seçenek clap biçimi | uutils |
+| `chmod` | 23 mod varyantı (`8`, `77777`, `z+x`, `u=g`, `+t`, `u=r,` …) birebir; eksik argüman clap biçimi, `chmod 755` → `missing operand`; ENOTDIR → `cannot stat attributes of`; EACCES/ENOENT → `cannot access`; geçersiz modda ilk hatada durur | uucore `mode.rs` mantığı |
+| `sleep` | `invalid time interval 'x'` (her biri ayrı satır, tek `Try` satırı); `-1` clap hatası; `0x1`, `1e1`, `inf` geçerli | uutils |
+| `kill` (bash) | `(1) - Operation not permitted`, `` `abc': not a pid or valid job spec``, `SIGFOO: invalid signal specification`, usage satırında `bash: line N:` öneki yok, `kill -l` tablosu | bash 5.3 |
+| `pkill` | `killing pid N failed: Operation not permitted`; eşleşme yok → sessiz, 1; `-FOO` → `pidfile not valid` | procps |
+| `killall` | `cron(939): Operation not permitted` + hiçbiri öldürülemediyse `cron: no process found`; `-q` yalnızca ikincisini gizler; `-FOO` → `FOO: unknown signal; killall -l lists signals.`; tam usage metni | psmisc |
+
+### Varsayımlar (ölçülemeyen)
+- **Sinyal etkisi:** `0, HUP, USR1, USR2, CHLD, CONT, STOP, TSTP, TTIN, TTOU, URG, WINCH` persona süreçlerini
+  öldürmez (daemon'lar HUP/USR1/USR2'yi yakalar: nginx/mysqld reload/log); diğerleri öldürür. `STOP` ile
+  durdurulmuş süreç (`T` durumu) modellenmez. `pid 1` ve çekirdek iş parçacıkları her sinyali yok sayar.
+- **Kendi kabuğu:** etkileşimli bash `INT/QUIT/TERM`'ü yok sayar; `-1` dışındaki negatif PGID'ler için
+  `No such process`. Ref'te kendi oturumunu öldürmek ölçülmedi (bağlantıyı koparır).
+- **Sinyal adları** `pkill`/`killall`'da da büyük/küçük harf duyarsız kabul edilir.
+- **root'un dotfile'ları:** ref'te `/root` okunamadı (sudo şifre ister); içerik ve mtime `base-files`'ın
+  `/usr/share/base-files/dot.bashrc` ve `dot.profile`'ından (Ubuntu kurulumda bunları `/root`'a kopyalar).
+- **Başka kullanıcının sürecini gerçekten öldürmek** ölçülmedi; hata metni sinyal 0 ile ölçüldü, metin
+  sinyalden bağımsızdır.
+
 ## Bilinen, henüz taklit edilmeyen davranışlar
 
 | Davranış | ref-ubuntu | mirage | Plan |
@@ -136,7 +163,7 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 | Agent / X11 forwarding istekleri | reddedilir/kabul edilir | reddedilir, **ama loglanamıyor** (AsyncSSH bu istekler için kanca sunmuyor) | Bilinen eksik |
 | Geçersiz kullanıcı vs geçerli kullanıcı zamanlaması | OpenSSH sabit gecikmeye çalışır | tüm kullanıcılar aynı gecikme | — |
 | Yorumlayıcı kodu (`python3 -c 'print(1)'`, `perl -e 'print 1'`) | kodu çalıştırır (`1`) | sessiz başarı, çıktı yok | Kasıtlı (güvenlik kuralı 1/8) |
-| `sleep N`, `timeout` | gerçekten bekler | beklemez (`timeout 1 sleep 2` yine 124 döner) | Bilinen fark |
+| `sleep N`, `timeout` | gerçekten bekler; Ctrl+C `^C\r\n` basar, `$?`=130, satırın kalanı çalışmaz | gerçekten bekler (oturum süresiyle sınırlı, boşta sayılmaz); Ctrl+C aynı baytlar, aynı `$?`; uyku sırasında yazılan tuşlar tty gibi yankılanır ve prompt'tan sonra tekrar görünür (ref'teki gibi). **Fark:** motor satırı önceden çalıştırır, SSH katmanı yalnızca çıktıyı bekletir; `sleep 5; cd /tmp` + Ctrl+C'de `cd` yine de uygulanmış olur | ✅ (fark kabul edildi) |
 | Arka plan işi `cmd &` | `[1] PID`, sonraki prompt'ta `[1]+  Done ...` | `[1] PID` var, `Done` satırı yok | Bilinen eksik |
 | Normal kullanıcıyla PTY'de `sudo` | sudo-rs şifre sorar | `pending` (şifre istemi sonraki adım) | M2b+/M3 |
 | `wget` / `curl` | gerçekten bağlanır | asla bağlanmaz: ad → DNS hatası, IP → `Connection refused` (ref metinleri); URL `cowrie.session.file_download` | Kasıtlı (güvenlik kuralı 3) |
@@ -148,8 +175,11 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 | `ss -tulpn` root ile | `Process` sütunu (`users:(("sshd",pid=…))`) | sütun yok (normal kullanıcı görünümü) | Bilinen fark |
 | `hostname YENI` root ile | adı değiştirir | `pending` | Bilinen eksik |
 | `lsblk` | snap `loop` aygıtları da listelenir | yalnız `vda` (snap'siz kurulum hikâyesi) | Kasıtlı |
-| `pkill`/`killall nginx` | süreçleri öldürür; sonra `ps`'te yoktur | persona servislerini bulur (root: sessiz başarı, kullanıcı: `Operation not permitted`) ama süreç `ps`'te kalır; desen regex değil düz metin olarak eşlenir (ReDoS) | Bilinen fark |
-| `/etc/skel` ve `~/.bashrc`, `~/.profile` | var | persona'da yok | Bilinen eksik |
-| `chmod -R`, `chmod g=u`, `--reference` | çalışır | `pending` | Bilinen eksik |
+| `kill`/`pkill`/`killall` | süreç ölür, `ps`'te görünmez | ölümcül sinyalde persona süreci ve çocukları (systemd cgroup'u: nginx worker'ları) oturum boyunca ölü; `ps`, `pkill`, `killall`, `kill` görmez. Hata metinleri ref'ten (sinyal 0 ile güvenle ölçüldü). `kill -9 $$` / `kill -9 -1` oturumu `exit-signal` ile kapatır. **Fark:** `ss -tulpn` ve `systemctl` çıktıları statik (öldürülen servis hâlâ dinliyor/çalışıyor görünür); systemd'nin `Restart=on-failure` ile yeniden başlatması yok; desen regex değil düz metin (ReDoS) | ✅ (farklar kabul edildi) |
+| `/etc/skel` ve `~/.bashrc`, `~/.profile`, `~/.bash_logout` | var | ref'ten (skel = deploy'un dosyaları; root = base-files `dot.bashrc`/`dot.profile`); alias'lar testle eşitlenir | ✅ |
+| Dizin arama izni (`/root/x` normal kullanıcıyla) | `Permission denied` (uutils `ls`: `cannot open file`, `head`/`tail`: `cannot open '…' for reading`) | aynı (VFS yol yürüyüşünde x izni) | ✅ |
+| Normal kullanıcının umask'ı | `002` (yeni dosya `0664`) | `022` (`0644`); `umask` builtin'i yok | **Bilinen fark (yeni bulgu, düzeltilmedi)** |
+| `/usr/bin/kill` (procps) | var: `/usr/bin/kill: (1): Operation not permitted` | dosya yok | Bilinen eksik |
+| `chmod -R`, `--reference` | çalışır | `pending` | Bilinen eksik |
 | Çekirdek iş parçacıkları (`[kworker/…]`) | ~70, boot'a göre değişir | sabit, yaklaşık bir liste | Yaklaşık |
 | `uptime`/`w` yük ortalaması | gerçek yük | dakikaya göre deterministik küçük değerler | Yaklaşık |
