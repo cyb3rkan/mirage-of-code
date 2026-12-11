@@ -70,6 +70,7 @@ class CommandResult:
     exit_status: int
     route: Route
     end_session: bool = False  # exit / logout
+    exit_signal: str | None = None  # the shell was killed ("KILL"): no "logout"
     # The line is incomplete (open quote, trailing |): show PS2 and read more.
     continuation: bool = False
     preamble: str = ""  # terminal bytes before the output (bash PS0), written raw

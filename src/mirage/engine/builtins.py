@@ -7,6 +7,7 @@ import re
 from collections.abc import Callable
 
 from mirage.engine import textutils
+from mirage.engine.handlers import procs
 from mirage.engine.state import Out, ShellState
 from mirage.engine.vfs import FSError, SessionFS, join, normalize
 
@@ -324,32 +325,81 @@ def type_(state: ShellState, args: list[str], out: Out) -> int:
     return status
 
 
+_KILL_USAGE = (
+    "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ... or kill -l [sigspec]"
+)
+
+
 def kill(state: ShellState, args: list[str], out: Out) -> int:
-    """The persona runs no attacker processes: every PID is gone (ref text)."""
-    if args and args[0] == "-l":
-        out.out(" 1) SIGHUP\t 2) SIGINT\t 3) SIGQUIT\t 4) SIGILL\t 5) SIGTRAP\n")
-        return 0
-    targets = args
-    if args and args[0] in ("-s", "-n"):
-        targets = args[2:]
-    elif args and args[0].startswith("-"):  # -9, -KILL, -SIGTERM
-        targets = args[1:]
-    if not targets:
-        state.bash_error(
-            out,
-            "kill: usage: kill [-s sigspec | -n signum | -sigspec] pid | jobspec ..."
-            " or kill -l [sigspec]",
-        )
+    """bash's kill builtin over the persona's process table (texts: ref)."""
+    rest = list(args)
+    signal = procs.SIGTERM
+    if rest and rest[0] in ("-l", "-L"):
+        return _kill_list(state, rest[1:], out)
+    if rest and rest[0] in ("-s", "-n"):
+        if len(rest) < 2:
+            state.bash_error(out, f"kill: {rest[0]}: option requires an argument")
+            return 2
+        spec = rest[1]
+        rest = rest[2:]
+        number = procs.signal_number(spec)
+        if number is None:
+            state.bash_error(out, f"kill: {spec}: invalid signal specification")
+            return 1
+        signal = number
+    elif rest and rest[0] == "--":
+        rest = rest[1:]
+    elif rest and rest[0].startswith("-") and len(rest[0]) > 1:  # -9, -KILL, -SIGTERM
+        spec = rest.pop(0)[1:]
+        number = procs.signal_number(spec)
+        if number is None:
+            state.bash_error(out, f"kill: {spec}: invalid signal specification")
+            return 1
+        signal = number
+    if rest and rest[0] == "--":
+        rest = rest[1:]
+    if not rest:
+        out.err(_KILL_USAGE + "\n")  # bash prints usage without "bash: line N:" (ref)
         return 2
     status = 0
-    for target in targets:
-        if target.lstrip("-").isascii() and target.lstrip("-").isdigit():
-            state.bash_error(out, f"kill: ({target}) - No such process")
-        elif target.startswith("%"):
+    for target in rest:
+        number = target[1:] if target.startswith("-") else target
+        if target.startswith("%"):
             state.bash_error(out, f"kill: {target}: no such job")
+        elif not (number.isascii() and number.isdigit()) or len(number) > 9:
+            state.bash_error(out, f"kill: `{target}': not a pid or valid job spec")
+        elif target == "-1":  # every process the user may signal, the shell too
+            if procs.kills_shell(state, signal):
+                raise procs.ShellKilled(signal)
+            continue
         else:
-            state.bash_error(out, f"kill: {target}: arguments must be process or job IDs")
+            # other process groups: none exist (assumption, docs/fingerprint.md)
+            code = errno.ESRCH if target.startswith("-") else None
+            if code is None:
+                code = procs.send_signal(state, int(number), signal)
+            if code is None:
+                continue
+            reason = "Operation not permitted" if code == errno.EPERM else "No such process"
+            state.bash_error(out, f"kill: ({target}) - {reason}")
         status = 1
+    return status
+
+
+def _kill_list(state: ShellState, specs: list[str], out: Out) -> int:
+    """kill -l: the table; kill -l 9 -> KILL, kill -l KILL -> 9 (ref)."""
+    if not specs:
+        out.out(procs.signal_table())
+        return 0
+    status = 0
+    for spec in specs:
+        number = procs.signal_number(spec)
+        if number is None or number == 0:
+            state.bash_error(out, f"kill: {spec}: invalid signal specification")
+            status = 1
+        elif spec.isascii() and spec.isdigit():
+            out.out(f"{procs.signal_name(number)}\n")
+        else:
+            out.out(f"{number}\n")
     return status
 
 

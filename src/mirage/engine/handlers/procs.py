@@ -7,6 +7,7 @@ and the other commands of its pipeline).
 
 from __future__ import annotations
 
+import errno
 from dataclasses import dataclass
 
 from mirage.engine.handlers import Unhandled
@@ -187,7 +188,7 @@ def process_table(state: ShellState, self_args: str) -> list[Proc]:
     procs += _kernel_threads(state, boot)
     procs += [_from_fact(p, boot) for p in persona.processes if p.pid != 1]
     procs += session_processes(state, now, self_args)
-    return sorted(procs, key=lambda p: p.pid)
+    return sorted((p for p in procs if p.pid not in state.dead_pids), key=lambda p: p.pid)
 
 
 def _from_fact(fact: ProcessFact, boot: float) -> Proc:
@@ -209,9 +210,122 @@ def _from_fact(fact: ProcessFact, boot: float) -> Proc:
 
 
 def daemons(state: ShellState) -> list[Proc]:
-    """The persona's services (what pkill/killall can match)."""
+    """The persona's services that are still running (what pkill/killall can match)."""
     boot = facts.boot_timestamp(state.persona)
-    return [_from_fact(p, boot) for p in state.persona.processes]
+    return [_from_fact(p, boot) for p in state.persona.processes if p.pid not in state.dead_pids]
+
+
+# --- signals (kill, pkill, killall) ---------------------------------------------------
+
+# Linux x86_64, in the order of bash's "kill -l" (ref): 1..31, then 34..64 real-time.
+SIGNAL_NAMES = (
+    "HUP", "INT", "QUIT", "ILL", "TRAP", "ABRT", "BUS", "FPE", "KILL", "USR1", "SEGV", "USR2",
+    "PIPE", "ALRM", "TERM", "STKFLT", "CHLD", "CONT", "STOP", "TSTP", "TTIN", "TTOU", "URG",
+    "XCPU", "XFSZ", "VTALRM", "PROF", "WINCH", "IO", "PWR", "SYS",
+)  # fmt: skip
+SIGKILL, SIGTERM = 9, 15
+# Signals after which a process keeps running: 0 only checks permissions; the rest are
+# ignored, stop/continue it, or are handled by the persona's daemons (nginx and
+# mysqld reload/reopen logs on HUP/USR1, ...). Assumption: docs/fingerprint.md.
+_HARMLESS = frozenset({0, 1, 10, 12, 17, 18, 19, 20, 21, 22, 23, 28})
+# Signals a shell survives: ignored by default, or stop/continue (a stopped login shell
+# is not modelled); an interactive bash also ignores INT, QUIT and TERM ("kill $$").
+_SHELL_SURVIVES = frozenset({0, 17, 18, 19, 20, 21, 22, 23, 28})
+_SHELL_IGNORES = frozenset({2, 3, 15})
+
+
+def kills_shell(state: ShellState, signal: int, *, login_shell: bool = True) -> bool:
+    if signal in _SHELL_SURVIVES:
+        return False
+    return not (login_shell and state.interactive and signal in _SHELL_IGNORES)
+
+
+def signal_name(number: int) -> str | None:
+    """1 -> "HUP", 34 -> "RTMIN", 50 -> "RTMAX-14" (bash's names)."""
+    if 1 <= number <= len(SIGNAL_NAMES):
+        return SIGNAL_NAMES[number - 1]
+    if number == 34:
+        return "RTMIN"
+    if 35 <= number <= 49:
+        return f"RTMIN+{number - 34}"
+    if 50 <= number <= 63:
+        return f"RTMAX-{64 - number}"
+    if number == 64:
+        return "RTMAX"
+    return None
+
+
+def signal_number(spec: str) -> int | None:
+    """A signal by number or name ("9", "KILL", "SIGKILL", "kill"), else None."""
+    if spec.isascii() and spec.isdigit():
+        number = int(spec) if len(spec) <= 3 else -1
+        return number if number == 0 or signal_name(number) is not None else None
+    name = spec.upper()
+    name = name[3:] if name.startswith("SIG") else name
+    for number in range(1, 65):
+        if signal_name(number) == name:
+            return number
+    return None
+
+
+def signal_table() -> str:
+    """bash's "kill -l": five per line, a tab after each entry but the fifth."""
+    lines, row = [], []
+    for number in (*range(1, 32), *range(34, 65)):
+        row.append(f"{number:2d}) SIG{signal_name(number)}")
+        if len(row) == 5:
+            lines.append("\t".join(row) + "\n")
+            row = []
+    if row:
+        lines.append("".join(entry + "\t" for entry in row) + "\n")
+    return "".join(lines)
+
+
+class ShellKilled(Exception):
+    """The attacker killed their own shell (or its sshd-session): the session ends."""
+
+    def __init__(self, signal: int) -> None:
+        super().__init__(signal)
+        self.signal = signal
+
+
+def send_signal(state: ShellState, pid: int, signal: int) -> int | None:
+    """Signal one process of the table. Returns None (sent) or an errno (EPERM/ESRCH).
+
+    A fatal signal marks a persona daemon and its children dead for the rest of the
+    session (ps, pkill, killall no longer see them); init and kernel threads ignore
+    it. Killing the attacker's own shell or its sshd-session raises ``ShellKilled``.
+    """
+    target = next((p for p in _signal_targets(state) if p.pid == pid), None)
+    if target is None or pid in state.dead_pids:
+        return errno.ESRCH
+    if state.uid != 0 and target.user != state.user.name:
+        return errno.EPERM
+    shell = state.pid
+    if pid in (shell, shell - 1, shell - 9):  # the login shell, its sshd-session processes
+        if kills_shell(state, signal, login_shell=pid == shell):
+            raise ShellKilled(signal)
+        return None
+    if signal in _HARMLESS or pid == 1 or target.kernel:
+        return None
+    dead = {pid}
+    table = _signal_targets(state)
+    while True:  # systemd stops the rest of the unit's cgroup (nginx workers, ...)
+        children = {p.pid for p in table if p.ppid in dead} - dead
+        if not children:
+            break
+        dead |= children
+    state.dead_pids |= dead
+    return None
+
+
+def _signal_targets(state: ShellState) -> list[Proc]:
+    """Every process a signal can reach (the table without the running command)."""
+    boot = facts.boot_timestamp(state.persona)
+    procs = [_from_fact(p, boot) for p in state.persona.processes]
+    procs += _kernel_threads(state, boot)
+    procs += session_processes(state, state.fs.now(), "")[:5]
+    return [p for p in procs if p.pid not in state.dead_pids]
 
 
 def _user_col(name: str) -> str:

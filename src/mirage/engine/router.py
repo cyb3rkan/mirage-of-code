@@ -262,6 +262,7 @@ class EngineShell:
         out = Out(tty=state.mode == "interactive")
         text = line[: self.engine.max_input_length]
         end_status: int | None = None
+        end_signal: str | None = None
         preamble = ""
         try:
             if state.mode == "exec":
@@ -277,6 +278,10 @@ class EngineShell:
         except builtins.ExitShell as exc:
             end_status = exc.status
             self._pending.clear()
+        except procs.ShellKilled as exc:  # kill -9 $$: the session ends, no "logout"
+            end_status = 128 + exc.signal
+            end_signal = procs.signal_name(exc.signal)
+            self._pending.clear()
         except _Budget:
             self._pending.clear()  # a loop of nested shells: stop quietly
         except Exception:
@@ -286,7 +291,7 @@ class EngineShell:
             self._routes.append(Route.PENDING)
         finally:
             self._reset_nesting()
-        return self._result(out, end_status, preamble)
+        return self._result(out, end_status, preamble, end_signal)
 
     def _reset_nesting(self) -> None:
         """Back to the login shell (subshell context managers restore this too)."""
@@ -307,7 +312,9 @@ class EngineShell:
         self._pending.clear()
         return self._result(out, None, "")
 
-    def _result(self, out: Out, end_status: int | None, preamble: str) -> CommandResult:
+    def _result(
+        self, out: Out, end_status: int | None, preamble: str, end_signal: str | None = None
+    ) -> CommandResult:
         state = self.state
         routes = self._routes
         route = next((r for r in _ROUTE_PRIORITY if r in routes), routes[-1] if routes else None)
@@ -318,6 +325,7 @@ class EngineShell:
             state.last_status if end_status is None else end_status,
             route or Route.BUILTIN,
             end_session=end_status is not None,
+            exit_signal=end_signal,
             continuation=bool(self._pending) and state.mode == "interactive",
             preamble=preamble,
             events=events,
@@ -665,7 +673,7 @@ class EngineShell:
         except Unhandled:
             self._routes.append(Route.PENDING)  # options not modelled: LLM in M3
             return 0
-        except (builtins.ExitShell, _Budget):
+        except (builtins.ExitShell, procs.ShellKilled, _Budget):
             raise
         except Exception:
             # Never let one program end the attacker's session: the line is still logged.

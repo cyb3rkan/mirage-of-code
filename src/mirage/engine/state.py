@@ -109,6 +109,7 @@ class ShellState:
     # Commands of the pipeline being run (ps lists its siblings) and the current stage.
     pipeline: list[str] = field(default_factory=list)
     pipeline_index: int = 0
+    dead_pids: set[int] = field(default_factory=set)  # killed persona processes
 
     @property
     def interactive(self) -> bool:

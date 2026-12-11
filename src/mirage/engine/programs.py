@@ -14,11 +14,12 @@
 from __future__ import annotations
 
 import contextlib
+import errno
 import time
 from urllib.parse import urlsplit
 
 from mirage.engine import builtins
-from mirage.engine.handlers import procs
+from mirage.engine.handlers import Unhandled, procs
 from mirage.engine.state import Out, ShellState
 from mirage.engine.textutils import read_input
 from mirage.engine.vfs import FSError, normalize
@@ -396,52 +397,144 @@ def passwd(state: ShellState, argv: list[str], out: Out) -> int:
     return 10
 
 
-def _signal(state: ShellState, matched: list[procs.Proc]) -> list[procs.Proc]:
-    """The matched processes the user may not signal (root may signal all)."""
-    if state.uid == 0:
-        return []
-    return [p for p in matched if p.user != state.user.name]
+def _deliver(state: ShellState, matched: list[procs.Proc], signal: int) -> list[procs.Proc]:
+    """Signal each matched daemon; returns the ones the user may not signal."""
+    denied = []
+    for proc in matched:
+        if proc.pid in state.dead_pids:
+            continue  # its parent's unit was just stopped (nginx workers)
+        if procs.send_signal(state, proc.pid, signal) == errno.EPERM:
+            denied.append(proc)
+    return denied
+
+
+_PKILL_VALUE_OPTIONS = frozenset("gGPstuU")
 
 
 def pkill(state: ShellState, argv: list[str], out: Out) -> int:
-    patterns = [a for a in argv if not a.startswith("-")]
+    """procps pkill over the persona's daemons (texts: ref)."""
+    signal = procs.SIGTERM
+    args = list(argv)
+    if args and args[0].startswith("-") and len(args[0]) > 1 and args[0][1] != "-":
+        number = procs.signal_number(args[0][1:])
+        if number is not None:
+            signal = number
+            args.pop(0)
+    full = exact = False
+    patterns: list[str] = []
+    it = iter(args)
+    for arg in it:
+        if arg in ("-f", "--full"):
+            full = True
+        elif arg in ("-x", "--exact"):
+            exact = True
+        elif arg.startswith("--signal"):
+            spec = arg.split("=", 1)[1] if "=" in arg else next(it, "")
+            number = procs.signal_number(spec)
+            if number is None:
+                raise Unhandled  # procps' message: not measured
+            signal = number
+        elif arg.startswith("-F"):
+            out.err("pkill: pidfile not valid\nTry `pkill --help' for more information.\n")
+            return 1  # ref: "pkill -FOO" reads the pid file "OO"
+        elif arg.startswith("-") and len(arg) > 1:
+            letters = arg[1:]
+            if set(letters) <= {"f", "x"}:
+                full, exact = full or "f" in letters, exact or "x" in letters
+            elif letters[0] in _PKILL_VALUE_OPTIONS:
+                raise Unhandled  # -u USER, -t TTY ...: not modelled
+            else:
+                raise Unhandled
+        else:
+            patterns.append(arg)
     if not patterns:
         out.err("pkill: no matching criteria specified\nTry `pkill --help' for more information.\n")
         return 2
-    full = "--full" in argv or any(
-        a.startswith("-") and not a.startswith("--") and "f" in a[1:] for a in argv
-    )
     # The pattern is a regex for pkill; attacker regexes are never compiled (ReDoS):
     # it is matched as plain text, which is what nearly every payload uses.
     pattern = patterns[0]
-    matched = [p for p in procs.daemons(state) if pattern in (p.command if full else p.comm[:15])]
+    matched = []
+    for proc in procs.daemons(state):
+        name = proc.command if full else proc.comm[:15]
+        if (name == pattern) if exact else (pattern in name):
+            matched.append(proc)
     if not matched:
         return 1
-    denied = _signal(state, matched)
+    denied = _deliver(state, matched, signal)
     for proc in denied:
         out.err(f"pkill: killing pid {proc.pid} failed: Operation not permitted\n")
     return 1 if len(denied) == len(matched) else 0
 
 
+_KILLALL_USAGE = """Usage: killall [OPTION]... [--] NAME...
+       killall -l, --list
+       killall -V, --version
+
+  -e,--exact          require exact match for very long names
+  -I,--ignore-case    case insensitive process name match
+  -g,--process-group  kill process group instead of process
+  -y,--younger-than   kill processes younger than TIME
+  -o,--older-than     kill processes older than TIME
+  -i,--interactive    ask for confirmation before killing
+  -l,--list           list all known signal names
+  -q,--quiet          don't print complaints
+  -r,--regexp         interpret NAME as an extended regular expression
+  -s,--signal SIGNAL  send this signal instead of SIGTERM
+  -u,--user USER      kill only process(es) running as USER
+  -v,--verbose        report if the signal was successfully sent
+  -V,--version        display version information
+  -w,--wait           wait for processes to die
+  -n,--ns PID         match processes that belong to the same namespaces
+                      as PID
+  -Z,--context REGEXP kill only process(es) having context
+                      (must precede other arguments)
+
+"""
+
+
 def killall(state: ShellState, argv: list[str], out: Out) -> int:
-    names = [a for a in argv if not a.startswith("-")]
+    """psmisc killall over the persona's daemons (texts: ref)."""
+    signal = procs.SIGTERM
+    quiet = False
+    names: list[str] = []
+    it = iter(argv)
+    for arg in it:
+        if arg in ("-q", "--quiet"):
+            quiet = True
+        elif arg in ("-e", "--exact", "-w", "--wait"):
+            continue
+        elif arg in ("-s", "--signal") or arg.startswith("--signal="):
+            spec = arg.split("=", 1)[1] if "=" in arg else next(it, "")
+            number = procs.signal_number(spec)
+            if number is None:
+                out.err(f"{spec}: unknown signal; killall -l lists signals.\n")
+                return 1
+            signal = number
+        elif arg == "--":
+            names.extend(it)
+        elif arg.startswith("-") and len(arg) > 1:
+            number = procs.signal_number(arg[1:])
+            if number is not None:
+                signal = number
+            elif arg[1:].isupper() or (arg[1:].isascii() and arg[1:].isdigit()):
+                out.err(f"{arg[1:]}: unknown signal; killall -l lists signals.\n")
+                return 1
+            else:
+                raise Unhandled  # -u USER, -r, -v, -l ...: not modelled
+        else:
+            names.append(arg)
     if not names:
-        out.err("Usage: killall [OPTION]... [--] NAME...\n")
+        out.err(_KILLALL_USAGE)
         return 1
-    quiet = "-q" in argv
     status = 0
     for name in names:
         matched = [p for p in procs.daemons(state) if p.comm == name]
-        if not matched:
+        denied = _deliver(state, matched, signal)
+        for proc in denied:  # printed with -q too (ref)
+            out.err(f"{name}({proc.pid}): Operation not permitted\n")
+        if len(denied) == len(matched):  # nothing signalled
             if not quiet:
                 out.err(f"{name}: no process found\n")
-            status = 1
-            continue
-        denied = _signal(state, matched)
-        if not quiet:
-            for proc in denied:
-                out.err(f"{name}({proc.pid}): Operation not permitted\n")
-        if len(denied) == len(matched):
             status = 1
     return status
 

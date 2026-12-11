@@ -574,7 +574,14 @@ async def test_new_files_get_the_primary_group(engine):
         ("root", "pkill xmrig", "", 1),
         ("root", "killall kdevtmpfsi", "kdevtmpfsi: no process found\n", 1),
         ("deploy", "pkill mysqld", "pkill: killing pid 1102 failed: Operation not permitted\n", 1),
-        ("deploy", "killall -q nginx", "", 1),
+        (
+            "deploy",
+            "killall -q nginx",  # ref: -q hides only "no process found"
+            "".join(
+                f"nginx({pid}): Operation not permitted" + chr(10) for pid in range(1251, 1256)
+            ),
+            1,
+        ),
         ("deploy", "pkill '(a+)+$'", "", 1),  # never compiled as a regex
     ],
 )
