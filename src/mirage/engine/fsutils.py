@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import errno
 import math
-import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from mirage.engine import clap
 from mirage.engine.handlers import Unhandled
 from mirage.engine.state import Out, ShellState
 from mirage.engine.vfs import FSError, Node, SessionFS, join, normalize
@@ -568,99 +568,165 @@ def rm(state: ShellState, argv: list[str], out: Out) -> int:
 
 
 _UMASK = 0o022  # bash's default umask (root and users on Ubuntu)
-_WHO = {"u": 0o4700, "g": 0o2070, "o": 0o1007, "a": 0o7777}
-_PERMS = {"r": 0o444, "w": 0o222, "x": 0o111, "s": 0o6000, "t": 0o1000}
-_SYMBOLIC = re.compile(r"[ugoa]*(?:[-+=][rwxXst]*)+")
+_LEVELS = {"u": 0o4700, "g": 0o2070, "o": 0o1007, "a": 0o7777}
+_SETID = 0o4000 | 0o2000
 
 
-def _apply_mode(spec: str, mode: int, is_dir: bool) -> int | None:
-    """Apply an octal or symbolic chmod mode; None when ``spec`` is not a valid mode.
+class ModeError(Exception):
+    """An invalid chmod mode; the message is uutils' text."""
 
-    Copying another class's bits (``g=u``) is valid but not modelled: ``ValueError``.
-    """
-    if re.fullmatch(r"[0-7]{1,4}", spec):
-        return int(spec, 8)
-    for clause in spec.split(","):
-        if not _SYMBOLIC.fullmatch(clause):
-            if re.fullmatch(r"[ugoa]*(?:[-+=](?:[rwxXst]*|[ugo]))+", clause):
-                raise ValueError(clause)
-            return None
-        who = re.match(r"[ugoa]*", clause).group()  # type: ignore[union-attr]
-        mask = 0
-        for ch in who or "a":
-            mask |= _WHO[ch]
-        for op, perms in re.findall(r"([-+=])([rwxXst]*)", clause[len(who) :]):
-            bits = 0
-            for ch in perms:
-                if ch == "X":
-                    bits |= 0o111 if is_dir or mode & 0o111 else 0
-                else:
-                    bits |= _PERMS[ch]
-            bits &= mask
-            if not who:
-                bits &= ~_UMASK  # "chmod +w f" honours the umask, "chmod a+w f" does not
-            if op == "+":
-                mode |= bits
-            elif op == "-":
-                mode &= ~bits
+
+def _parse_op(text: str) -> str:
+    if not text:
+        raise ModeError("unexpected end of mode")
+    if text[0] not in "+-=":
+        raise ModeError(f"invalid operator (expected +, -, or =, but found {text[0]})")
+    return text[0]
+
+
+def _parse_numeric(mode: int, text: str, is_dir: bool) -> int:
+    op = text[0] if text[:1] in ("+", "-", "=") else None
+    digits = text[1:] if op else text
+    digits = digits.strip()
+    if digits and not all(c in "01234567" for c in digits.lstrip("+")):
+        raise ModeError("invalid digit found in string")
+    change = int(digits, 8) if digits.lstrip("+") else 0
+    if change > 0o7777:
+        raise ModeError(f"mode is too large ({change:o} > 7777)")
+    if op == "+":
+        return mode | change
+    if op == "-":
+        return mode & ~change
+    if op is None and is_dir and len(digits) < 5:
+        return change | (mode & _SETID)  # directories keep set-id bits
+    return change
+
+
+def _parse_change(text: str, mode: int, is_dir: bool) -> tuple[int, int]:
+    """The permission letters after an operator: (bits, characters used)."""
+    bits = pos = 0
+    for ch in text:
+        if ch in "ugo":
+            if pos:
+                break
+            if ch == "u":
+                bits = (mode & 0o700) | ((mode >> 3) & 0o070) | ((mode >> 6) & 0o007)
+            elif ch == "g":
+                bits = ((mode << 3) & 0o700) | (mode & 0o070) | ((mode >> 3) & 0o007)
             else:
-                mode = (mode & ~(mask & 0o777 if not who else mask)) | bits
+                bits = ((mode << 6) & 0o700) | ((mode << 3) & 0o070) | (mode & 0o007)
+            return bits, 1
+        if ch == "r":
+            bits |= 0o444
+        elif ch == "w":
+            bits |= 0o222
+        elif ch == "x":
+            bits |= 0o111
+        elif ch == "X":
+            if is_dir or mode & 0o111:
+                bits |= 0o111
+        elif ch == "s":
+            bits |= _SETID
+        elif ch == "t":
+            bits |= 0o1000
+        else:
+            break
+        pos += 1
+    return bits, pos
+
+
+def _parse_symbolic(mode: int, text: str, is_dir: bool) -> int:
+    pos = 0
+    mask = 0
+    while pos < len(text) and text[pos] in _LEVELS:
+        mask |= _LEVELS[text[pos]]
+        pos += 1
+    if pos == len(text):
+        raise ModeError(f"invalid mode ({text})")
+    respect_umask = pos == 0  # "chmod +w f" honours the umask, "chmod a+w f" does not
+    mask = mask or 0o7777
+    rest = text[pos:]
+    while rest:
+        op = _parse_op(rest)
+        bits, used = _parse_change(rest[1:], mode, is_dir)
+        rest = rest[1 + used :]
+        if respect_umask:
+            bits &= ~_UMASK
+        if op == "+":
+            mode |= bits & mask
+        elif op == "-":
+            mode &= ~(bits & mask)
+        else:
+            if is_dir:
+                bits |= mode & _SETID
+            mode = (mode & ~mask) | (bits & mask)
+    return mode
+
+
+def apply_mode(spec: str, mode: int, is_dir: bool) -> int:
+    """uutils chmod (uucore::mode): each comma-separated part, numeric if it has a digit."""
+    for part in spec.split(","):
+        if any(c.isascii() and c.isdigit() for c in part):
+            mode = _parse_numeric(mode, part, is_dir)
+        else:
+            mode = _parse_symbolic(mode, part, is_dir)
     return mode
 
 
 def chmod(state: ShellState, argv: list[str], out: Out) -> int:
-    """chmod MODE FILE... ("-x" is a mode here, not an option)."""
+    """uutils chmod MODE FILE... ("-x" is a mode here, not an option). Texts: ref."""
     opts: set[str] = set()
     words: list[str] = []
-    for arg in argv:
+    rest = iter(argv)
+    for arg in rest:
         if arg in ("-v", "--verbose", "-c", "--changes", "-f", "--silent", "--quiet"):
             opts.add(arg.lstrip("-")[0])
-        elif arg.startswith("-R") or arg.startswith("--re") or arg == "--help":
+        elif arg.startswith("-R") or arg.startswith("--re") or arg in ("--help", "--version"):
             raise Unhandled  # recursion / --reference: not modelled (M3)
-        elif arg.startswith("--") and arg != "--":
-            out.err(
-                f"chmod: unrecognized option '{arg}'\nTry 'chmod --help' for more information.\n"
-            )
+        elif arg == "--":
+            words.extend(rest)
+        elif arg.startswith("--"):
+            out.err(clap.unexpected_argument("chmod", arg))
             return 1
-        elif arg != "--":
+        else:
             words.append(arg)
     if not words:
-        out.err("chmod: missing operand\nTry 'chmod --help' for more information.\n")  # GNU
+        out.err(clap.missing_arguments("chmod", ["<MODE>", "<FILE>..."]))
         return 1
     spec, operands = words[0], words[1:]
     if not operands:
-        out.err(
-            f"chmod: missing operand after '{spec}'\nTry 'chmod --help' for more information.\n"
-        )
-        return 1
-    try:
-        valid = _apply_mode(spec, 0, False) is not None
-    except ValueError:
-        raise Unhandled from None  # e.g. "g=u": valid, not modelled
-    if not valid:
-        out.err(f"chmod: invalid mode: '{spec}'\nTry 'chmod --help' for more information.\n")
+        out.err("chmod: missing operand\nTry 'chmod --help' for more information.\n")
         return 1
     status = 0
     for operand in operands:
         path = normalize(operand, state.cwd)
         try:
             _, node = state.fs.lookup(path)
-            new = _apply_mode(spec, node.mode, node.is_dir) or 0  # validated above
-            state.fs.chmod(path, new, uid=state.uid)
         except FSError as exc:
-            if exc.code == errno.EPERM:
-                if "f" not in opts:
-                    out.err(f"chmod: changing permissions of '{operand}': {exc.message}\n")
-            else:
+            if exc.code == errno.ENOTDIR:  # ref: uutils words ENOTDIR differently
+                out.err(f"chmod: cannot stat attributes of '{operand}'\n")
+            else:  # ENOENT, EACCES (ref)
                 out.err(f"chmod: cannot access '{operand}': {exc.message}\n")
             status = 1
             continue
+        try:
+            new = apply_mode(spec, node.mode, node.is_dir)
+        except ModeError as exc:
+            out.err(f"chmod: {exc}\n")  # uutils stops at an invalid mode
+            return 1
+        try:
+            state.fs.chmod(path, new, uid=state.uid)
+        except FSError as exc:
+            if "f" not in opts:
+                out.err(f"chmod: changing permissions of '{operand}': {exc.message}\n")
+            status = 1
+            continue
         if "v" in opts or ("c" in opts and new != node.mode):
-            verb = "changed" if new != node.mode else "retained as"
-            text = f"mode of '{operand}' {verb} {new:04o} ({_mode_text(new)})"
-            if verb == "changed":
+            if new != node.mode:
                 text = f"mode of '{operand}' changed from {node.mode:04o} "
                 text += f"({_mode_text(node.mode)}) to {new:04o} ({_mode_text(new)})"
+            else:
+                text = f"mode of '{operand}' retained as {new:04o} ({_mode_text(new)})"
             out.out(text + "\n")
     return status
 

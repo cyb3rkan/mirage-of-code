@@ -455,6 +455,7 @@ async def test_exports_and_aliases_are_bounded(engine):
         ("chmod =r f", "-r--r--r--"),
         ("chmod u=rwx,g=rx,o= f", "-rwxr-x---"),
         ("chmod +t f", "-rw-r--r-T"),
+        ("chmod g=u f", "-rw-rw-r--"),
     ],
 )
 async def test_chmod_modes(engine, command, listing):
@@ -470,10 +471,22 @@ async def test_chmod_modes(engine, command, listing):
         ("chmod 644 /etc/hostname",
          "chmod: changing permissions of '/etc/hostname': Operation not permitted\n"),
         ("chmod +x nope", "chmod: cannot access 'nope': No such file or directory\n"),
-        ("chmod zz f", "chmod: invalid mode: 'zz'\nTry 'chmod --help' for more information.\n"),
-        ("chmod 755", "chmod: missing operand after '755'\n"
-                      "Try 'chmod --help' for more information.\n"),
-        ("chmod", "chmod: missing operand\nTry 'chmod --help' for more information.\n"),
+        ("chmod 755", "chmod: missing operand\nTry 'chmod --help' for more information.\n"),
+        ("chmod", "error: the following required arguments were not provided:\n  <MODE>\n"
+                  "  <FILE>...\n\nUsage: chmod [OPTION]... MODE[,MODE]... FILE...\n"
+                  "       chmod [OPTION]... OCTAL-MODE FILE...\n"
+                  "       chmod [OPTION]... --reference=RFILE FILE...\n\n"
+                  "For more information, try '--help'.\n"),
+        ("chmod --nope 755 f", "error: unexpected argument '--nope' found\n\n"
+                               "tip: a similar argument exists: '--no-preserve-root'\n\n"
+                               "Usage: chmod [OPTION]... MODE[,MODE]... FILE...\n"
+                               "       chmod [OPTION]... OCTAL-MODE FILE...\n"
+                               "       chmod [OPTION]... --reference=RFILE FILE...\n\n"
+                               "For more information, try '--help'.\n"),
+        ("chmod 755 /etc/passwd/x", "chmod: cannot stat attributes of '/etc/passwd/x'\n"),
+        ("chmod 755 /root/x", "chmod: cannot access '/root/x': Permission denied" + chr(10)),
+        ("chmod 999 f f", "chmod: invalid digit found in string" + chr(10)),  # stops at once
+        ("chmod 600 f /nope", "chmod: cannot access '/nope': No such file or directory\n"),
     ],
 )  # fmt: skip
 async def test_chmod_errors(engine, command, err):
@@ -494,7 +507,45 @@ async def test_chmod_as_root_and_verbose(engine):
     )
 
 
-@pytest.mark.parametrize("command", ["chmod -R 755 /tmp", "chmod g=u f", "chmod --reference=a f"])
+# ref-ubuntu 2026-12-12 (scripts/collect_ref.sh err_chmod_mode_*): mode on a 0600 file
+CHMOD_REF = [
+    ("8", 1, "chmod: invalid digit found in string\n", 0o600),
+    ("77777", 1, "chmod: mode is too large (77777 > 7777)\n", 0o600),
+    ("z+x", 1, "chmod: invalid operator (expected +, -, or =, but found z)\n", 0o600),
+    ("u+", 0, "", 0o600),
+    ("+", 0, "", 0o600),
+    ("a", 1, "chmod: invalid mode (a)\n", 0o600),
+    ("u=rwx,g+q", 1, "chmod: invalid operator (expected +, -, or =, but found q)\n", 0o600),
+    ("0", 0, "", 0),
+    ("=", 0, "", 0),
+    ("u=r,", 1, "chmod: invalid mode ()\n", 0o600),
+    ("ug", 1, "chmod: invalid mode (ug)\n", 0o600),
+    ("", 1, "chmod: invalid mode ()\n", 0o600),
+    ("-x", 0, "", 0o600),
+    ("1x", 1, "chmod: invalid digit found in string\n", 0o600),
+    ("u+x,", 1, "chmod: invalid mode ()\n", 0o600),
+    (",u+x", 1, "chmod: invalid mode ()\n", 0o600),
+    ("o-w", 0, "", 0o600),
+    ("+t", 0, "", 0o1600),
+    ("g+s", 0, "", 0o2600),
+    ("u=g", 0, "", 0),
+    ("0755", 0, "", 0o755),
+    ("=r", 0, "", 0o444),
+    ("a-rwx", 0, "", 0),
+]
+
+
+@pytest.mark.parametrize(("mode", "status", "err", "result"), CHMOD_REF)
+async def test_chmod_modes_match_ref(engine, mode, status, err, result):
+    sh = shell(engine, mode="exec", user="deploy")
+    await run(sh, "touch f; chmod 600 f")
+    outcome = await run(sh, f"chmod -- '{mode}' f")
+    assert (outcome.exit_status, outcome.stderr) == (status, err)
+    _, node = sh.state.fs.lookup("/home/deploy/f")
+    assert node.mode == result
+
+
+@pytest.mark.parametrize("command", ["chmod -R 755 /tmp", "chmod --reference=a f"])
 async def test_chmod_unmodelled_is_pending(engine, command):
     result = await run(shell(engine, mode="exec"), command)
     assert (result.route, result.stdout, result.stderr) == (Route.PENDING, "", "")

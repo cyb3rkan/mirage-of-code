@@ -12,6 +12,8 @@ import binascii
 import hashlib
 import re
 
+from mirage.engine import clap
+from mirage.engine.handlers import Unhandled
 from mirage.engine.state import Out, ShellState
 from mirage.engine.vfs import FSError, SessionFS, normalize
 from mirage.models import EventId
@@ -61,9 +63,12 @@ def inputs(state: ShellState, prog: str, operands: list[str], out: Out) -> list[
 
 # --- base64 ---------------------------------------------------------------------------
 
+_B64_ALPHABET = frozenset("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=")
+
 
 def base64(state: ShellState, argv: list[str], out: Out) -> int:
-    decode = False
+    """uutils base64 (ref texts, scripts/collect_ref.sh)."""
+    decode = ignore = False
     wrap = 76
     operands: list[str] = []
     it = iter(argv)
@@ -71,18 +76,26 @@ def base64(state: ShellState, argv: list[str], out: Out) -> int:
         if arg in ("-d", "--decode", "-D"):
             decode = True
         elif arg in ("-i", "--ignore-garbage"):
-            continue
+            ignore = True
         elif arg.startswith("-w") or arg.startswith("--wrap"):
-            value = arg.split("=", 1)[1] if "=" in arg else (arg[2:] or next(it, "76"))
-            wrap = int(value) if (value.isascii() and value.isdigit()) else 76
+            value = arg.split("=", 1)[1] if "=" in arg else (arg[2:] or next(it, None))
+            if value is None:
+                raise Unhandled  # clap's "a value is required": not measured
+            if value.startswith("-"):
+                out.err(clap.unexpected_argument("base64", value))
+                return 1
+            if not (value.isascii() and value.isdigit()):
+                out.err(f"base64: invalid wrap size: '{value}'\n")
+                return 1
+            wrap = int(value)
         elif arg.startswith("-") and arg != "-":
-            if set(arg[1:]) <= {"d", "i"}:
+            if not arg.startswith("--") and set(arg[1:]) <= {"d", "i"}:
                 decode = True
+                ignore = ignore or "i" in arg
                 continue
-            out.err(
-                f"base64: invalid option -- '{arg[1:2]}'\n"
-                "Try 'base64 --help' for more information.\n"
-            )
+            if arg in ("--help", "--version"):
+                raise Unhandled
+            out.err(clap.unexpected_argument("base64", arg))
             return 1
         else:
             operands.append(arg)
@@ -99,9 +112,11 @@ def base64(state: ShellState, argv: list[str], out: Out) -> int:
         encoded = b64.b64encode(data.encode("utf-8", "surrogateescape")).decode()
         if wrap:
             encoded = "\n".join(encoded[i : i + wrap] for i in range(0, len(encoded), wrap))
-        out.out(encoded + "\n" if encoded else "")
+        out.out(encoded + "\n" if encoded and wrap else encoded)  # -w 0: no newline (ref)
         return 0
     compact = "".join(data.split())
+    if ignore:
+        compact = "".join(c for c in compact if c in _B64_ALPHABET)
     try:
         raw = b64.b64decode(compact + "=" * (-len(compact) % 4), validate=True)
     except (binascii.Error, ValueError):

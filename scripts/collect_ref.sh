@@ -92,13 +92,122 @@ run err_not_found 'nope'
 run ls_version 'ls --version'
 run sudo_version 'sudo --version'
 
+# Error texts of the programs mirage implements. Everything runs on a scratch file
+# in the scratch directory; kill/pkill/killall use signal 0 (no signal is sent, only
+# the permission check runs), so no process on ref is touched.
+SCRATCH="$OUT/scratch"
+mkdir -p "$SCRATCH" && : > "$SCRATCH/f"
+run err_b64_garbage "printf '!!!' | base64 -d"
+run err_b64_nopad "printf 'aGVsbG8' | base64 -d"
+run err_b64_partial "printf 'aGVsbG8=\n!!\n' | base64 -d"
+run err_b64_ignore "printf 'aGk=!' | base64 -d -i"
+run err_b64_missing 'base64 /nope'
+run err_b64_wrap 'base64 -w x /etc/hostname'
+run err_b64_option 'base64 --nope'
+run err_b64_extra 'base64 /etc/hostname /etc/hostname'
+run err_chmod_none 'chmod'
+run err_chmod_mode_only 'chmod 755'
+run err_chmod_bad_octal "chmod 999 $SCRATCH/f"
+run err_chmod_bad_symbolic "chmod u+q $SCRATCH/f"
+run err_chmod_missing 'chmod 755 /nope'
+run err_chmod_eperm 'chmod 644 /etc/passwd'
+run err_chmod_enotdir 'chmod 755 /etc/passwd/x'
+run err_chmod_option "chmod --nope 755 $SCRATCH/f"
+run err_chmod_mixed "chmod 600 $SCRATCH/f /nope"
+run err_chmod_verbose "chmod -v 640 $SCRATCH/f"
+run err_chmod_changes "chmod -c 640 $SCRATCH/f; chmod -c 600 $SCRATCH/f"
+run err_chmod_recursive_missing 'chmod -R 755 /nope'
+run err_sleep_none 'sleep'
+run err_sleep_word 'sleep x'
+run err_sleep_suffix 'sleep 1x'
+run err_sleep_negative 'sleep -1'
+run sleep_fraction 'sleep 0.2 0.1s; echo $?'
+run sleep_inf 'timeout 1 sleep inf; echo $?'
+run err_kill_eperm 'kill -0 1'
+run err_kill_none 'kill -0 999999'
+run err_kill_word 'kill -0 abc'
+run err_pkill_eperm 'pkill -0 cron'
+run err_pkill_exact 'pkill -0 -x cron'
+run err_pkill_nomatch 'pkill -0 nope'
+run err_pkill_usage 'pkill'
+run err_killall_eperm 'killall -0 cron'
+run err_killall_quiet 'killall -0 -q cron'
+run err_killall_nomatch 'killall -0 nope'
+run err_killall_usage 'killall'
+run err_kill_cmd_eperm '/usr/bin/kill -0 1'
+i=0
+for mode in 8 77777 z+x u+ + a 'u=rwx,g+q' 0 = 'u=r,' ug '' -x 1x 'u+x,' ',u+x' 'o-w' '+t' 'g+s' 'u=g' '0755' '=r' 'a-rwx'; do
+  i=$((i + 1))
+  run "err_chmod_mode_$i" "chmod -- '$mode' $SCRATCH/f; echo \$?; stat -c %a $SCRATCH/f; chmod 600 $SCRATCH/f"
+done
+run err_b64_short 'base64 -z'
+run err_b64_wrap_negative 'base64 -w -1 /etc/hostname'
+run b64_wrap_zero 'base64 -w 0 /etc/hostname; echo; base64 -w 4 /etc/hostname'
+run err_b64_decode_trailing "printf 'aGk=\n\n' | base64 -d; echo \$?"
+run err_sleep_two 'sleep x y'
+run err_sleep_option 'sleep --nope'
+run err_sleep_mixed 'sleep 0 x'
+run err_sleep_empty "sleep ''"
+run sleep_exp 'timeout 1 sleep 1e1; echo $?; sleep 0x1; echo $?'
+run err_kill_badsig 'kill -SIGFOO 1'
+run err_kill_badnum 'kill -99 1'
+run err_kill_s 'kill -s 0 1; kill -s KILL 999999; kill -n 0 999999'
+run err_kill_nopid 'kill -9'
+run kill_l 'kill -l 9; kill -l KILL; kill -l'
+run kill_self 'kill -0 $$; echo $?'
+run err_pkill_badsig 'pkill -FOO cron'
+run err_pkill_signal 'pkill --signal 0 cron; pkill -SIGTERM -x nope; echo $?'
+run err_killall_badsig 'killall -FOO cron'
+run err_killall_s 'killall -s 0 cron; killall -0 cron nope'
+
+# Login files of a new user (/etc/skel) and of root (Ubuntu's base-files copies).
+run ls_la_skel 'ls -la /etc/skel'
+run ls_la_home 'ls -la ~'
+run stat_dotfiles 'stat -c "%n|%s|%a|%U|%G|%y" /etc/skel/.bashrc /etc/skel/.profile /etc/skel/.bash_logout /usr/share/base-files/dot.bashrc /usr/share/base-files/dot.profile ~/.bashrc ~/.profile ~/.bash_logout'
+
+# Web stack (nginx, MySQL, PHP-FPM), if installed: versions, configs, layout.
+if command -v nginx > /dev/null || [ -x /usr/sbin/nginx ]; then
+  run nginx_v '/usr/sbin/nginx -v'
+  run nginx_V '/usr/sbin/nginx -V'
+  run ls_la_nginx 'ls -la /etc/nginx /etc/nginx/sites-available /etc/nginx/sites-enabled /etc/nginx/conf.d /etc/nginx/snippets'
+  run ls_la_www 'ls -la /var/www /var/www/html'
+  run nginx_status 'systemctl status nginx --no-pager'
+fi
+if [ -x /usr/sbin/mysqld ]; then
+  run mysqld_version '/usr/sbin/mysqld --version'
+  run mysql_version 'mysql --version'
+  run ls_la_mysql 'ls -la /etc/mysql /etc/mysql/conf.d /etc/mysql/mysql.conf.d /var/lib/mysql'
+  run mysql_status 'systemctl status mysql --no-pager'
+  run mysql_client_noauth 'mysql -u root -e "select 1"'
+fi
+for php_fpm in /usr/sbin/php-fpm*; do
+  [ -x "$php_fpm" ] || continue
+  run php_v 'php -v'
+  run php_fpm_v "$php_fpm -v"
+  run php_m 'php -m'
+  run ls_la_php 'ls -la /etc/php /etc/php/*/fpm /etc/php/*/fpm/pool.d /etc/php/*/cli /run/php'
+  run php_fpm_status 'systemctl status "php*-fpm" --no-pager'
+  break
+done
+run stat_web_bins 'stat -c "%n|%s|%a|%U|%G|%y" /usr/sbin/nginx /usr/sbin/mysqld /usr/bin/mysql /usr/sbin/php-fpm* /usr/bin/php* /etc/alternatives/php 2>/dev/null; readlink -f /usr/bin/php'
+run dpkg_web "dpkg-query -W -f='\${Package} \${Version}\n' 'nginx*' 'mysql-*' 'php*' 'libapache2*' 2>/dev/null"
+run getent_web 'getent passwd www-data mysql; getent group www-data mysql'
+run systemctl_running 'systemctl list-units --type=service --state=running --no-pager'
+
 # --- files ------------------------------------------------------------------------------
 for f in /etc/passwd /etc/group /etc/os-release /etc/hosts /etc/hostname /etc/crontab \
          /etc/issue /etc/issue.net /etc/lsb-release /etc/motd /etc/timezone /etc/resolv.conf \
          /etc/fstab /etc/shells /etc/debian_version /etc/legal \
          /proc/cpuinfo /proc/meminfo /proc/version /proc/uptime /proc/loadavg /proc/mounts \
          /proc/partitions /proc/modules /etc/ssh/sshd_config /etc/nginx/nginx.conf \
-         /etc/skel/.bashrc /etc/skel/.profile /etc/bash.bashrc /etc/profile \
+         /etc/skel/.bashrc /etc/skel/.profile /etc/skel/.bash_logout /etc/bash.bashrc /etc/profile \
+         /usr/share/base-files/dot.bashrc /usr/share/base-files/dot.profile \
+         "$HOME/.bashrc" "$HOME/.profile" "$HOME/.bash_logout" \
+         /etc/nginx/sites-available/default /etc/nginx/snippets/fastcgi-php.conf \
+         /etc/nginx/fastcgi_params /etc/nginx/mime.types \
+         /etc/mysql/my.cnf /etc/mysql/mysql.cnf /etc/mysql/conf.d/mysql.cnf \
+         /etc/mysql/conf.d/mysqldump.cnf /etc/mysql/mysql.conf.d/mysqld.cnf \
+         /etc/php/*/fpm/php-fpm.conf /etc/php/*/fpm/pool.d/www.conf \
          /etc/machine-id /proc/sys/kernel/random/boot_id; do
   [ -r "$f" ] || continue
   mkdir -p "$OUT/files$(dirname "$f")"
