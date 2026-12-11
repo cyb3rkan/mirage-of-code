@@ -329,9 +329,9 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         return True
 
     async def _run_interactive(self) -> None:
-        persona = self._server.persona
-        if persona.motd:
-            self._write(persona.motd)
+        banner = self.shell.motd()
+        if banner:
+            self._write(banner)
         self._prompt()
         while True:
             item = await self._next_input()
@@ -379,9 +379,9 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
 
     async def _run_noninteractive(self) -> None:
         """Shell without PTY: no prompt, no echo; LF-separated lines (e.g. piped scripts)."""
-        persona = self._server.persona
-        if persona.motd:
-            self._write(persona.motd)  # ref-ubuntu prints the MOTD without a PTY too
+        banner = self.shell.motd()
+        if banner:
+            self._write(banner)  # ref-ubuntu prints the MOTD without a PTY too
         pending = ""
         while True:
             item = await self._next_input()

@@ -24,6 +24,7 @@ from dataclasses import dataclass
 from mirage.config import LimitsConfig
 from mirage.engine import builtins, fsutils, programs, prompt, textutils
 from mirage.engine.expand import Expander
+from mirage.engine.handlers import Unhandled, motd, net, procs, system
 from mirage.engine.lexer import Incomplete, ShellSyntaxError, UnsupportedSyntax
 from mirage.engine.parser import AndOr, Group, Pipeline, Redirect, Simple, parse
 from mirage.engine.state import (
@@ -36,6 +37,7 @@ from mirage.engine.state import (
 )
 from mirage.engine.vfs import BaseFS, FSError, SessionFS, join, name_of, normalize
 from mirage.models import STDERR, STDOUT, CommandResult, EventId, Route, ShellContext
+from mirage.persona import facts
 from mirage.persona.loader import Persona, User
 
 FIRST_DYNAMIC_UID = 1001
@@ -57,6 +59,16 @@ COREUTILS: dict[str, Program] = {
     "tail": textutils.tail,
     "wc": textutils.wc,
 }
+# coreutils commands answered by persona handlers (docs/SPEC.md §5.2)
+COREUTILS_HANDLERS: dict[str, Program] = {
+    "date": system.date,
+    "groups": system.groups,
+    "id": system.id_,
+    "nproc": system.nproc,
+    "uname": system.uname,
+    "who": procs.who,
+    "whoami": system.whoami,
+}
 # other programs, by the name of the resolved file (links followed)
 PROGRAMS: dict[str, tuple[Program, Route]] = {
     "chattr": (programs.chattr, Route.HANDLER),
@@ -73,6 +85,18 @@ PROGRAMS: dict[str, tuple[Program, Route]] = {
     "python3.14": (programs.python3, Route.BLOCKED),
     "wget": (programs.wget, Route.HANDLER),
     "which.debianutils": (programs.which, Route.HANDLER),
+    # persona handlers
+    "free": (system.free, Route.HANDLER),
+    "gnudf": (system.df, Route.HANDLER),
+    "hostname": (system.hostname, Route.HANDLER),
+    "hostnamectl": (system.hostnamectl, Route.HANDLER),
+    "ip": (net.ip, Route.HANDLER),
+    "lsb_release": (system.lsb_release, Route.HANDLER),
+    "lscpu": (system.lscpu, Route.HANDLER),
+    "ps": (procs.ps, Route.HANDLER),
+    "systemd-detect-virt": (system.detect_virt, Route.HANDLER),
+    "uptime": (procs.uptime, Route.HANDLER),
+    "w": (procs.w, Route.HANDLER),
 }
 # applets the persona's busybox answers itself; others map to the normal program
 BUSYBOX_OWN: dict[str, Program] = {
@@ -161,7 +185,7 @@ class EngineShell:
             mode=ctx.mode,
             src_ip=ctx.src_ip,
             src_port=ctx.src_port,
-            dst_ip=ctx.dst_ip,
+            dst_ip=persona.network.address,  # the VM's own address (NAT), never the real one
             term=ctx.term,
             session_id=session_id,
         )
@@ -187,14 +211,20 @@ class EngineShell:
         self.osc = prompt.OscContext(
             machine_id=persona.system.machine_id,
             boot_id=engine.boot_id,
-            pid=1000 + secrets.randbelow(60000),
+            pid=8000 + secrets.randbelow(30000),
         )
         self._pending: list[str] = []  # lines of an incomplete command (PS2)
         self._pending_start = 1
         self._routes: list[Route] = []
         self._sub_status: int | None = None  # status of the last $(...) of a command
         self._jobs = 0
-        self._last_pid = self.osc.pid
+        state = self.state
+        state.pid = state.last_pid = self.osc.pid
+        state.login_time = engine.clock()
+        state.client_ip = ctx.src_ip
+        state.tty_name = "pts/0" if ctx.term is not None else None
+        state.boot_id = engine.boot_id
+        fs.dynamic = self._dynamic_file
 
     # --- Shell protocol (mirage.ssh.commands) ----------------------------------------
 
@@ -203,6 +233,10 @@ class EngineShell:
 
     def prompt(self) -> str:
         return prompt.ps1(self.state)
+
+    def motd(self) -> str:
+        state = self.state
+        return state.persona.motd or motd.motd(state, pty=state.tty_name is not None)
 
     def ps0(self) -> str:
         return self.osc.ps0(self.state)
@@ -226,6 +260,7 @@ class EngineShell:
         preamble = ""
         try:
             if state.mode == "exec":
+                state.exec_command = text
                 self._run_text(text, out, start_line=1, at_eof=True)
             else:
                 for raw in text.split("\n"):
@@ -410,9 +445,9 @@ class EngineShell:
         """``cmd &``: runs at once in a subshell; interactive shells print the job line."""
         state = self.state
         self._jobs += 1
-        self._last_pid += 1 + secrets.randbelow(40)
+        self.state.last_pid += 1 + secrets.randbelow(40)
         if state.interactive:
-            out.err(f"[{self._jobs}] {self._last_pid}\n")
+            out.err(f"[{self._jobs}] {self.state.last_pid}\n")
         with self._subshell(), suppress(builtins.ExitShell):
             self._and_or(item, out, start)
         state.last_status = 0
@@ -431,7 +466,9 @@ class EngineShell:
         else:
             stdin = out.stdin
             status = 0
+            self.state.pipeline = [_stage_text(c) for c in commands]  # ps shows siblings
             for index, command in enumerate(commands):
+                self.state.pipeline_index = index
                 last = index == len(commands) - 1
                 stage = Out(stdin, tty=out.tty and last)
                 with self._subshell():  # every element of a pipeline is a subshell
@@ -444,6 +481,7 @@ class EngineShell:
                         continue
                     out.write(fd, text)
                 stdin = stage.stdout
+            self.state.pipeline = []
         return (0 if status else 1) if pipeline.negate else status
 
     def _command(self, command: Simple | Group, out: Out, start: int) -> int:
@@ -573,11 +611,37 @@ class EngineShell:
         state = self.state
         program = name_of(physical)
         in_coreutils = physical == join(state.persona.coreutils.directory, program)
+        static = state.persona.outputs.get(" ".join([name_of(name), *args]))
+        if static is not None:
+            self._routes.append(Route.STATIC)
+            text = static.text
+            if static.template:
+                text = text.format_map(self._template_fields())
+            out.write(STDERR if static.stderr else STDOUT, text)
+            return static.status
+        handler = COREUTILS_HANDLERS.get(program) if in_coreutils else None
+        if handler is None and not in_coreutils and program in PROGRAMS:
+            function, route = PROGRAMS[program]
+            handler = function if route == Route.HANDLER else None
+        if handler is not None:
+            try:
+                status = handler(state, args, out)
+            except Unhandled:
+                self._routes.append(Route.PENDING)  # options not modelled: LLM in M3
+                return 0
+            self._routes.append(Route.HANDLER)
+            return status
         if in_coreutils and program in COREUTILS:
+            try:
+                if program in fsutils.PROGRAMS:
+                    status = fsutils.run_program(state, program, args, out)
+                else:
+                    status = COREUTILS[program](state, args, out)
+            except Unhandled:
+                self._routes.append(Route.PENDING)  # options not modelled: LLM in M3
+                return 0
             self._routes.append(Route.VFS)
-            if program in fsutils.PROGRAMS:
-                return fsutils.run_program(state, program, args, out)
-            return COREUTILS[program](state, args, out)
+            return status
         wrapper = (
             self._wrapper(program)
             if in_coreutils or program in ("bash", "dash", "sudo", "busybox")
@@ -596,6 +660,21 @@ class EngineShell:
         # In the persona but not modelled yet: persona handlers (M2b) / LLM (M3).
         self._routes.append(Route.PENDING)
         return 0
+
+    def _template_fields(self) -> dict[str, str]:
+        fields = facts.template_fields(self.state.persona)
+        fields["uid"] = str(self.state.uid)
+        fields["user"] = self.state.user.name
+        fields["user_unit"] = f"user@{self.state.uid}.service"
+        fields["runtime_unit"] = f"user-runtime-dir@{self.state.uid}.service"
+        return fields
+
+    def _dynamic_file(self, name: str) -> str:
+        persona = self.state.persona
+        now = self.state.fs.now()
+        if name == "uptime":
+            return facts.proc_uptime(persona, now)
+        return facts.proc_loadavg(persona, now, self.state.last_pid)
 
     # --- redirections -----------------------------------------------------------------
 
@@ -672,7 +751,7 @@ class EngineShell:
             else:
                 self._redirect_error(f"{target}: {exc.message}", table, out)
             return None
-        return node.data.decode("utf-8", errors="replace")
+        return self.state.fs.text(node)
 
     def _redirect_error(self, message: str, table: dict[int, _Sink], out: Out) -> None:
         errors = Out()
@@ -802,7 +881,7 @@ class EngineShell:
         except FSError as exc:
             state.bash_error(out, f"{path}: {exc.message}")
             return None
-        return node.data.decode("utf-8", errors="replace")
+        return self.state.fs.text(node)
 
     # --- wrappers: programs that run other commands --------------------------------------------
 
@@ -887,7 +966,7 @@ class EngineShell:
                 return 126
             out.err(f"{shown}: {path}: {exc.message}\n")
             return 127
-        return node.data.decode("utf-8", errors="replace")
+        return self.state.fs.text(node)
 
     def _sudo(self, name: str, args: list[str], out: Out) -> int:
         state = self.state
@@ -1066,6 +1145,14 @@ def _safe_name(name: str) -> bool:
         and name.isascii()
         and name.replace("-", "").replace("_", "").isalnum()
     )
+
+
+def _stage_text(command: Simple | Group) -> str:
+    """A pipeline element as ps would show it (literal words; expansions left out)."""
+    if isinstance(command, Group):
+        return "bash"
+    words = [w.literal for w in command.words]
+    return " ".join(w for w in words if w) or "bash"
 
 
 def _load_history(fs: SessionFS, home: str) -> list[str]:

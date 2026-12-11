@@ -98,6 +98,17 @@ class ShellState:
     commands_run: int = 0  # per input line, bounded
     events: list[tuple[str, dict[str, object]]] = field(default_factory=list)
     crontabs: dict[str, str] = field(default_factory=dict)  # user -> crontab text
+    # The SSH session as ps/w/who see it.
+    pid: int = 0  # the login shell
+    login_time: float = 0.0
+    client_ip: str = ""
+    tty_name: str | None = None  # "pts/0" with a PTY
+    boot_id: str = ""
+    last_pid: int = 0  # most recent "process" started in the session
+    exec_command: str = ""  # the command of an exec session (ps shows "bash -c ...")
+    # Commands of the pipeline being run (ps lists its siblings) and the current stage.
+    pipeline: list[str] = field(default_factory=list)
+    pipeline_index: int = 0
 
     @property
     def interactive(self) -> bool:

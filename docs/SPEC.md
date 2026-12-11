@@ -94,9 +94,14 @@ PowerShell'de `<` yönlendirmesi yoktur. Toplama şöyle yapılır:
 scp scripts/collect_ref.sh ubuntu@10.40.40.10:/tmp/collect_ref.sh
 ssh ubuntu@10.40.40.10 'bash /tmp/collect_ref.sh'          # /tmp/ref-collect.tar.gz üretir
 scp ubuntu@10.40.40.10:/tmp/ref-collect.tar.gz data/raw/
-uv run python scripts/sanitize_ref.py data/raw/ref-collect.tar.gz data/personas/web-prod-02
+uv run python scripts/sanitize_ref.py data/raw/ref-collect.tar.gz data/raw/ref-sanitized
+uv run python scripts/sanitize_ref.py --check data/personas/web-prod-02   # iz varsa exit 1
 ```
-`data/raw/` maskelenmemiş gerçek veri içerir: **`.gitignore`'da**, asla commit edilmez.
+`data/raw/` maskelenmemiş gerçek veri içerir: **`.gitignore`'da**, asla commit edilmez. Maskelenmiş çıktı
+(`data/raw/ref-sanitized/`) bir **ara alandır**: persona'ya giren dosyalar oradan elle seçilir ve persona
+olgularına göre düzenlenir (ör. `ubuntu` → `deploy`). Arşiv güvenli okunur: yalnız `ref-collect/` altındaki
+düz dosyalar; `..`, mutlak yol, link, boyut/üye sınırı aşımı atlanır; `tarfile.extract` kullanılmaz.
+`machine-id` ve `boot_id` gibi kimlikler maskelenir.
 
 ### 2.3 Kali → honeypot erişimi
 Honeypot Windows'ta `127.0.0.1:2222`'de dinler; Kali (mirrored mod) aynı loopback'e erişir.
@@ -336,14 +341,23 @@ mirage-of-code/
 Persona, sahte sunucunun kimliğidir. Faz 1'de tek persona: **`web-prod-02`**.
 
 **Hikâye:** küçük bir şirketin, bir bulut sağlayıcısında (KVM tabanlı VPS) çalışan Ubuntu 26.04 LTS web
-sunucusu: nginx, php-fpm, mysql izleri. **Kötü yapılandırılmış:** şifreyle root girişine izin veriyor.
+sunucusu: nginx ve MySQL (php-fpm yok: 26.04'te `php` paketi ref'te kurulu değil, tutarsızlık riski).
+**Kötü yapılandırılmış:** şifreyle root girişine izin veriyor.
 - Sanallaştırma: **KVM** (`systemd-detect-virt` → `kvm`, `lscpu` "Hypervisor vendor: KVM").
 - NIC: **virtio** (`virtio_net`, arayüz adı ref-ubuntu'daki adlandırma şemasına uygun, ör. `ens3`), MAC öneki
   **`52:54:00`**.
 - CPU: sunucu sınıfı **Xeon / EPYC** model adı (ör. "Intel Xeon Processor (Icelake)" veya "AMD EPYC-Milan
   Processor" — KVM'nin model adlandırmasıyla), çekirdek sayısı ve RAM bir VPS'e uygun (ör. 4 vCPU / 8 GB).
+- Ağ: VPS sağlayıcısının **NAT'lı özel ağı** (`10.114.0.7/20`, ağ geçidi `10.114.0.1`). Public IP
+  kullanılmaz: saldırganın bağlandığı adresle çelişebilecek bir public IP hiçbir çıktıda görünmez.
 - Bu değerler `lscpu`, `/proc/cpuinfo`, `nproc`, `free`, `/proc/meminfo`, `dmidecode`, `ip a` dahil **her
   yerde aynı** olmalıdır.
+- **Olgular tek yerde (M2b):** `persona.yaml`'daki `os`, `kernel`, `hardware`, `network`, `boot_time`,
+  `processes` bölümleri. `persona/facts.py` bunlardan dosyaları üretir (`/etc/passwd`, `group`, `shadow`,
+  `gshadow`, `hosts`, `os-release`, `lsb-release`, `issue`, `/proc/version`, `cpuinfo`, `meminfo`,
+  `/proc/uptime` ve `loadavg` (dinamik), `sshd_config` (dağıtım şablonu + `ssh.sshd_config`)); handler'lar
+  ve MOTD aynı olgulardan hesaplanır. `files/` altındaki dosya üretilenin yerine geçer; `sshd_config`
+  şablonu ise her zaman persona ayarlarıyla işlenir.
 
 ```
 data/personas/web-prod-02/
@@ -359,11 +373,17 @@ data/personas/web-prod-02/
 ```
 
 - **Komut eşleme:** dosya adına değil `outputs/index.yaml`'a dayanır. Anahtar normalize edilmiş komuttur
-  (fazla boşluklar atılır). Tam eşleşme yoksa handler'a, o da yoksa LLM'e gidilir.
-- **Handler'lar (`engine/handlers/`):** en sık ~20–30 komut (`uname`, `id`, `whoami`, `hostname`, `nproc`,
-  `free`, `df`, `uptime`, `w`, `date`, `ps`, `ip`, `ifconfig`...) persona olgularından çıktı üretir; bayrak
-  kombinasyonlarını (`uname -a` ≡ `uname -snrvmpio`, `uname -an`...) doğru işler. Hazır çıktı ile handler aynı
-  persona olgusundan beslenir.
+  (fazla boşluklar atılır). Tam eşleşme yoksa handler'a, o da yoksa LLM'e gidilir. Bir girdi `file`
+  (güvenli ad: `[a-z0-9][a-z0-9_.-]*.txt`, symlink yok, boyut sınırlı), `status`, `stderr` ve `template`
+  (`str.format` alanları: `{hostname}`, `{uid}`, `{user_unit}`...) taşır. `persona.yaml`'da `outputs`
+  anahtarı reddedilir: hazır çıktılar yalnız `outputs/` dizininden gelir.
+- **Handler'lar (`engine/handlers/`):** `system.py` (`uname`, `id`, `groups`, `whoami`, `hostname`, `nproc`,
+  `date`, `free`, `df`, `lscpu`, `lsb_release`, `systemd-detect-virt`, `hostnamectl`), `procs.py` (`ps`,
+  `uptime`, `w`, `who`), `net.py` (`ip`), `motd.py` (giriş banner'ı + `Last login`), `timefmt.py` (platformdan
+  bağımsız GNU `strftime`). Persona olgularından çıktı üretir; bayrak kombinasyonlarını (`uname -a` ≡
+  `uname -snrvmpio`, `uname -an`...) doğru işler. Modellenmemiş bir seçenek `Unhandled` fırlatır →
+  `pending` rotası (M3'te LLM); yarım çıktı basılmaz. `ifconfig`, `netstat`, `last` ref'te kurulu değil →
+  `command not found`. Hazır çıktı ile handler aynı persona olgusundan beslenir.
 - **Dinamik alanlar:** `uptime`, `date`, `w`, `ps`, `last` gibi zamana bağlı çıktılar şablonlanır
   (uptime = taban + geçen süre); statik dosyada sabit saat kalmaz.
 - **Hata mesajı şablonları:** Ubuntu 26.04'te coreutils ve sudo'nun Rust sürümleri (`uutils`, `sudo-rs`)
@@ -389,7 +409,8 @@ dizini üzerinde de test olarak çalışır):
 | `eth0` + `hv_netvsc` sürücüsü | `ethtool -i`, `ip a` | virtio arayüz adı |
 | `sda` + Hyper-V disk modeli | `lsblk`, `/proc/partitions`, `df` | `vda` (virtio_blk) |
 | `microsoft-standard`, `WSL` | kernel dizeleri, `/proc/version` | — (olmamalı) |
-| `10.40.40.x`, `REF-NET` | `ip a`, `ip r`, `/etc/hosts`, `/etc/netplan/*` | kurgusal public IP + `10.x` özel ağ |
+| `10.40.40.x`, `REF-NET`, `172.29.x.x` | `ip a`, `ip r`, `/etc/hosts`, `/etc/netplan/*`, MOTD | NAT'lı `10.114.0.0/20` özel ağ |
+| `efivarfs`, `Chassis Asset Tag` | `df`, `mount`, `hostnamectl`, `dmidecode` | SeaBIOS (UEFI yok), satır silinir |
 | `ubuntu` (gerçek kullanıcı), `cyb`, `sahin`, `kali` | `/etc/passwd`, `home`, `w`, `last` | persona kullanıcıları |
 | Core Ultra / laptop izleri, 32 GB RAM | `lscpu`, `free`, `/proc/meminfo` | VPS değerleri |
 
@@ -411,7 +432,8 @@ Liste, ref-ubuntu'da `grep -ri` ile yeni izler bulundukça genişletilir.
   `/var/www/html/.env`, `/var/www/html/config.php`, `/etc/mysql/my.cnf`.
 - Liste, açık veri setlerinden (Bölüm 13) çıkarılan "en sık komutlar" ile genişletilir.
 
-**Persona tutarlılık testi** (M2, CI'da çalışır): aynı olgu her yerde aynı olmalı —
+**Persona tutarlılık testi** (`tests/test_persona_facts.py`, CI'da çalışır; handler biçimleri
+`tests/test_handlers.py`): aynı olgu her yerde aynı olmalı —
 hostname (prompt, `hostname`, `uname -n`, `/etc/hostname`, `/etc/hosts`), kernel (`uname -r`, `/proc/version`,
 MOTD), OS sürümü (`/etc/os-release`, `lsb_release`, `/etc/issue`, MOTD), OpenSSH sürümü (banner, `ssh -V`,
 paket listesi), MAC/IP (`ip a`, `ifconfig`), CPU/RAM (bkz. yukarı), `sshd_config` ↔ auth davranışı.

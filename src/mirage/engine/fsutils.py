@@ -1,4 +1,4 @@
-"""File commands on the virtual file system: ls, cat, mkdir, touch, rm.
+"""File commands on the virtual file system: ls, cat, mkdir, touch, rm, chmod.
 
 Ubuntu 26.04 ships uutils coreutils; messages below are the ones recorded on
 ref-ubuntu where available (docs/fingerprint.md). Messages marked "GNU" were
@@ -9,10 +9,12 @@ from __future__ import annotations
 
 import errno
 import math
+import re
 from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
+from mirage.engine.handlers import Unhandled
 from mirage.engine.state import Out, ShellState
 from mirage.engine.vfs import FSError, Node, SessionFS, join, normalize
 
@@ -430,7 +432,7 @@ def cat(state: ShellState, argv: list[str], out: Out) -> int:
             out.err(f"cat: {operand}: {exc.message}\n")
             status = 1
             continue
-        text = node.data.decode("utf-8", errors="replace")
+        text = state.fs.text(node)
         if "n" in opts:
             text, line_no = _number(text, line_no)
         out.out(text)
@@ -562,8 +564,111 @@ def rm(state: ShellState, argv: list[str], out: Out) -> int:
     return status
 
 
+_UMASK = 0o022  # bash's default umask (root and users on Ubuntu)
+_WHO = {"u": 0o4700, "g": 0o2070, "o": 0o1007, "a": 0o7777}
+_PERMS = {"r": 0o444, "w": 0o222, "x": 0o111, "s": 0o6000, "t": 0o1000}
+_SYMBOLIC = re.compile(r"[ugoa]*(?:[-+=][rwxXst]*)+")
+
+
+def _apply_mode(spec: str, mode: int, is_dir: bool) -> int | None:
+    """Apply an octal or symbolic chmod mode; None when ``spec`` is not a valid mode.
+
+    Copying another class's bits (``g=u``) is valid but not modelled: ``ValueError``.
+    """
+    if re.fullmatch(r"[0-7]{1,4}", spec):
+        return int(spec, 8)
+    for clause in spec.split(","):
+        if not _SYMBOLIC.fullmatch(clause):
+            if re.fullmatch(r"[ugoa]*(?:[-+=](?:[rwxXst]*|[ugo]))+", clause):
+                raise ValueError(clause)
+            return None
+        who = re.match(r"[ugoa]*", clause).group()  # type: ignore[union-attr]
+        mask = 0
+        for ch in who or "a":
+            mask |= _WHO[ch]
+        for op, perms in re.findall(r"([-+=])([rwxXst]*)", clause[len(who) :]):
+            bits = 0
+            for ch in perms:
+                if ch == "X":
+                    bits |= 0o111 if is_dir or mode & 0o111 else 0
+                else:
+                    bits |= _PERMS[ch]
+            bits &= mask
+            if not who:
+                bits &= ~_UMASK  # "chmod +w f" honours the umask, "chmod a+w f" does not
+            if op == "+":
+                mode |= bits
+            elif op == "-":
+                mode &= ~bits
+            else:
+                mode = (mode & ~(mask & 0o777 if not who else mask)) | bits
+    return mode
+
+
+def chmod(state: ShellState, argv: list[str], out: Out) -> int:
+    """chmod MODE FILE... ("-x" is a mode here, not an option)."""
+    opts: set[str] = set()
+    words: list[str] = []
+    for arg in argv:
+        if arg in ("-v", "--verbose", "-c", "--changes", "-f", "--silent", "--quiet"):
+            opts.add(arg.lstrip("-")[0])
+        elif arg.startswith("-R") or arg.startswith("--re") or arg == "--help":
+            raise Unhandled  # recursion / --reference: not modelled (M3)
+        elif arg.startswith("--") and arg != "--":
+            out.err(
+                f"chmod: unrecognized option '{arg}'\nTry 'chmod --help' for more information.\n"
+            )
+            return 1
+        elif arg != "--":
+            words.append(arg)
+    if not words:
+        out.err("chmod: missing operand\nTry 'chmod --help' for more information.\n")  # GNU
+        return 1
+    spec, operands = words[0], words[1:]
+    if not operands:
+        out.err(
+            f"chmod: missing operand after '{spec}'\nTry 'chmod --help' for more information.\n"
+        )
+        return 1
+    try:
+        valid = _apply_mode(spec, 0, False) is not None
+    except ValueError:
+        raise Unhandled from None  # e.g. "g=u": valid, not modelled
+    if not valid:
+        out.err(f"chmod: invalid mode: '{spec}'\nTry 'chmod --help' for more information.\n")
+        return 1
+    status = 0
+    for operand in operands:
+        path = normalize(operand, state.cwd)
+        try:
+            _, node = state.fs.lookup(path)
+            new = _apply_mode(spec, node.mode, node.is_dir) or 0  # validated above
+            state.fs.chmod(path, new, uid=state.uid)
+        except FSError as exc:
+            if exc.code == errno.EPERM:
+                if "f" not in opts:
+                    out.err(f"chmod: changing permissions of '{operand}': {exc.message}\n")
+            else:
+                out.err(f"chmod: cannot access '{operand}': {exc.message}\n")
+            status = 1
+            continue
+        if "v" in opts or ("c" in opts and new != node.mode):
+            verb = "changed" if new != node.mode else "retained as"
+            text = f"mode of '{operand}' {verb} {new:04o} ({_mode_text(new)})"
+            if verb == "changed":
+                text = f"mode of '{operand}' changed from {node.mode:04o} "
+                text += f"({_mode_text(node.mode)}) to {new:04o} ({_mode_text(new)})"
+            out.out(text + "\n")
+    return status
+
+
+def _mode_text(mode: int) -> str:
+    return mode_string(Node("file", mode))[1:]
+
+
 PROGRAMS: dict[str, Program] = {
     "cat": cat,
+    "chmod": chmod,
     "ls": ls,
     "mkdir": mkdir,
     "rm": rm,

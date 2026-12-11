@@ -36,7 +36,7 @@ def read_input(state: ShellState, prog: str, operand: str, out: Out) -> str | No
     except FSError as exc:
         out.err(f"{prog}: {operand}: {exc.message}\n")
         return None
-    return node.data.decode("utf-8", errors="replace")
+    return state.fs.text(node)
 
 
 def inputs(state: ShellState, prog: str, operands: list[str], out: Out) -> list[tuple[str, str]]:
@@ -95,7 +95,7 @@ def base64(state: ShellState, argv: list[str], out: Out) -> int:
     try:
         raw = b64.b64decode(compact + "=" * (-len(compact) % 4), validate=True)
     except (binascii.Error, ValueError):
-        out.err("base64: invalid input\n")  # GNU
+        out.err("base64: error: invalid input\n")  # uutils (Ubuntu 26.04)
         return 1
     text = raw.decode("utf-8", errors="replace")
     state.emit(

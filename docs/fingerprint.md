@@ -81,7 +81,7 @@ Aynı tuş dizisi (`echo hi`, iki satırlık bracketed paste, `ec` + 2×Tab, ^U,
 | OSC 3008 (systemd `80-systemd-osc-context.sh`) | her prompt/komutta `ESC]3008;start=…;machineid=…;bootid=…` | yok | M2a (prompt), değerler persona'dan |
 | Pencere başlığı | `ESC]0;user@host: ~BEL` (`TERM=xterm*`) | yok | M2a (prompt) |
 | Renkli prompt | normal kullanıcıda `*-256color` ile renkli; **root'ta yalnızca `xterm-color`** (`/usr/share/base-files/dot.bashrc`) | düz | M2a (root düz kalır) |
-| MOTD + `Last login` | Ubuntu landscape-sysinfo, ESM, güncellemeler, `Last login: … from …` | yok | M2b (persona) |
+| MOTD + `Last login` | Ubuntu landscape-sysinfo, ESM, güncellemeler, `Last login: … from …` | persona olgularından hesaplanır (sütun kuralı aynı); `Last login` yalnız PTY'de | ✅ (M2b) |
 
 Not: ref'in OSC 3008 dizileri gerçek `machine-id` ve `boot_id` içerir; bunlar yalnızca `data/raw/`'da kalır,
 persona'ya **kurgusal** değerler yazılır.
@@ -143,3 +143,13 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 | `for`/`if`/`while`, here-doc, `$((...))`, fonksiyon tanımı | çalışır | sözdizimi hatası + `mirage.syntax.unsupported` | Kasıtlı (kapsam), gerçek veriyle genişletilecek |
 | Komut çalışırken yazılan tuşlar (type-ahead) | tty yankılar | komut anında bittiği için görünmez | Bilinen fark |
 | `cat` / `bash` stdin'den okuma (PTY) | klavyeyi bekler | boş girdiyle hemen biter | Bilinen eksik |
+| `ps` ağaç görünümü (`ps auxf`, `--forest`), `-o` biçimleri | çalışır | `pending` (M3'te LLM) | Bilinen eksik |
+| `lscpu` PTY'de | terminal genişliğine göre sütunlar | her zaman düz (pipe) düzeni | Bilinen fark |
+| `ss -tulpn` root ile | `Process` sütunu (`users:(("sshd",pid=…))`) | sütun yok (normal kullanıcı görünümü) | Bilinen fark |
+| `hostname YENI` root ile | adı değiştirir | `pending` | Bilinen eksik |
+| `lsblk` | snap `loop` aygıtları da listelenir | yalnız `vda` (snap'siz kurulum hikâyesi) | Kasıtlı |
+| `pkill`/`killall nginx` | süreçleri öldürür; sonra `ps`'te yoktur | persona servislerini bulur (root: sessiz başarı, kullanıcı: `Operation not permitted`) ama süreç `ps`'te kalır; desen regex değil düz metin olarak eşlenir (ReDoS) | Bilinen fark |
+| `/etc/skel` ve `~/.bashrc`, `~/.profile` | var | persona'da yok | Bilinen eksik |
+| `chmod -R`, `chmod g=u`, `--reference` | çalışır | `pending` | Bilinen eksik |
+| Çekirdek iş parçacıkları (`[kworker/…]`) | ~70, boot'a göre değişir | sabit, yaklaşık bir liste | Yaklaşık |
+| `uptime`/`w` yük ortalaması | gerçek yük | dakikaya göre deterministik küçük değerler | Yaklaşık |

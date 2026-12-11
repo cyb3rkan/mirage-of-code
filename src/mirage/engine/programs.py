@@ -18,6 +18,7 @@ import time
 from urllib.parse import urlsplit
 
 from mirage.engine import builtins
+from mirage.engine.handlers import procs
 from mirage.engine.state import Out, ShellState
 from mirage.engine.textutils import read_input
 from mirage.engine.vfs import FSError, normalize
@@ -395,11 +396,31 @@ def passwd(state: ShellState, argv: list[str], out: Out) -> int:
     return 10
 
 
+def _signal(state: ShellState, matched: list[procs.Proc]) -> list[procs.Proc]:
+    """The matched processes the user may not signal (root may signal all)."""
+    if state.uid == 0:
+        return []
+    return [p for p in matched if p.user != state.user.name]
+
+
 def pkill(state: ShellState, argv: list[str], out: Out) -> int:
-    if not [a for a in argv if not a.startswith("-")]:
+    patterns = [a for a in argv if not a.startswith("-")]
+    if not patterns:
         out.err("pkill: no matching criteria specified\nTry `pkill --help' for more information.\n")
         return 2
-    return 1  # nothing matched (the persona runs no attacker processes)
+    full = "--full" in argv or any(
+        a.startswith("-") and not a.startswith("--") and "f" in a[1:] for a in argv
+    )
+    # The pattern is a regex for pkill; attacker regexes are never compiled (ReDoS):
+    # it is matched as plain text, which is what nearly every payload uses.
+    pattern = patterns[0]
+    matched = [p for p in procs.daemons(state) if pattern in (p.command if full else p.comm[:15])]
+    if not matched:
+        return 1
+    denied = _signal(state, matched)
+    for proc in denied:
+        out.err(f"pkill: killing pid {proc.pid} failed: Operation not permitted\n")
+    return 1 if len(denied) == len(matched) else 0
 
 
 def killall(state: ShellState, argv: list[str], out: Out) -> int:
@@ -407,10 +428,22 @@ def killall(state: ShellState, argv: list[str], out: Out) -> int:
     if not names:
         out.err("Usage: killall [OPTION]... [--] NAME...\n")
         return 1
-    if "-q" not in argv:
-        for name in names:
-            out.err(f"{name}: no process found\n")
-    return 1
+    quiet = "-q" in argv
+    status = 0
+    for name in names:
+        matched = [p for p in procs.daemons(state) if p.comm == name]
+        if not matched:
+            if not quiet:
+                out.err(f"{name}: no process found\n")
+            status = 1
+            continue
+        denied = _signal(state, matched)
+        if not quiet:
+            for proc in denied:
+                out.err(f"{name}({proc.pid}): Operation not permitted\n")
+        if len(denied) == len(matched):
+            status = 1
+    return status
 
 
 def which(state: ShellState, argv: list[str], out: Out) -> int:

@@ -25,6 +25,10 @@ class Shell(Protocol):
         """The rendered PS1 (without the bracketed-paste switch)."""
         ...
 
+    def motd(self) -> str:
+        """The login banner printed before the first prompt (empty: none)."""
+        ...
+
     def finish(self) -> CommandResult | None:
         """End of input: report an incomplete command (unclosed quote), if any."""
         ...
@@ -53,6 +57,9 @@ class EchoShell:
         return CommandResult(((STDOUT, line + "\n"),), 0, Route.ECHO)
 
     def precmd(self) -> str:
+        return ""
+
+    def motd(self) -> str:
         return ""
 
     def prompt(self) -> str:
