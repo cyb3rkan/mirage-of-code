@@ -12,7 +12,8 @@ import random
 import secrets
 import time
 from collections import Counter
-from collections.abc import Coroutine
+from collections.abc import Coroutine, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import asyncssh
@@ -213,6 +214,7 @@ class MirageServer(asyncssh.SSHServer):
         self._start = time.monotonic()
         self._tasks: set[asyncio.Task[Any]] = set()
         self._idle: asyncio.TimerHandle | None = None
+        self._busy = 0  # commands waiting (sleep): the idle timer is off
         self._deadline: asyncio.TimerHandle | None = None
         self._done = asyncio.Event()
 
@@ -236,10 +238,29 @@ class MirageServer(asyncssh.SSHServer):
         """Reset the idle timer (any client activity)."""
         if self._idle is not None:
             self._idle.cancel()
-        if self._conn is not None:
+            self._idle = None
+        if self._conn is not None and not self._busy:
             self._idle = asyncio.get_running_loop().call_later(
                 self.honeypot.config.limits.idle_timeout_seconds, self.close
             )
+
+    @contextmanager
+    def busy(self) -> Iterator[None]:
+        """A command is running (sleep): the session is not idle until it ends."""
+        self._busy += 1
+        if self._idle is not None:
+            self._idle.cancel()
+            self._idle = None
+        try:
+            yield
+        finally:
+            self._busy -= 1
+            self.touch()
+
+    def remaining(self) -> float:
+        """Seconds until the session timeout closes the connection."""
+        limit = self.honeypot.config.limits.session_timeout_seconds
+        return max(limit - (time.monotonic() - self._start), 0.0)
 
     def close(self) -> None:
         if self._conn is not None:

@@ -15,6 +15,8 @@ import contextlib
 import errno
 import itertools
 import logging
+import math
+import re
 import secrets
 import time
 import uuid
@@ -23,7 +25,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
 from mirage.config import LimitsConfig
-from mirage.engine import builtins, fsutils, programs, prompt, textutils
+from mirage.engine import builtins, clap, fsutils, programs, prompt, textutils
 from mirage.engine.expand import Expander
 from mirage.engine.handlers import Unhandled, motd, net, procs, system
 from mirage.engine.lexer import Incomplete, ShellSyntaxError, UnsupportedSyntax
@@ -37,7 +39,7 @@ from mirage.engine.state import (
     initial_env,
 )
 from mirage.engine.vfs import BaseFS, FSError, SessionFS, join, name_of, normalize
-from mirage.models import STDERR, STDOUT, CommandResult, EventId, Route, ShellContext
+from mirage.models import DELAY, STDERR, STDOUT, CommandResult, EventId, Route, ShellContext
 from mirage.persona import facts
 from mirage.persona.loader import Persona, User
 
@@ -466,8 +468,11 @@ class EngineShell:
         self.state.last_pid += 1 + secrets.randbelow(40)
         if state.interactive:
             out.err(f"[{self._jobs}] {self.state.last_pid}\n")
+        job = Out(out.stdin, tty=out.tty)
         with self._subshell(), suppress(builtins.ExitShell):
-            self._and_or(item, out, start)
+            self._and_or(item, job, start)
+        for fd, text in job.without_delays():  # the shell does not wait for a job
+            out.write(fd, text)
         state.last_status = 0
 
     def _and_or(self, item: AndOr, out: Out, start: int) -> None:
@@ -484,6 +489,7 @@ class EngineShell:
         else:
             stdin = out.stdin
             status = 0
+            wait = 0.0  # the stages run at the same time: the slowest one counts
             self.state.pipeline = [_stage_text(c) for c in commands]  # ps shows siblings
             for index, command in enumerate(commands):
                 self.state.pipeline_index = index
@@ -494,11 +500,13 @@ class EngineShell:
                         status = self._command(command, stage, start)
                     except builtins.ExitShell as exc:
                         status = exc.status
-                for fd, text in stage.chunks:
+                wait = max(wait, stage.delayed)
+                for fd, text in stage.without_delays():
                     if fd == STDOUT and not last:
                         continue
                     out.write(fd, text)
                 stdin = stage.stdout
+            out.delay(wait)
             self.state.pipeline = []
         return (0 if status else 1) if pipeline.negate else status
 
@@ -787,6 +795,9 @@ class EngineShell:
         state = self.state
         files: dict[str, list[str]] = {}
         for fd, text in inner.chunks:
+            if fd == DELAY:
+                out.write(fd, text)
+                continue
             sink = table.get(fd)
             if sink is None or sink.kind == "null":
                 continue
@@ -817,8 +828,8 @@ class EngineShell:
                     state.last_status = exc.status
             self._sub_status = state.last_status
             for fd, text in sub.chunks:
-                if fd == STDERR:
-                    out.err(text)
+                if fd in (STDERR, DELAY):
+                    out.write(fd, text)
             return sub.stdout
 
         return capture
@@ -1090,6 +1101,7 @@ class EngineShell:
         return status
 
     def _timeout(self, name: str, args: list[str], out: Out) -> int:
+        """``timeout N CMD``: the command's pauses are cut at N seconds (status 124)."""
         rest = [a for a in args if not a.startswith("-")] if args else []
         if len(rest) < 2:
             self._routes.append(Route.VFS)
@@ -1102,20 +1114,50 @@ class EngineShell:
             return 125
         start = args.index(rest[0])
         limit = _seconds(rest[0])
-        command = args[start + 1 :]
-        if name_of(command[0]) == "sleep" and limit is not None:
-            wanted = sum(filter(None, (_seconds(a) for a in command[1:])), 0.0)
-            if wanted > limit:
-                self._routes.append(Route.VFS)
-                return 124
-        return self._dispatch(command, out)
+        inner = Out(out.stdin, tty=out.tty)
+        status = self._dispatch(args[start + 1 :], inner)
+        if limit is None or limit <= 0 or inner.delayed <= limit:
+            for fd, text in inner.chunks:
+                out.write(fd, text)
+            return status
+        waited = 0.0  # the command is killed when the limit is reached
+        for fd, text in inner.chunks:
+            if fd == DELAY:
+                step = min(float(text), limit - waited)
+                out.delay(step)
+                waited += step
+                if waited >= limit:
+                    break
+            else:
+                out.write(fd, text)
+        return 124
 
     def _sleep(self, name: str, args: list[str], out: Out) -> int:
-        """No real delay: the session must stay responsive (known difference)."""
+        """uutils sleep: really waits (the SSH layer pauses the output, Ctrl+C stops it)."""
         self._routes.append(Route.VFS)
         if not args:
             out.err("sleep: missing operand\nTry 'sleep --help' for more information.\n")
             return 1
+        option = next((a for a in args if a.startswith("-") and a != "-"), None)
+        if option in ("--help", "--version"):
+            self._routes[-1] = Route.PENDING
+            return 0
+        if option is not None and option != "--":
+            out.err(clap.unexpected_argument("sleep", option))
+            return 1
+        total, invalid = 0.0, []
+        for arg in (a for a in args if a != "--"):
+            seconds = _interval(arg)
+            if seconds is None:
+                invalid.append(arg)
+            else:
+                total += seconds
+        if invalid:
+            for arg in invalid:
+                out.err(f"sleep: invalid time interval '{arg}'\n")
+            out.err("Try 'sleep --help' for more information.\n")
+            return 1
+        out.delay(total)
         return 0
 
     def _busybox(self, name: str, args: list[str], out: Out) -> int:
@@ -1137,6 +1179,27 @@ class EngineShell:
             self._routes.append(Route.HANDLER)
             return builtins.BUILTINS[applet](state, rest, out)
         return self._dispatch([applet, *rest], out)
+
+
+_INTERVAL = re.compile(
+    r"\+?(?:(?P<dec>(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)|0[xX](?P<hex>[0-9a-fA-F]+)"
+    r"|(?P<inf>inf|infinity))(?P<unit>[smhd]?)",
+    re.IGNORECASE,
+)
+
+
+def _interval(text: str) -> float | None:
+    """A sleep operand (ref: "0.2", "1e1", "0x1", "inf", with s/m/h/d), else None."""
+    m = _INTERVAL.fullmatch(text)
+    if m is None:
+        return None
+    if m["inf"]:
+        value = math.inf
+    elif m["hex"]:
+        value = float(int(m["hex"], 16))
+    else:
+        value = float(m["dec"])
+    return value * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m["unit"].lower()]
 
 
 def _seconds(text: str) -> float | None:

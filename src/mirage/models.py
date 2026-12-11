@@ -60,13 +60,16 @@ class Route(StrEnum):
 
 STDOUT = 1
 STDERR = 2
+# Not a stream: a pause of float(text) seconds (sleep), in output order. The SSH
+# layer waits it out; everything after it is shown only then.
+DELAY = -1
 
 
 @dataclass(frozen=True, slots=True)
 class CommandResult:
     """What one command line printed, in order, and how it ended."""
 
-    chunks: tuple[tuple[int, str], ...]  # (STDOUT | STDERR, text)
+    chunks: tuple[tuple[int, str], ...]  # (STDOUT | STDERR, text) or (DELAY, seconds)
     exit_status: int
     route: Route
     end_session: bool = False  # exit / logout
@@ -79,7 +82,12 @@ class CommandResult:
     @property
     def text(self) -> str:
         """Everything as a terminal shows it (stdout and stderr interleaved)."""
-        return "".join(text for _, text in self.chunks)
+        return "".join(text for fd, text in self.chunks if fd != DELAY)
+
+    @property
+    def delay(self) -> float:
+        """Seconds the command line sleeps in total."""
+        return sum(float(text) for fd, text in self.chunks if fd == DELAY)
 
     @property
     def stdout(self) -> str:

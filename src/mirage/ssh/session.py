@@ -10,12 +10,13 @@ import asyncio
 import codecs
 import shlex
 import time
+from collections import deque
 from collections.abc import Mapping
 from typing import TYPE_CHECKING, Any
 
 import asyncssh
 
-from mirage.models import STDERR, CommandResult, EventId, ShellContext
+from mirage.models import DELAY, STDERR, CommandResult, EventId, ShellContext
 from mirage.ssh.commands import Shell
 from mirage.ssh.line_discipline import (
     Bell,
@@ -51,6 +52,21 @@ def _to_tty(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\n", "\r\n")
 
 
+def _tty_echo(text: str) -> str:
+    """What the tty echoes for keys typed while a command runs (echo, echoctl, icrnl)."""
+    shown = []
+    for ch in text:
+        if ch in "\r\n":
+            shown.append("\r\n")
+        elif ch == "\x7f":
+            shown.append("^?")
+        elif ch < " " and ch != "\t":
+            shown.append("^" + chr(ord(ch) + 64))
+        else:
+            shown.append(ch)
+    return "".join(shown)
+
+
 class MirageSession(asyncssh.SSHServerSession[bytes]):
     def __init__(self, server: MirageServer, channel_id: int) -> None:
         self._server = server
@@ -62,6 +78,7 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         self._command: str | None = None
         self._kind = "shell"
         self._inbox: asyncio.Queue[Any] = asyncio.Queue()
+        self._held: deque[Any] = deque()  # typed ahead while a command ran
         self._paused = False
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._ld = LineDiscipline()
@@ -197,7 +214,14 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         if self._chan is not None and not self._chan.is_closing():
             self._chan.exit(status)
 
+    def _exit_signal(self, name: str) -> None:
+        """The shell was killed: sshd reports the signal ("exit-signal"), not a status."""
+        if self._chan is not None and not self._chan.is_closing():
+            self._chan.exit_with_signal(name)
+
     async def _next_input(self) -> Any:
+        if self._held:
+            return self._held.popleft()
         item = await self._inbox.get()
         if self._paused and self._inbox.qsize() <= _QUEUE_RESUME and self._chan is not None:
             self._chan.resume_reading()
@@ -278,28 +302,73 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
             )
         for eventid, fields in result.events:
             await self._server.emit(EventId(eventid), channel_id=self._channel_id, **fields)
+        interrupted = False
         for fd, text in result.chunks:
+            if fd == DELAY:  # sleep: the rest of the output comes after the pause
+                if not await self._pause(float(text)):
+                    interrupted = True
+                    break
             # With a PTY both streams go to the terminal; without one they stay apart.
-            if fd == STDERR and not self._pty:
+            elif fd == STDERR and not self._pty:
                 self._write_stderr(text)
             else:
                 self._write(text)
+        if interrupted:  # Ctrl+C killed the running command and the rest of the line
+            self._write_raw("^C\r\n")
+            self.shell.interrupted()
+            self._last_status = 130
         if line.strip():
             await self._server.emit(
                 EventId.COMMAND_OUTPUT,
                 channel_id=self._channel_id,
                 input=line,
                 output_len=len(result.text),
-                latency_ms=latency_ms,
+                latency_ms=latency_ms + round(result.delay * 1000),
                 route=str(result.route),
-                exit_status=result.exit_status,
+                exit_status=self._last_status,
             )
-        if result.end_session:
+        if result.end_session and not interrupted:
+            if result.exit_signal is not None:
+                self._exit_signal(result.exit_signal)
+                return True
             if self._pty:
                 self._write_raw("logout\r\n")
             self._exit(result.exit_status)
             return True
         return False
+
+    async def _pause(self, seconds: float) -> bool:
+        """Wait like a running command; False if Ctrl+C (PTY) interrupted it.
+
+        The wait ends at the session timeout at the latest and does not count as idle.
+        With a PTY, keys typed meanwhile are echoed by the "tty" and kept for the
+        next prompt (ref: type-ahead shows twice); Ctrl+C discards them (ISIG flush).
+        """
+        loop = asyncio.get_running_loop()
+        end = loop.time() + min(seconds, self._server.remaining())
+        with self._server.busy():
+            while (left := end - loop.time()) > 0:
+                if not self._pty:
+                    await asyncio.sleep(left)
+                    break
+                try:
+                    item = await asyncio.wait_for(self._next_input(), left)
+                except TimeoutError:
+                    break
+                if item is _EOF:
+                    self._held.append(item)
+                    await asyncio.sleep(max(end - loop.time(), 0))
+                    break
+                data, received = item
+                if b"\x03" in data:
+                    self._held.clear()
+                    rest = data.rsplit(b"\x03", 1)[1]
+                    if rest:
+                        self._held.append((rest, received))
+                    return False
+                self._write_raw(_tty_echo(data.decode("utf-8", "replace")))
+                self._held.append(item)
+        return True
 
     async def _run_exec(self, command: str) -> None:
         if await self._reject_scp(command):

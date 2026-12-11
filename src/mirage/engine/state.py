@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from mirage.engine.vfs import SessionFS
-from mirage.models import STDERR, STDOUT
+from mirage.models import DELAY, STDERR, STDOUT
 from mirage.persona.loader import Persona, User
 
 Mode = Literal["interactive", "login", "exec"]
@@ -15,6 +15,7 @@ MAX_VARS = 256
 MAX_ALIASES = 128
 HISTSIZE = 1000  # Ubuntu's bashrc
 MAX_OUTPUT_CHARS = 1_000_000  # per command line, everything a command prints
+MAX_DELAY = 86_400.0  # per command line; the SSH layer also stops at the session timeout
 
 # Aliases defined by Ubuntu's /root/.bashrc (= /usr/share/base-files/dot.bashrc on
 # ref-ubuntu); only interactive shells read it. Non-root users get /etc/skel/.bashrc,
@@ -51,6 +52,9 @@ class Out:
         self._size = 0
 
     def write(self, fd: int, text: str) -> None:
+        if fd == DELAY:  # copied from an inner Out (pipeline, redirection, subshell)
+            self.delay(float(text))
+            return
         if not text or self._size >= MAX_OUTPUT_CHARS:
             return
         text = text[: MAX_OUTPUT_CHARS - self._size]
@@ -62,6 +66,26 @@ class Out:
 
     def out(self, text: str) -> None:
         self.write(STDOUT, text)
+
+    def delay(self, seconds: float) -> None:
+        """sleep: a pause at this point of the output (merged with a pause right before)."""
+        if not seconds > 0:  # also NaN
+            return
+        seconds = min(seconds, MAX_DELAY - self.delayed)  # also "sleep inf" (inf - inf is NaN)
+        if seconds <= 0:
+            return
+        if self.chunks and self.chunks[-1][0] == DELAY:
+            seconds += float(self.chunks[-1][1])
+            self.chunks[-1] = (DELAY, repr(seconds))
+        else:
+            self.chunks.append((DELAY, repr(seconds)))
+
+    @property
+    def delayed(self) -> float:
+        return sum(float(t) for fd, t in self.chunks if fd == DELAY)
+
+    def without_delays(self) -> list[tuple[int, str]]:
+        return [(fd, t) for fd, t in self.chunks if fd != DELAY]
 
     def err(self, text: str) -> None:
         self.write(STDERR, text)
