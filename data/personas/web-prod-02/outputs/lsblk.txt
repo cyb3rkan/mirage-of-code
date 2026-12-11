@@ -1,0 +1,6 @@
+NAME    MAJ:MIN RM   SIZE RO TYPE MOUNTPOINTS
+vda     253:0    0   160G  0 disk 
+├─vda1  253:1    0 158.9G  0 part /
+├─vda14 253:14   0     4M  0 part 
+├─vda15 253:15   0   106M  0 part /boot/efi
+└─vda16 253:16   0   913M  0 part /boot

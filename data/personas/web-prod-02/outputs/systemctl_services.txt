@@ -1,0 +1,66 @@
+  UNIT                                           LOAD   ACTIVE SUB     DESCRIPTION
+  apparmor.service                               loaded active exited  Load AppArmor profiles
+  apport.service                                 loaded active exited  automatic crash report generation
+  blk-availability.service                       loaded active exited  Availability of block devices
+  chrony.service                                 loaded active running chrony, an NTP client/server
+  cloud-config.service                           loaded active exited  Cloud-init: Config Stage
+  cloud-final.service                            loaded active exited  Cloud-init: Final Stage
+  cloud-init-local.service                       loaded active exited  Cloud-init: Local Stage (pre-network)
+  cloud-init-main.service                        loaded active exited  Cloud-init: Single Process
+  cloud-init-network.service                     loaded active exited  Cloud-init: Network Stage
+  console-setup.service                          loaded active exited  Set console font and keymap
+  cron.service                                   loaded active running Regular background program processing daemon
+  dbus.service                                   loaded active running D-Bus System Message Bus
+  finalrd.service                                loaded active exited  Create final runtime dir for shutdown pivot root
+  getty@tty1.service                             loaded active running Getty on tty1
+  keyboard-setup.service                         loaded active exited  Set the console keyboard layout
+  kmod-static-nodes.service                      loaded active exited  Create List of Static Device Nodes
+  lvm2-monitor.service                           loaded active exited  Monitoring of LVM2 mirrors, snapshots etc. using dmeventd or progress polling
+  multipathd.service                             loaded active running Device-Mapper Multipath Device Controller
+  mysql.service                                  loaded active running MySQL Community Server
+  netplan-configure.service                      loaded active exited  Netplan Backend Configuration
+  networkd-dispatcher.service                    loaded active running Dispatcher daemon for systemd-networkd
+  nginx.service                                  loaded active running A high performance web server and a reverse proxy server
+  polkit.service                                 loaded active running Authorization Manager
+  qemu-guest-agent.service                       loaded active running QEMU Guest Agent
+  rsyslog.service                                loaded active running System Logging Service
+  serial-getty@ttyS0.service                     loaded active running Serial Getty on ttyS0
+  setvtrgb.service                               loaded active exited  Set console scheme
+  snapd.apparmor.service                         loaded active exited  Load AppArmor profiles managed internally by snapd
+  snapd.seeded.service                           loaded active exited  Wait until snapd is fully seeded
+  snapd.service                                  loaded active running Snap Daemon
+  ssh.service                                    loaded active running OpenBSD Secure Shell server
+  sysstat.service                                loaded active exited  Resets System Activity Logs
+  systemd-binfmt.service                         loaded active exited  Set Up Additional Binary Formats
+  systemd-fsck-root.service                      loaded active exited  File System Check on Root Device
+  systemd-fsck@dev-disk-by\x2dlabel-BOOT.service loaded active exited  File System Check on /dev/disk/by-label/BOOT
+  systemd-fsck@dev-disk-by\x2dlabel-UEFI.service loaded active exited  File System Check on /dev/disk/by-label/UEFI
+  systemd-journal-flush.service                  loaded active exited  Flush Journal to Persistent Storage
+  systemd-journald.service                       loaded active running Journal Service
+  systemd-logind.service                         loaded active running User Login Management
+  systemd-modules-load.service                   loaded active exited  Load Kernel Modules
+  systemd-networkd-persistent-storage.service    loaded active exited  Enable Persistent Storage in systemd-networkd
+  systemd-networkd-wait-online.service           loaded active exited  Wait for Network to be Online
+  systemd-networkd.service                       loaded active running Network Management
+  systemd-random-seed.service                    loaded active exited  Load/Save OS Random Seed
+  systemd-remount-fs.service                     loaded active exited  Remount Root and Kernel File Systems
+  systemd-resolved.service                       loaded active running Network Name Resolution
+  systemd-sysctl.service                         loaded active exited  Apply Kernel Variables
+  systemd-tmpfiles-setup-dev-early.service       loaded active exited  Create Static Device Nodes in /dev gracefully
+  systemd-tmpfiles-setup-dev.service             loaded active exited  Create Static Device Nodes in /dev
+  systemd-tmpfiles-setup.service                 loaded active exited  Create System Files and Directories
+  systemd-udev-load-credentials.service          loaded active exited  Load udev Rules from Credentials
+  systemd-udev-trigger.service                   loaded active exited  Coldplug All udev Devices
+  systemd-udevd.service                          loaded active running Rule-based Manager for Device Events and Files
+  systemd-user-sessions.service                  loaded active exited  Permit User Sessions
+  ufw.service                                    loaded active exited  Uncomplicated firewall
+  unattended-upgrades.service                    loaded active running Unattended Upgrades Shutdown
+  {runtime_unit:<46} loaded active exited  User Runtime Directory /run/user/{uid}
+  {user_unit:<46} loaded active running User Manager for UID {uid}
+
+Legend: LOAD   → Reflects whether the unit definition was properly loaded.
+        ACTIVE → The high-level unit activation state, i.e. generalization of SUB.
+        SUB    → The low-level unit activation state, values depend on unit type.
+
+58 loaded units listed. Pass --all to see loaded but inactive units, too.
+To show all installed unit files use 'systemctl list-unit-files'.

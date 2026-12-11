@@ -1,0 +1,45 @@
+Module                  Size  Used by
+tcp_diag               20480  0
+udp_diag               12288  0
+inet_diag              24576  2 tcp_diag,udp_diag
+qrtr                   53248  2
+binfmt_misc            24576  1
+nls_iso8859_1          12288  1
+intel_rapl_msr         20480  0
+intel_rapl_common      57344  1 intel_rapl_msr
+rapl                   20480  0
+i2c_piix4              32768  0
+i2c_smbus              20480  1 i2c_piix4
+input_leds             12288  0
+joydev                 32768  0
+mac_hid                12288  0
+serio_raw              20480  0
+qemu_fw_cfg            20480  0
+vmgenid                12288  0
+sch_fq_codel           28672  5
+dm_multipath           45056  0
+efi_pstore             12288  0
+nfnetlink              20480  1
+dmi_sysfs              24576  0
+ip_tables              32768  0
+x_tables               65536  1 ip_tables
+autofs4                57344  2
+bochs                  20480  0
+drm_vram_helper        24576  1 bochs
+drm_ttm_helper         12288  2 bochs,drm_vram_helper
+ttm                   110592  2 drm_vram_helper,drm_ttm_helper
+crct10dif_pclmul       12288  1
+crc32_pclmul           12288  0
+polyval_clmulni        12288  0
+polyval_generic        12288  1 polyval_clmulni
+ghash_clmulni_intel    12288  0
+sha256_ssse3           32768  0
+sha1_ssse3             32768  0
+psmouse               217088  0
+virtio_net            110592  0
+net_failover           24576  1 virtio_net
+failover               12288  1 net_failover
+virtio_scsi            28672  0
+pata_acpi              12288  0
+floppy                135168  0
+aesni_intel           122880  0

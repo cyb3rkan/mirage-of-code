@@ -17,10 +17,12 @@ from dataclasses import dataclass, replace
 from pathlib import PurePosixPath
 from typing import Literal
 
+from mirage.persona import facts
 from mirage.persona.loader import Persona, as_utc
 
 Kind = Literal["file", "dir", "link", "char"]
 ROOT = "/"
+PROC_DYNAMIC = ("uptime", "loadavg")
 MAX_SYMLINKS = 40  # Linux MAXSYMLINKS
 DIR_SIZE = 4096
 
@@ -35,6 +37,7 @@ _MESSAGES = {
     errno.ENOSPC: "No space left on device",
     errno.ELOOP: "Too many levels of symbolic links",
     errno.EINVAL: "Invalid argument",
+    errno.EPERM: "Operation not permitted",
 }
 
 
@@ -61,6 +64,7 @@ class Node:
     size: int | None = None  # shown size when it differs from len(data)
     nlink: int | None = None  # shown link count (else computed)
     rdev: str = ""  # character device "major, minor" (reads are empty, writes discarded)
+    dynamic: str = ""  # contents computed when read (/proc/uptime): key for SessionFS.dynamic
 
     @property
     def is_dir(self) -> bool:
@@ -111,8 +115,10 @@ def join(directory: str, name: str) -> str:
 class BaseFS:
     """The persona's file system, read-only, built at startup."""
 
-    def __init__(self, nodes: dict[str, Node]) -> None:
+    def __init__(self, nodes: dict[str, Node], primary_gids: dict[int, int] | None = None) -> None:
         self.nodes = nodes
+        # uid -> primary gid: a new file belongs to its creator's primary group
+        self.primary_gids = primary_gids or {}
         self.children: dict[str, set[str]] = {path: set() for path, n in nodes.items() if n.is_dir}
         for path in nodes:
             if path != ROOT:
@@ -129,9 +135,18 @@ class BaseFS:
             for parent in reversed(PurePosixPath(path).parents):
                 nodes.setdefault(str(parent), Node("dir", 0o755, mtime=default_mtime))
 
-        for path, data in persona.files.items():
+        boot = facts.boot_timestamp(persona)
+        generated = {p: t.encode() for p, t in facts.generated_files(persona).items()}
+        rendered = {p: t.encode() for p, t in facts.rendered_files(persona).items()}
+        for path, data in {**generated, **persona.files, **rendered}.items():
             ensure_dirs(path)
-            nodes[path] = Node("file", 0o644, mtime=default_mtime, data=data)
+            if path.startswith("/proc/"):
+                # procfs: size 0, read-only, timestamps of the boot
+                nodes[path] = Node("file", 0o444, mtime=boot, data=data, size=0)
+            else:
+                nodes[path] = Node("file", 0o644, mtime=default_mtime, data=data)
+        for name in PROC_DYNAMIC:
+            nodes[f"/proc/{name}"] = Node("file", 0o444, mtime=boot, size=0, dynamic=name)
 
         cu = persona.coreutils
         for command in cu.commands:
@@ -169,7 +184,7 @@ class BaseFS:
                 nlink=entry.nlink,
                 rdev=entry.rdev or "",
             )
-        return cls(nodes)
+        return cls(nodes, {u.uid: u.gid for u in persona.users})
 
 
 class SessionFS:
@@ -192,9 +207,17 @@ class SessionFS:
         self._max_bytes = max_bytes
         self._max_files = max_files
         self._clock = clock
+        # Computes dynamic files (set by the shell, which knows the session's processes).
+        self.dynamic: Callable[[str], str] | None = None
 
     def now(self) -> float:
         return self._clock()
+
+    def text(self, node: Node) -> str:
+        """A file's contents as text (computed for dynamic /proc files)."""
+        if node.dynamic and self.dynamic is not None:
+            return self.dynamic(node.dynamic)
+        return node.data.decode("utf-8", errors="replace")
 
     # --- lookup -------------------------------------------------------------------
 
@@ -322,12 +345,16 @@ class SessionFS:
             raise FSError(errno.EACCES, path)
         return parent
 
+    def _primary_gid(self, uid: int, gids: set[int]) -> int:
+        gid = self.base.primary_gids.get(uid)
+        return gid if gid is not None else (min(gids) if gids else 0)
+
     def write_file(self, path: str, data: bytes, *, uid: int, gids: set[int], append: bool) -> None:
         physical = self.resolve(path)
         node = self.get(physical)
         if node is None:
             self._writable_parent(physical, uid, gids)
-            gid = min(gids) if gids else 0
+            gid = self._primary_gid(uid, gids)
             self._put(physical, Node("file", 0o644, uid, gid, self._clock(), data))
             return
         if node.is_dir:
@@ -354,8 +381,15 @@ class SessionFS:
         if self.get(physical) is not None:
             raise FSError(errno.EEXIST, path)
         self._writable_parent(physical, uid, gids)
-        gid = min(gids) if gids else 0
+        gid = self._primary_gid(uid, gids)
         self._put(physical, Node("dir", 0o755, uid, gid, self._clock()))
+
+    def chmod(self, path: str, mode: int, *, uid: int) -> None:
+        """Set the permission bits; only the owner (or root) may (links are followed)."""
+        physical, node = self.lookup(path)
+        if uid != 0 and node.uid != uid:
+            raise FSError(errno.EPERM, path)
+        self._put(physical, replace(node, mode=mode & 0o7777))
 
     def chown(self, path: str, uid: int, gid: int) -> None:
         """Change the owner (engine-internal; there is no chown command in M2a)."""

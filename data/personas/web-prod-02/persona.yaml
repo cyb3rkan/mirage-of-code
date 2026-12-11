@@ -25,10 +25,95 @@ coreutils:
   link_mtime: 2026-03-30T00:00:00Z
   # Commands mirage implements or bots probe first (ref: /usr/bin/<cmd> -> coreutils/<cmd>).
   # cp, mv and df are GNU on ref (/usr/bin/gnucp ...), see filesystem entries below.
-  commands: [base64, cat, chmod, date, du, echo, env, head, id, ln, ls, mkdir, nohup, nproc,
+  commands: [base64, cat, chmod, date, du, echo, env, groups, head, id, ln, ls, mkdir, nohup, nproc,
              pwd, rm, rmdir, sleep, tail, timeout, touch, uname, wc, who, whoami]
 
 timezone: UTC   # a cloud VPS image keeps UTC
+
+# --- The server (docs/SPEC.md §5.2): a KVM VPS. Every command and /proc file derives
+# its numbers from these facts (handlers, generated files, output templates).
+os:   # ref
+  pretty_name: Ubuntu 26.04.1 LTS
+  version: 26.04.1 LTS (Resolute Raccoon)
+  version_id: "26.04"
+  codename: resolute
+
+kernel:   # ref (the stock Ubuntu kernel string)
+  release: 7.0.0-44-generic
+  version: "#44-Ubuntu SMP PREEMPT_DYNAMIC Fri Nov  6 02:38:04 UTC 2026"
+  build: "(buildd@lcy02-amd64-068) (x86_64-linux-gnu-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, GNU ld (GNU Binutils for Ubuntu) 2.46)"
+
+# QEMU's "Icelake-Server" CPU model (family 6, model 134, stepping 0), 4 vCPU / 8 GB.
+hardware:
+  hypervisor: kvm
+  cpu_model: Intel Xeon Processor (Icelake)
+  cpu_family: 6
+  cpu_model_number: 134
+  cpu_stepping: 0
+  cpu_mhz: 2593.906
+  cpus: 4
+  cpu_flags: >-
+    fpu vme de pse tsc msr pae mce cx8 apic sep mtrr pge mca cmov pat pse36 clflush mmx fxsr
+    sse sse2 ss syscall nx pdpe1gb rdtscp lm constant_tsc rep_good nopl xtopology cpuid
+    tsc_known_freq pni pclmulqdq ssse3 fma cx16 pdcm pcid sse4_1 sse4_2 x2apic movbe popcnt
+    tsc_deadline_timer aes xsave avx f16c rdrand hypervisor lahf_lm abm 3dnowprefetch
+    cpuid_fault ssbd ibrs ibpb stibp ibrs_enhanced fsgsbase tsc_adjust bmi1 avx2 smep bmi2
+    erms invpcid avx512f avx512dq rdseed adx smap avx512ifma clflushopt clwb avx512cd sha_ni
+    avx512bw avx512vl xsaveopt xsavec xgetbv1 xsaves wbnoinvd arat avx512vbmi umip pku ospke
+    avx512_vbmi2 gfni vaes vpclmulqdq avx512_vnni avx512_bitalg avx512_vpopcntdq rdpid fsrm
+    md_clear arch_capabilities
+  cpu_bugs: spectre_v1 spectre_v2 spec_store_bypass swapgs taa mmio_stale_data eibrs_pbrsb gds bhi
+  mem_total_kib: 8131308
+  mem_used_kib: 1187432
+  mem_buffcache_kib: 3964212
+  mem_shared_kib: 41536
+  swap_total_kib: 0          # cloud images ship without swap
+  disk_device: /dev/vda1
+  disk_total_kib: 162466516  # 160 GB virtio disk, ext4 root
+  disk_used_kib: 21843708
+
+# The provider NATs the public address (as on most clouds): the VM only sees its
+# private address, so no public IP can contradict the one the attacker connected to.
+network:
+  interface: ens3
+  altname: enp0s3
+  mac: "52:54:00:3f:a7:1c"
+  address: 10.114.0.7
+  prefix: 20
+  gateway: 10.114.0.1
+
+boot_time: 2026-12-10T19:45:00Z   # also the mtime of /dev, /proc, /run, /sys
+
+# Long-running processes besides kernel threads and the attacker's own session
+# (ref's daemons without the host-specific and desktop ones, plus the web stack and qemu-ga).
+processes:
+  - {pid: 1, user: root, command: /usr/lib/systemd/systemd --switched-root --system --deserialize=54, vsz: 25312, rss: 16540, cpu_time: "0:07"}
+  - {pid: 442, user: root, command: /usr/lib/systemd/systemd-journald, vsz: 50780, rss: 22080, stat: S<s, cpu_time: "0:02"}
+  - {pid: 483, user: root, command: /usr/sbin/multipathd -d -s, vsz: 279492, rss: 9644, stat: SLsl, cpu_time: "0:04"}
+  - {pid: 501, user: systemd-resolve, command: /usr/lib/systemd/systemd-resolved, vsz: 23028, rss: 15096}
+  - {pid: 505, user: root, command: /usr/lib/systemd/systemd-udevd, vsz: 39988, rss: 14128, cpu_time: "0:01"}
+  - {pid: 741, user: systemd-network, command: /usr/lib/systemd/systemd-networkd, vsz: 21432, rss: 12484}
+  - {pid: 938, user: root, command: /bin/sh /usr/lib/systemd/scripts/chronyd-starter.sh -n -F 1, vsz: 2888, rss: 2008}
+  - {pid: 939, user: root, command: /usr/sbin/cron -f -P, vsz: 7060, rss: 3404}
+  - {pid: 940, user: messagebus, command: "@dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only", vsz: 9136, rss: 6044}
+  - {pid: 953, user: root, command: /usr/bin/python3 /usr/bin/networkd-dispatcher --run-startup-triggers, vsz: 46748, rss: 30248}
+  - {pid: 955, user: polkitd, command: /usr/lib/polkit-1/polkitd --no-debug --log-level=notice, vsz: 308288, rss: 10156, stat: Ssl}
+  - {pid: 959, user: root, command: /usr/lib/snapd/snapd, vsz: 1854856, rss: 43072, stat: Ssl, cpu_time: "0:11"}
+  - {pid: 961, user: root, command: /usr/lib/systemd/systemd-logind, vsz: 18752, rss: 9964}
+  - {pid: 1024, user: _chrony, command: /usr/sbin/chronyd -n -F 1, vsz: 20424, rss: 7832, stat: S}
+  - {pid: 1031, user: syslog, command: /usr/sbin/rsyslogd -n -iNONE, vsz: 220548, rss: 6416, stat: Ssl}
+  - {pid: 1036, user: root, command: /usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal, vsz: 126116, rss: 32964, stat: Ssl}
+  - {pid: 1041, user: _chrony, command: /usr/sbin/chronyd -n -F 1, vsz: 12096, rss: 2404, stat: S}
+  - {pid: 1088, user: root, command: /usr/sbin/qemu-ga, vsz: 162968, rss: 3980, stat: Ssl}
+  - {pid: 1102, user: mysql, command: /usr/sbin/mysqld, vsz: 2416312, rss: 412860, stat: Ssl, cpu_time: "3:41"}
+  - {pid: 1236, user: root, command: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", vsz: 10744, rss: 7840}
+  - {pid: 1251, user: root, command: "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;", vsz: 11160, rss: 2148}
+  - {pid: 1252, user: www-data, command: "nginx: worker process", vsz: 12988, rss: 5212, stat: S, cpu_time: "0:12"}
+  - {pid: 1253, user: www-data, command: "nginx: worker process", vsz: 12988, rss: 5076, stat: S, cpu_time: "0:09"}
+  - {pid: 1254, user: www-data, command: "nginx: worker process", vsz: 12988, rss: 4956, stat: S, cpu_time: "0:08"}
+  - {pid: 1255, user: www-data, command: "nginx: worker process", vsz: 12988, rss: 4880, stat: S, cpu_time: "0:07"}
+  - {pid: 1310, user: root, command: "/usr/sbin/agetty -o -- \\u --noreset --noclear --keep-baud 115200,57600,38400,9600 - vt220", vsz: 6492, rss: 2068, stat: Ss+, tty: ttyS0}
+  - {pid: 1312, user: root, command: /usr/sbin/agetty --noreset --noclear --issue-file=/etc/issue:/etc/issue.d:/run/issue.d:/usr/lib/issue.d - linux, vsz: 8488, rss: 2908, stat: Ss+, tty: tty1}
 
 versions:   # ref (package versions in docs/fingerprint.md)
   python3: "Python 3.14.4"
@@ -46,20 +131,105 @@ command_not_found:   # ref, Ubuntu's command-not-found handler (interactive shel
     Command 'node' not found, but can be installed with:
     sudo apt install nodejs
 
+# /etc/passwd, /etc/shadow and /etc/group are rendered from these lists (ref layout;
+# ref's own user is replaced by the persona's 'deploy'). Hashes are fictional.
 users:
-  - {name: root, uid: 0, gid: 0, home: /root}
-  - {name: www-data, uid: 33, gid: 33, home: /var/www, shell: /usr/sbin/nologin}
-  - {name: deploy, uid: 1000, gid: 1000, home: /home/deploy}
+  - {name: root, uid: 0, gid: 0, gecos: "root", home: /root, shell: /bin/bash, shadow: "$y$j9T$R0qvH6cGxN2mL8pT4wZs1.$uVb3kQ9nWm5yHx7Lr2Ft8Jd4Pa6Ce0Gi1Sh3Tk5Vo7"}
+  - {name: daemon, uid: 1, gid: 1, gecos: "daemon", home: /usr/sbin, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: bin, uid: 2, gid: 2, gecos: "bin", home: /bin, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: sys, uid: 3, gid: 3, gecos: "sys", home: /dev, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: sync, uid: 4, gid: 65534, gecos: "sync", home: /bin, shell: /bin/sync, shadow: "*"}
+  - {name: games, uid: 5, gid: 60, gecos: "games", home: /usr/games, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: man, uid: 6, gid: 12, gecos: "man", home: /var/cache/man, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: lp, uid: 7, gid: 7, gecos: "lp", home: /var/spool/lpd, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: mail, uid: 8, gid: 8, gecos: "mail", home: /var/mail, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: news, uid: 9, gid: 9, gecos: "news", home: /var/spool/news, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: uucp, uid: 10, gid: 10, gecos: "uucp", home: /var/spool/uucp, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: proxy, uid: 13, gid: 13, gecos: "proxy", home: /bin, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: www-data, uid: 33, gid: 33, gecos: "www-data", home: /var/www, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: backup, uid: 34, gid: 34, gecos: "backup", home: /var/backups, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: list, uid: 38, gid: 38, gecos: "Mailing List Manager", home: /var/list, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: irc, uid: 39, gid: 39, gecos: "ircd", home: /run/ircd, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: _apt, uid: 42, gid: 65534, gecos: "", home: /nonexistent, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: nobody, uid: 65534, gid: 65534, gecos: "nobody", home: /nonexistent, shell: /usr/sbin/nologin, shadow: "*"}
+  - {name: systemd-network, uid: 998, gid: 998, gecos: "systemd Network Management", home: /, shell: /usr/sbin/nologin, shadow: "!*"}
+  - {name: dhcpcd, uid: 997, gid: 997, gecos: "DHCP Client Daemon", home: /usr/lib/dhcpcd, shell: /bin/false, shadow: "!"}
+  - {name: messagebus, uid: 996, gid: 996, gecos: "System Message Bus", home: /nonexistent, shell: /usr/sbin/nologin, shadow: "!*"}
+  - {name: systemd-resolve, uid: 990, gid: 990, gecos: "systemd Resolver", home: /, shell: /usr/sbin/nologin, shadow: "!*"}
+  - {name: _chrony, uid: 989, gid: 989, gecos: "Chrony Daemon", home: /var/lib/chrony, shell: /usr/sbin/nologin, shadow: "!*"}
+  - {name: polkitd, uid: 988, gid: 988, gecos: "User for polkitd", home: /, shell: /usr/sbin/nologin, shadow: "!*"}
+  - {name: syslog, uid: 101, gid: 103, gecos: "", home: /nonexistent, shell: /usr/sbin/nologin, shadow: "!"}
+  - {name: uuidd, uid: 102, gid: 104, gecos: "", home: /run/uuidd, shell: /usr/sbin/nologin, shadow: "!"}
+  - {name: tcpdump, uid: 986, gid: 986, gecos: "tcpdump", home: /nonexistent, shell: /usr/sbin/nologin, shadow: "!*"}
+  - {name: tss, uid: 985, gid: 985, gecos: "tss user for tpm2", home: /, shell: /usr/sbin/nologin, shadow: "!*"}
+  - {name: landscape, uid: 103, gid: 106, gecos: "", home: /var/lib/landscape, shell: /usr/sbin/nologin, shadow: "!"}
+  - {name: fwupd-refresh, uid: 984, gid: 984, gecos: "Firmware update daemon", home: /var/lib/fwupd, shell: /usr/sbin/nologin, shadow: "!*"}
+  - {name: sshd, uid: 983, gid: 65534, gecos: "sshd user", home: /run/sshd, shell: /usr/sbin/nologin, shadow: "!*"}
+  - {name: mysql, uid: 104, gid: 107, gecos: "MySQL Server,,,", home: /nonexistent, shell: /bin/false, shadow: "!"}
+  - {name: deploy, uid: 1000, gid: 1000, gecos: "deploy", home: /home/deploy, shell: /bin/bash, shadow: "$y$j9T$7aXcPq2LmV9sKd4Tn1Rw0.$Gh5Jk8Lm1Np3Qr6St9Uv2Wx4Yz7Ab0Cd3Ef5Gh8Ij1"}
 
 groups:
   - {name: root, gid: 0}
-  - {name: adm, gid: 4}
+  - {name: daemon, gid: 1}
+  - {name: bin, gid: 2}
+  - {name: sys, gid: 3}
+  - {name: adm, gid: 4, members: [syslog,deploy]}
   - {name: tty, gid: 5}
+  - {name: disk, gid: 6}
+  - {name: lp, gid: 7}
   - {name: mail, gid: 8}
+  - {name: news, gid: 9}
+  - {name: uucp, gid: 10}
+  - {name: man, gid: 12}
+  - {name: proxy, gid: 13}
+  - {name: kmem, gid: 15}
+  - {name: dialout, gid: 20}
+  - {name: fax, gid: 21}
+  - {name: voice, gid: 22}
+  - {name: cdrom, gid: 24, members: [deploy]}
+  - {name: floppy, gid: 25}
+  - {name: tape, gid: 26}
+  - {name: sudo, gid: 27, members: [deploy]}
+  - {name: audio, gid: 29}
+  - {name: dip, gid: 30, members: [deploy]}
   - {name: www-data, gid: 33}
+  - {name: backup, gid: 34}
+  - {name: operator, gid: 37}
+  - {name: list, gid: 38}
+  - {name: irc, gid: 39}
+  - {name: src, gid: 40}
   - {name: shadow, gid: 42}
-  - {name: syslog, gid: 103}       # ref
-  - {name: crontab, gid: 987}      # ref
+  - {name: utmp, gid: 43}
+  - {name: video, gid: 44}
+  - {name: sasl, gid: 45}
+  - {name: plugdev, gid: 46, members: [deploy]}
+  - {name: staff, gid: 50}
+  - {name: games, gid: 60}
+  - {name: users, gid: 100, members: [deploy]}
+  - {name: nogroup, gid: 65534}
+  - {name: systemd-journal, gid: 999}
+  - {name: systemd-network, gid: 998}
+  - {name: dhcpcd, gid: 997}
+  - {name: lxd, gid: 101, members: [deploy]}
+  - {name: messagebus, gid: 996}
+  - {name: input, gid: 995}
+  - {name: sgx, gid: 994}
+  - {name: clock, gid: 993}
+  - {name: kvm, gid: 992}
+  - {name: render, gid: 991}
+  - {name: systemd-resolve, gid: 990}
+  - {name: _ssh, gid: 102}
+  - {name: _chrony, gid: 989}
+  - {name: polkitd, gid: 988}
+  - {name: crontab, gid: 987}
+  - {name: syslog, gid: 103}
+  - {name: uuidd, gid: 104}
+  - {name: rdma, gid: 105}
+  - {name: tcpdump, gid: 986}
+  - {name: tss, gid: 985}
+  - {name: landscape, gid: 106}
+  - {name: fwupd-refresh, gid: 984}
+  - {name: mysql, gid: 107}
   - {name: deploy, gid: 1000}
 
 # File system skeleton. Contents come from files/; directories of files/ paths are
@@ -73,6 +243,7 @@ filesystem:
     - {path: /lib64, type: link, target: usr/lib64, mtime: 2026-04-20T00:00:00Z}
     - {path: /sbin, type: link, target: usr/sbin, mtime: 2026-04-20T00:00:00Z}
     - {path: /boot, mtime: 2026-11-28T00:14:00Z}
+    - {path: /boot/efi, mode: "0700", mtime: 1970-01-01T00:00:00Z}   # vfat mount point
     - {path: /dev, size: 4020, nlink: 19, mtime: 2026-12-10T19:45:00Z}
     - {path: /dev/null, type: char, rdev: "1, 3", mtime: 2026-12-10T19:45:00Z}
     - {path: /dev/zero, type: char, rdev: "1, 5", mtime: 2026-12-10T19:45:00Z}
@@ -90,6 +261,8 @@ filesystem:
     - {path: /root, mode: "0700", mtime: 2026-11-28T00:15:00Z}
     - {path: /run, size: 920, nlink: 33, mtime: 2026-12-10T19:45:00Z}
     - {path: /run/lock, mode: "1777", size: 60, mtime: 2026-12-10T19:45:00Z}
+    - {path: /run/user, size: 60, mtime: 2026-12-10T19:45:00Z}
+    - {path: /dev/shm, mode: "1777", size: 40, mtime: 2026-12-10T19:45:00Z}
     - {path: /snap, mtime: 2026-08-26T04:47:00Z}
     - {path: /srv, mtime: 2026-08-26T04:45:00Z}
     - {path: /sys, mode: "0555", size: 0, nlink: 13, mtime: 2026-12-10T19:45:00Z}
@@ -112,7 +285,6 @@ filesystem:
     - {path: /var/mail, mode: "2775", group: mail}
     - {path: /var/tmp, mode: "1777"}
     - {path: /var/www}
-    - {path: /var/www/html, owner: www-data, group: www-data}
     - {path: /var/lock, type: link, target: /run/lock}
     - {path: /var/run, type: link, target: /run}
     # Programs outside coreutils (ref: path, size, mtime; links as on ref). The engine
@@ -181,6 +353,41 @@ filesystem:
     - {path: /usr/bin/dmesg, type: file, mode: "0755", size: 74528, mtime: 2026-08-19T14:23:00Z}
     - {path: /usr/bin/openssl, type: file, mode: "0755", size: 1132128, mtime: 2026-09-30T18:46:00Z}
     - {path: /usr/sbin/service, type: file, mode: "0755", size: 9207, mtime: 2025-08-15T18:46:00Z}
+    # Daemons of the process list (consistency test: every absolute command exists).
+    - {path: /usr/lib/systemd/systemd, type: file, mode: "0755", size: 104880, mtime: 2026-07-27T20:44:00Z}
+    - {path: /usr/lib/systemd/systemd-journald, type: file, mode: "0755", size: 162968, mtime: 2026-07-27T20:44:00Z}
+    - {path: /usr/lib/systemd/systemd-resolved, type: file, mode: "0755", size: 617760, mtime: 2026-07-27T20:44:00Z}
+    - {path: /usr/lib/systemd/systemd-udevd, type: link, target: ../../bin/udevadm, mtime: 2026-07-27T20:44:00Z}
+    - {path: /usr/bin/udevadm, type: file, mode: "0755", size: 670528, mtime: 2026-07-27T20:44:00Z}
+    - {path: /usr/lib/systemd/systemd-networkd, type: file, mode: "0755", size: 2148720, mtime: 2026-07-27T20:44:00Z}
+    - {path: /usr/lib/systemd/systemd-logind, type: file, mode: "0755", size: 293360, mtime: 2026-07-27T20:44:00Z}
+    - {path: /usr/lib/systemd/scripts/chronyd-starter.sh, type: file, mode: "0755", size: 1032, mtime: 2026-03-06T10:12:00Z}
+    - {path: /usr/sbin/multipathd, type: file, mode: "0755", size: 141024, mtime: 2026-02-18T09:31:00Z}
+    - {path: /usr/sbin/cron, type: file, mode: "0755", size: 63600, mtime: 2025-11-05T10:57:00Z}
+    - {path: /usr/bin/networkd-dispatcher, type: file, mode: "0755", size: 22457, mtime: 2025-04-09T13:05:00Z}
+    - {path: /usr/lib/polkit-1/polkitd, type: file, mode: "0755", size: 129464, mtime: 2026-02-05T18:22:00Z}
+    - {path: /usr/lib/snapd/snapd, type: file, mode: "0755", size: 28794104, mtime: 2026-10-27T14:03:00Z}
+    - {path: /usr/sbin/chronyd, type: file, mode: "0755", size: 367064, mtime: 2026-03-06T10:12:00Z}
+    - {path: /usr/sbin/rsyslogd, type: file, mode: "0755", size: 821104, mtime: 2026-01-22T11:40:00Z}
+    - {path: /usr/share/unattended-upgrades/unattended-upgrade-shutdown, type: file, mode: "0755", size: 12871, mtime: 2026-04-02T08:55:00Z}
+    - {path: /usr/sbin/qemu-ga, type: file, mode: "0755", size: 609280, mtime: 2026-06-30T15:20:00Z}
+    - {path: /usr/sbin/mysqld, type: file, mode: "0755", size: 66519744, mtime: 2026-10-21T07:48:00Z}
+    - {path: /usr/bin/mysql, type: file, mode: "0755", size: 7920432, mtime: 2026-10-21T07:48:00Z}
+    - {path: /usr/sbin/sshd, type: file, mode: "0755", size: 1083448, mtime: 2026-10-08T16:36:00Z}
+    - {path: /usr/sbin/nginx, type: file, mode: "0755", size: 1395088, mtime: 2026-06-11T12:30:00Z}
+    - {path: /usr/sbin/agetty, type: file, mode: "0755", size: 68000, mtime: 2026-08-19T14:23:00Z}
+    - {path: /usr/sbin/lsmod, type: link, target: ../bin/kmod, mtime: 2026-01-30T10:00:00Z}
+    - {path: /usr/bin/kmod, type: file, mode: "0755", size: 175488, mtime: 2026-01-30T10:00:00Z}
+    - {path: /usr/bin/systemd-detect-virt, type: file, mode: "0755", size: 18768, mtime: 2026-07-27T20:44:00Z}
+    - {path: /usr/bin/hostnamectl, type: file, mode: "0755", size: 39208, mtime: 2026-07-27T20:44:00Z}
+    - {path: /var/www/html, owner: www-data, group: www-data, mtime: 2026-12-02T16:20:00Z}
+    - {path: /var/lib/mysql, mode: "0700", owner: mysql, group: mysql, mtime: 2026-12-10T19:45:00Z}
+    - {path: /etc/shadow, type: file, mode: "0640", group: shadow, mtime: 2026-11-28T00:15:00Z}
+    - {path: /etc/gshadow, type: file, mode: "0640", group: shadow, mtime: 2026-11-28T00:15:00Z}
+    - {path: /var/www/html/config.php, type: file, mode: "0640", owner: www-data, group: www-data, mtime: 2026-12-02T16:20:00Z}
+    - {path: /etc/os-release, type: link, target: ../usr/lib/os-release, mtime: 2026-08-26T04:45:00Z}
+    - {path: /etc/resolv.conf, type: link, target: ../run/systemd/resolve/stub-resolv.conf, mtime: 2026-08-26T04:46:00Z}
+    - {path: /home/deploy/.bash_history, type: file, mode: "0600", owner: deploy, group: deploy, mtime: 2026-12-09T11:02:00Z}
 
 # Printed after a successful interactive login (PTY). Filled from ref-ubuntu in M2.
 motd: ""

@@ -25,6 +25,9 @@ from pydantic import (
 
 PERSONA_FILE = "persona.yaml"
 FILES_DIR = "files"
+OUTPUTS_DIR = "outputs"
+OUTPUT_INDEX = "index.yaml"
+_OUTPUT_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}\.txt$")
 MAX_PERSONA_FILE_BYTES = 1 << 20
 MAX_PERSONA_TOTAL_BYTES = 16 << 20
 _NAME_RE = re.compile(r"^[a-z_][a-z0-9_-]{0,31}$")  # Debian user/group names
@@ -134,6 +137,107 @@ def _absolute_posix(value: str) -> str:
     return value
 
 
+class OsFacts(_Model):
+    """/etc/os-release, lsb_release, /etc/issue, MOTD."""
+
+    pretty_name: str = "Ubuntu 26.04.1 LTS"
+    version: str = "26.04.1 LTS (Resolute Raccoon)"
+    version_id: str = "26.04"
+    codename: str = "resolute"
+
+
+class KernelFacts(_Model):
+    """uname, /proc/version (ref values: the kernel string is generic Ubuntu)."""
+
+    release: str
+    version: str  # uname -v
+    machine: str = "x86_64"
+    build: str  # "(buildd@... ) (gcc ...) " part of /proc/version
+
+
+class HardwareFacts(_Model):
+    """The VPS story (docs/SPEC.md §5.2): KVM, virtio, a server CPU."""
+
+    hypervisor: Literal["kvm"] = "kvm"
+    cpu_vendor: str = "GenuineIntel"
+    cpu_model: str
+    cpu_family: int = 6
+    cpu_model_number: int = 106
+    cpu_stepping: int = 6
+    cpu_mhz: float = 2294.608
+    cpu_flags: str = ""  # /proc/cpuinfo "flags", lscpu "Flags"
+    cpu_bugs: str = ""
+    cpus: int = Field(ge=1, le=64)
+    mem_total_kib: int = Field(gt=0)
+    mem_used_kib: int = Field(gt=0)
+    mem_buffcache_kib: int = Field(ge=0)
+    mem_shared_kib: int = Field(ge=0)
+    swap_total_kib: int = Field(default=0, ge=0)
+    disk_device: str = "/dev/vda1"
+    disk_total_kib: int = Field(gt=0)
+    disk_used_kib: int = Field(gt=0)
+
+    @model_validator(mode="after")
+    def _fits(self) -> HardwareFacts:
+        if self.mem_used_kib + self.mem_buffcache_kib >= self.mem_total_kib:
+            raise ValueError("memory: used + buff/cache must be below total")
+        if self.disk_used_kib >= self.disk_total_kib:
+            raise ValueError("disk: used must be below total")
+        return self
+
+
+class NetworkFacts(_Model):
+    interface: str = "ens3"
+    altname: str = "enp0s3"
+    mac: str
+    address: str  # IPv4 address of the interface (also SSH_CONNECTION's server side)
+    prefix: int = Field(default=24, ge=8, le=32)
+    gateway: str
+
+    @field_validator("mac")
+    @classmethod
+    def _mac(cls, value: str) -> str:
+        if not re.fullmatch(r"52:54:00(:[0-9a-f]{2}){3}", value):
+            raise ValueError("must be a KVM/QEMU MAC (52:54:00:xx:xx:xx, lowercase)")
+        return value
+
+
+class ProcessFact(_Model):
+    """One long-running process for ps (started at boot unless ``start_offset`` says later)."""
+
+    pid: int = Field(ge=1)
+    user: str
+    command: str
+    vsz: int = 0
+    rss: int = 0
+    stat: str = "Ss"
+    cpu_time: str = "0:00"  # TIME column of ps aux
+    tty: str = "?"
+
+
+class StaticOutput(_Model):
+    """A prepared command output (outputs/index.yaml, docs/SPEC.md §5.2)."""
+
+    text: str
+    status: int = Field(default=0, ge=0, le=255)
+    template: bool = False  # str.format fields from facts.template_fields()
+    stderr: bool = False
+
+
+class _OutputEntry(_Model):
+    file: str
+    status: int = Field(default=0, ge=0, le=255)
+    template: bool = False
+    stderr: bool = False
+
+    @field_validator("file")
+    @classmethod
+    def _safe_name(cls, value: str) -> str:
+        if not _OUTPUT_FILE_RE.fullmatch(value):
+            raise ValueError(f"output file must be a plain lowercase .txt name, got {value!r}")
+        return value
+
+
 class SystemFacts(_Model):
     machine_id: str  # /etc/machine-id, shown in OSC 3008 sequences (fictional value)
     lang: str = "en_US.UTF-8"
@@ -177,6 +281,8 @@ class User(_Model):
     gid: int = Field(ge=0, le=65535)
     home: str
     shell: str = "/bin/bash"
+    gecos: str = ""
+    shadow: str = "*"  # password field of /etc/shadow (fictional hashes only)
 
     @field_validator("name")
     @classmethod
@@ -252,6 +358,16 @@ class Persona(_Model):
     # Ubuntu command-not-found text for programs that are not installed (ref).
     command_not_found: dict[str, str] = Field(default_factory=dict)
     timezone: str = "UTC"  # local time zone of the persona's clock (date, wget, ls)
+    os: OsFacts = Field(default_factory=OsFacts)
+    kernel: KernelFacts
+    hardware: HardwareFacts
+    network: NetworkFacts
+    # Last boot of the server (uptime, who -b, ps START, /proc mtimes).
+    boot_time: datetime
+    # Daemons shown by ps (besides kernel threads and the attacker's own session).
+    processes: tuple[ProcessFact, ...] = ()
+    # Prepared outputs keyed by the normalized command line. Filled by load_persona().
+    outputs: dict[str, StaticOutput] = Field(default_factory=dict)
     # Contents of files/, keyed by absolute virtual path. Filled by load_persona().
     files: dict[str, bytes] = Field(default_factory=dict)
 
@@ -276,6 +392,15 @@ class Persona(_Model):
             if user.gid not in gids:
                 raise ValueError(f"user {user.name}: gid {user.gid} has no group")
         group_names = {g.name for g in self.groups}
+        for group in self.groups:
+            for member in group.members:
+                if member not in names:
+                    raise ValueError(f"group {group.name}: unknown member {member!r}")
+        for process in self.processes:
+            if process.user not in names:
+                raise ValueError(f"process {process.pid}: unknown user {process.user!r}")
+        if len({p.pid for p in self.processes}) != len(self.processes):
+            raise ValueError("process ids must be unique")
         for entry in self.filesystem.entries:
             if entry.owner not in names:
                 raise ValueError(f"{entry.path}: unknown owner {entry.owner!r}")
@@ -327,6 +452,37 @@ def _read_files(root: Path) -> dict[str, bytes]:
     return files
 
 
+def _read_outputs(root: Path) -> dict[str, StaticOutput]:
+    """Read ``outputs/index.yaml`` and the files it names (no symlinks, size-limited)."""
+    index = root / OUTPUT_INDEX
+    if not index.is_file():
+        return {}
+    data = yaml.safe_load(index.read_text(encoding="utf-8")) or {}
+    if not isinstance(data, dict):
+        raise PersonaError(f"{index}: top level must be a mapping")
+    outputs: dict[str, StaticOutput] = {}
+    for key, raw in data.items():
+        command = " ".join(str(key).split())
+        if not command or command in outputs:
+            raise PersonaError(f"{index}: empty or duplicate command {key!r}")
+        try:
+            entry = _OutputEntry.model_validate(raw)
+        except ValidationError as exc:
+            raise PersonaError(f"{index}: {key!r}: {exc}") from exc
+        path = root / entry.file
+        if path.is_symlink() or not path.is_file():
+            raise PersonaError(f"{index}: {key!r}: {entry.file} is not a regular file")
+        if path.stat().st_size > MAX_PERSONA_FILE_BYTES:
+            raise PersonaError(f"persona output too large: {path}")
+        outputs[command] = StaticOutput(
+            text=path.read_text(encoding="utf-8"),
+            status=entry.status,
+            template=entry.template,
+            stderr=entry.stderr,
+        )
+    return outputs
+
+
 def load_persona(directory: Path) -> Persona:
     """Load ``<directory>/persona.yaml`` and ``<directory>/files/``."""
     directory = Path(directory)
@@ -341,9 +497,12 @@ def load_persona(directory: Path) -> Persona:
         raise PersonaError(f"{path}: top level must be a mapping")
     if "files" in data:
         raise PersonaError(f"{path}: 'files' comes from the {FILES_DIR}/ directory")
+    if "outputs" in data:
+        raise PersonaError(f"{path}: 'outputs' comes from {OUTPUTS_DIR}/{OUTPUT_INDEX}")
     try:
         files = _read_files(directory / FILES_DIR)
-        return Persona.model_validate({**data, "files": files})
+        outputs = _read_outputs(directory / OUTPUTS_DIR)
+        return Persona.model_validate({**data, "files": files, "outputs": outputs})
     except ValidationError as exc:
         raise PersonaError(f"invalid persona {path}:\n{exc}") from exc
     except OSError as exc:
