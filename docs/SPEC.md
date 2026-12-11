@@ -231,6 +231,7 @@ mirage-of-code/
 | `pyyaml` | config / persona | 1 |
 | `typer` | CLI | 1 |
 | `pytest`, `pytest-asyncio` | test (dev) | 1 |
+| `pytest-xdist` | tam test paketini paralel çalıştırma: `pytest -n auto` (dev, M2b sonrası Erkan'ın isteği) | 1 |
 | `ruff` | lint + format (dev) | 1 |
 | `paramiko` | `scripts/bot_sim.py` (dev) | 1 |
 | ~~`bashlex`~~ | **eklenmedi** (M2b kararı): GPLv3+, son sürüm 0.18 (2023-01); proje MIT. Yerine elle yazılmış tokenizer/parser (`engine/lexer.py`, `engine/parser.py`) | — |

@@ -25,6 +25,13 @@ Erkan inceleyip öğrenir.
 10. Cowrie / DECEIVE referans kodları **sadece okunur**, çalıştırılmaz.
 11. Güvenlik kuralları (aşağıda) hiçbir koşulda gevşetilmez.
 
+## Çalışma verimi
+- Geliştirirken sadece değişen modülün testlerini çalıştır; tam paketi (`pytest -n auto`) commit'ten önce bir kez.
+- Birbirinden bağımsız ve farklı dosyalara dokunan işlerde alt ajan kullan (ör. ref'ten toplama ile test yazımı).
+  Aynı dosyalara dokunan işleri paralelleştirme.
+- Her milestone sonunda kodu yazmamış bir alt ajana bağımsız güvenlik + tutarlılık incelemesi yaptır; bulgular özete.
+- Milestone özetinde alt ajan kullanılıp kullanılmadığını ve ne için kullanıldığını belirt.
+
 ## Ortam
 - Windows 11 + PyCharm, PowerShell 7. Proje: `D:\Cyber Security Project\Projects-2\mirage-of-code`.
 - Python 3.12 (uv yönetir), paket `mirage` (`src/mirage/`), CLI `mirage`.
@@ -73,7 +80,8 @@ Erkan inceleyip öğrenir.
 uv sync                                  # bağımlılıkları kur / eşitle
 uv run mirage --help                     # CLI
 uv run mirage serve                      # honeypot (config.yaml)
-uv run pytest                            # testler
+uv run pytest -n auto                    # tam test paketi (paralel, pytest-xdist)
+uv run pytest tests/test_engine.py -q    # geliştirirken: sadece değişen modülün testleri
 uv run ruff check; uv run ruff format --check
 uv run ruff format                       # biçimlendir
 uv run python scripts/bench_llm.py --models qwen3:4b,qwen2.5-coder:3b
