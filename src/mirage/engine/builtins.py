@@ -368,7 +368,7 @@ def kill(state: ShellState, args: list[str], out: Out) -> int:
             state.bash_error(out, f"kill: {target}: no such job")
         elif not (number.isascii() and number.isdigit()) or len(number) > 9:
             state.bash_error(out, f"kill: `{target}': not a pid or valid job spec")
-        elif target == "-1":  # every process the user may signal, the shell too
+        elif target in ("-1", "0"):  # every process the user may signal / own group
             if procs.kills_shell(state, signal):
                 raise procs.ShellKilled(signal)
             continue

@@ -597,3 +597,85 @@ async def test_ssh_idle_timeout_does_not_cut_sleep(make_honeypot):
     async with await connect(hp.port) as conn:
         result = await asyncio.wait_for(conn.run("sleep 0.8; echo done"), 5)
     assert result.stdout == "done\n"
+
+
+# --- independent review 2026-12-12: regressions --------------------------------------
+
+
+async def test_pause_does_not_spin_on_held_keys(make_honeypot):
+    """Keys typed during a first sleep stayed held; the next pause re-read them in a busy loop."""
+    hp = await make_honeypot()
+    async with await connect(hp.port) as conn:
+        proc = await conn.create_process(term_type="xterm-256color")
+        await read_until(proc.stdout, PROMPT)
+        proc.stdin.write("sleep 0.3; echo a; sleep 0.6\r")
+        await asyncio.sleep(0.1)
+        proc.stdin.write("x")
+        ticks = 0
+
+        async def count():
+            nonlocal ticks
+            with contextlib.suppress(asyncio.CancelledError):
+                while True:
+                    await asyncio.sleep(0.01)
+                    ticks += 1
+
+        counter = asyncio.create_task(count())
+        out = await read_until(proc.stdout, PROMPT + "x", within=5)
+        counter.cancel()
+        assert "a\r\n" in out
+        assert ticks >= 30  # the event loop kept running during the 0.9 s of sleeps
+        proc.stdin.write("\x15exit\r")
+        await asyncio.wait_for(proc.wait_closed(), 5)
+
+
+@pytest.mark.parametrize("operand", ["1" * 200_000 + "x", "1." * 100_000, "1" * 200_000 + "e"])
+def test_sleep_operand_is_parsed_in_linear_time(operand):
+    """An operand can be megabytes long via $(cat f): the regex must not backtrack."""
+    from mirage.engine.router import _interval
+
+    start = time.monotonic()
+    assert _interval(operand) is None
+    assert time.monotonic() - start < 1
+
+
+@pytest.mark.parametrize("operand", ["١٢", "²"])
+async def test_sleep_rejects_unicode_digits(engine, operand):
+    result = await shell(engine, mode="exec").run(f"sleep {operand}")
+    assert (result.exit_status, result.delay) == (1, 0)
+    assert result.stderr.startswith(f"sleep: invalid time interval '{operand}'")
+
+
+async def test_sleep_huge_hex_waits_the_maximum(engine):
+    result = await shell(engine, mode="exec").run("sleep 0x" + "f" * 400)
+    assert (result.exit_status, result.delay) == (0, MAX_DELAY)
+
+
+async def test_pgrep_lists_and_never_kills(engine):
+    sh = shell(engine, mode="exec")
+    result = await sh.run("pgrep -x mysqld; echo $?")
+    assert result.stdout == "1102\n0\n"
+    assert (await sh.run("pgrep -l cron")).stdout == "939 cron\n"
+    assert (await sh.run("pgrep -c nginx")).stdout == "5\n"
+    assert (await sh.run("pgrep -x nope")).exit_status == 1
+    assert 1102 not in sh.state.dead_pids
+    assert "mysqld" in (await sh.run("ps aux")).stdout
+
+
+async def test_killing_the_sshd_listener_keeps_the_session(engine):
+    sh = shell(engine, mode="exec")
+    result = await sh.run("kill -9 1236; ps -ef")
+    assert not result.end_session
+    assert "sshd-session" in result.stdout
+    assert "[listener]" not in result.stdout
+    other = shell(engine, mode="exec")
+    assert (await other.run("killall -9 sshd; echo $?")).stdout == "0\n"
+    assert not (await other.run("echo alive")).end_session
+
+
+@pytest.mark.parametrize(("command", "signal"), [("kill -9 0", "KILL"), ("pkill -9 bash", "KILL"),
+                                                ("killall -9 bash", "KILL")])  # fmt: skip
+async def test_killing_the_own_shell_by_name_or_group(engine, command, signal):
+    result = await shell(engine, mode="exec").run(f"{command}; echo after")
+    assert (result.end_session, result.exit_signal) == (True, signal)
+    assert "after" not in result.stdout

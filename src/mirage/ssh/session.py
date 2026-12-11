@@ -35,6 +35,7 @@ if TYPE_CHECKING:
 
 MAX_ENV_LOGGED = 64
 MAX_PENDING = 65536  # unterminated input kept in non-PTY mode
+MAX_TYPEAHEAD = 4096  # keys kept while a command runs (Linux N_TTY buffer)
 _QUEUE_PAUSE = 64
 _QUEUE_RESUME = 16
 _EOF = object()
@@ -222,6 +223,10 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
     async def _next_input(self) -> Any:
         if self._held:
             return self._held.popleft()
+        return await self._take_input()
+
+    async def _take_input(self) -> Any:
+        """The next item from the channel (flow control: resume reading when drained)."""
         item = await self._inbox.get()
         if self._paused and self._inbox.qsize() <= _QUEUE_RESUME and self._chan is not None:
             self._chan.resume_reading()
@@ -346,13 +351,14 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         """
         loop = asyncio.get_running_loop()
         end = loop.time() + min(seconds, self._server.remaining())
+        held = sum(len(i[0]) for i in self._held if i is not _EOF)
         with self._server.busy():
             while (left := end - loop.time()) > 0:
                 if not self._pty:
                     await asyncio.sleep(left)
                     break
-                try:
-                    item = await asyncio.wait_for(self._next_input(), left)
+                try:  # from the channel only: what is held stays held (no busy loop)
+                    item = await asyncio.wait_for(self._take_input(), left)
                 except TimeoutError:
                     break
                 if item is _EOF:
@@ -366,6 +372,9 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                     if rest:
                         self._held.append((rest, received))
                     return False
+                if held + len(data) > MAX_TYPEAHEAD:
+                    continue  # the tty's input buffer is full: the keys are lost
+                held += len(data)
                 self._write_raw(_tty_echo(data.decode("utf-8", "replace")))
                 self._held.append(item)
         return True

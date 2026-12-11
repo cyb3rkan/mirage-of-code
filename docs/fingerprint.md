@@ -149,6 +149,12 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 - **Kendi kabuğu:** etkileşimli bash `INT/QUIT/TERM`'ü yok sayar; `-1` dışındaki negatif PGID'ler için
   `No such process`. Ref'te kendi oturumunu öldürmek ölçülmedi (bağlantıyı koparır).
 - **Sinyal adları** `pkill`/`killall`'da da büyük/küçük harf duyarsız kabul edilir.
+- **sshd dinleyicisini öldürmek** (`kill -9 1236`, `killall sshd`) açık oturumları kapatmaz
+  (`ssh.service`'te `KillMode=process`); ref'te ölçülmedi (bağlantıyı riske atar).
+- `pgrep`/`pkill`/`killall` adayları: persona daemon'ları + saldırganın login kabuğu (`pkill -9 bash`
+  oturumu bitirir). `-f` exec modunda kabuğu eşlemez (`bash -c TEK_KOMUT` kendini o komutla değiştirir).
+- Uyku sırasında en fazla 4096 bayt tuş saklanır (Linux N_TTY tamponu); fazlası kaybolur.
+- `/proc/loadavg`'deki süreç sayısı öldürülen süreçleri düşmez (küçük fark).
 - **root'un dotfile'ları:** ref'te `/root` okunamadı (sudo şifre ister); içerik ve mtime `base-files`'ın
   `/usr/share/base-files/dot.bashrc` ve `dot.profile`'ından (Ubuntu kurulumda bunları `/root`'a kopyalar).
 - **Başka kullanıcının sürecini gerçekten öldürmek** ölçülmedi; hata metni sinyal 0 ile ölçüldü, metin

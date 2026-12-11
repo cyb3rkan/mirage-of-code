@@ -215,6 +215,7 @@ class MirageServer(asyncssh.SSHServer):
         self._tasks: set[asyncio.Task[Any]] = set()
         self._idle: asyncio.TimerHandle | None = None
         self._busy = 0  # commands waiting (sleep): the idle timer is off
+        self._lost = False
         self._deadline: asyncio.TimerHandle | None = None
         self._done = asyncio.Event()
 
@@ -239,7 +240,7 @@ class MirageServer(asyncssh.SSHServer):
         if self._idle is not None:
             self._idle.cancel()
             self._idle = None
-        if self._conn is not None and not self._busy:
+        if self._conn is not None and not self._busy and not self._lost:
             self._idle = asyncio.get_running_loop().call_later(
                 self.honeypot.config.limits.idle_timeout_seconds, self.close
             )
@@ -321,6 +322,7 @@ class MirageServer(asyncssh.SSHServer):
         if not self._accepted:
             return
         self._end_preauth()
+        self._lost = True
         for handle in (self._idle, self._deadline):
             if handle is not None:
                 handle.cancel()

@@ -309,14 +309,21 @@ def send_signal(state: ShellState, pid: int, signal: int) -> int | None:
     if signal in _HARMLESS or pid == 1 or target.kernel:
         return None
     dead = {pid}
-    table = _signal_targets(state)
-    while True:  # systemd stops the rest of the unit's cgroup (nginx workers, ...)
-        children = {p.pid for p in table if p.ppid in dead} - dead
-        if not children:
-            break
-        dead |= children
+    if not target.command.startswith("sshd:"):  # ssh.service: KillMode=process
+        session = {shell - 57, shell - 55, shell - 9, shell - 1, shell}
+        table = [p for p in _signal_targets(state) if p.pid not in session]
+        while True:  # systemd stops the rest of the unit's cgroup (nginx workers, ...)
+            children = {p.pid for p in table if p.ppid in dead} - dead
+            if not children:
+                break
+            dead |= children
     state.dead_pids |= dead
     return None
+
+
+def candidates(state: ShellState) -> list[Proc]:
+    """What pgrep/pkill/killall can match: the daemons and the attacker's login shell."""
+    return [*daemons(state), session_processes(state, state.fs.now(), "")[4]]
 
 
 def _signal_targets(state: ShellState) -> list[Proc]:

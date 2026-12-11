@@ -398,9 +398,13 @@ def passwd(state: ShellState, argv: list[str], out: Out) -> int:
 
 
 def _deliver(state: ShellState, matched: list[procs.Proc], signal: int) -> list[procs.Proc]:
-    """Signal each matched daemon; returns the ones the user may not signal."""
+    """Signal each matched process; returns the ones the user may not signal.
+
+    The attacker's own shell goes last: if the signal kills it, the session ends.
+    """
     denied = []
-    for proc in matched:
+    own = [p for p in matched if p.pid == state.pid]
+    for proc in [p for p in matched if p.pid != state.pid] + own:
         if proc.pid in state.dead_pids:
             continue  # its parent's unit was just stopped (nginx workers)
         if procs.send_signal(state, proc.pid, signal) == errno.EPERM:
@@ -408,56 +412,83 @@ def _deliver(state: ShellState, matched: list[procs.Proc], signal: int) -> list[
     return denied
 
 
-_PKILL_VALUE_OPTIONS = frozenset("gGPstuU")
-
-
-def pkill(state: ShellState, argv: list[str], out: Out) -> int:
-    """procps pkill over the persona's daemons (texts: ref)."""
+def _match(
+    state: ShellState, argv: list[str], out: Out, prog: str
+) -> int | tuple[int, set[str], list[procs.Proc]]:
+    """procps option parsing shared by pgrep and pkill: (signal, flags, matched) or status."""
     signal = procs.SIGTERM
     args = list(argv)
-    if args and args[0].startswith("-") and len(args[0]) > 1 and args[0][1] != "-":
+    if prog == "pkill" and args and args[0].startswith("-") and args[0][1:2] not in ("", "-"):
         number = procs.signal_number(args[0][1:])
         if number is not None:
             signal = number
             args.pop(0)
-    full = exact = False
+    flags: set[str] = set()
     patterns: list[str] = []
+    allowed = {"f", "x"} | ({"l", "a", "c"} if prog == "pgrep" else set())
     it = iter(args)
     for arg in it:
-        if arg in ("-f", "--full"):
-            full = True
-        elif arg in ("-x", "--exact"):
-            exact = True
-        elif arg.startswith("--signal"):
+        if arg in ("--full", "--exact", "--count", "--list-name", "--list-full"):
+            flags.add({"--full": "f", "--exact": "x", "--count": "c", "--list-name": "l",
+                       "--list-full": "a"}[arg])  # fmt: skip
+            if not flags <= allowed:
+                raise Unhandled
+        elif prog == "pkill" and arg.startswith("--signal"):
             spec = arg.split("=", 1)[1] if "=" in arg else next(it, "")
             number = procs.signal_number(spec)
             if number is None:
                 raise Unhandled  # procps' message: not measured
             signal = number
         elif arg.startswith("-F"):
-            out.err("pkill: pidfile not valid\nTry `pkill --help' for more information.\n")
+            out.err(f"{prog}: pidfile not valid\nTry `{prog} --help' for more information.\n")
             return 1  # ref: "pkill -FOO" reads the pid file "OO"
         elif arg.startswith("-") and len(arg) > 1:
-            letters = arg[1:]
-            if set(letters) <= {"f", "x"}:
-                full, exact = full or "f" in letters, exact or "x" in letters
-            elif letters[0] in _PKILL_VALUE_OPTIONS:
-                raise Unhandled  # -u USER, -t TTY ...: not modelled
-            else:
-                raise Unhandled
+            if not set(arg[1:]) <= allowed:
+                raise Unhandled  # -u USER, -t TTY, -n ...: not modelled
+            flags |= set(arg[1:])
         else:
             patterns.append(arg)
     if not patterns:
-        out.err("pkill: no matching criteria specified\nTry `pkill --help' for more information.\n")
+        out.err(
+            f"{prog}: no matching criteria specified\nTry `{prog} --help' for more information.\n"
+        )
         return 2
-    # The pattern is a regex for pkill; attacker regexes are never compiled (ReDoS):
+    # The pattern is a regex for procps; attacker regexes are never compiled (ReDoS):
     # it is matched as plain text, which is what nearly every payload uses.
     pattern = patterns[0]
     matched = []
-    for proc in procs.daemons(state):
-        name = proc.command if full else proc.comm[:15]
-        if (name == pattern) if exact else (pattern in name):
+    for proc in procs.candidates(state):
+        if "f" in flags and proc.pid == state.pid and state.mode == "exec":
+            continue  # "bash -c CMD" execs a single command: no shell with that cmdline
+        name = proc.command if "f" in flags else proc.comm[:15]
+        if (name == pattern) if "x" in flags else (pattern in name):
             matched.append(proc)
+    return signal, flags, matched
+
+
+def pgrep(state: ShellState, argv: list[str], out: Out) -> int:
+    """procps pgrep: lists, never signals (bots use it for recon)."""
+    found = _match(state, argv, out, "pgrep")
+    if isinstance(found, int):
+        return found
+    _, flags, matched = found
+    if "c" in flags:
+        out.out(f"{len(matched)}\n")
+    elif "a" in flags:
+        out.out("".join(f"{p.pid} {p.args}\n" for p in matched))
+    elif "l" in flags:
+        out.out("".join(f"{p.pid} {p.comm[:15]}\n" for p in matched))
+    else:
+        out.out("".join(f"{p.pid}\n" for p in matched))
+    return 0 if matched else 1
+
+
+def pkill(state: ShellState, argv: list[str], out: Out) -> int:
+    """procps pkill over the persona's daemons and the login shell (texts: ref)."""
+    found = _match(state, argv, out, "pkill")
+    if isinstance(found, int):
+        return found
+    signal, _, matched = found
     if not matched:
         return 1
     denied = _deliver(state, matched, signal)
@@ -528,7 +559,7 @@ def killall(state: ShellState, argv: list[str], out: Out) -> int:
         return 1
     status = 0
     for name in names:
-        matched = [p for p in procs.daemons(state) if p.comm == name]
+        matched = [p for p in procs.candidates(state) if p.comm == name]
         denied = _deliver(state, matched, signal)
         for proc in denied:  # printed with -q too (ref)
             out.err(f"{name}({proc.pid}): Operation not permitted\n")

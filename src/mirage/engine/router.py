@@ -84,7 +84,8 @@ PROGRAMS: dict[str, tuple[Program, Route]] = {
     "mawk": (textutils.awk, Route.BLOCKED),
     "passwd": (programs.passwd, Route.HANDLER),
     "perl": (programs.perl, Route.BLOCKED),
-    "pgrep": (programs.pkill, Route.HANDLER),
+    "pgrep": (programs.pgrep, Route.HANDLER),
+    "pkill": (programs.pkill, Route.HANDLER),
     "python3.14": (programs.python3, Route.BLOCKED),
     "wget": (programs.wget, Route.HANDLER),
     "which.debianutils": (programs.which, Route.HANDLER),
@@ -635,6 +636,8 @@ class EngineShell:
     def _run_binary(self, physical: str, name: str, args: list[str], out: Out) -> int:
         state = self.state
         program = name_of(physical)
+        if program == "pgrep" and "pkill" in name_of(name):
+            program = "pkill"  # one procps binary, pkill -> pgrep: argv[0] decides
         in_coreutils = physical == join(state.persona.coreutils.directory, program)
         static = state.persona.outputs.get(" ".join([name_of(name), *args]))
         if static is not None:
@@ -1181,10 +1184,11 @@ class EngineShell:
         return self._dispatch([applet, *rest], out)
 
 
+# Unambiguous (linear: an operand can be megabytes via $(cat f)); ASCII digits only.
 _INTERVAL = re.compile(
-    r"\+?(?:(?P<dec>(?:\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)|0[xX](?P<hex>[0-9a-fA-F]+)"
+    r"\+?(?:(?P<dec>(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?)|0[xX](?P<hex>[0-9a-fA-F]+)"
     r"|(?P<inf>inf|infinity))(?P<unit>[smhd]?)",
-    re.IGNORECASE,
+    re.IGNORECASE | re.ASCII,
 )
 
 
@@ -1196,7 +1200,8 @@ def _interval(text: str) -> float | None:
     if m["inf"]:
         value = math.inf
     elif m["hex"]:
-        value = float(int(m["hex"], 16))
+        digits = m["hex"].lstrip("0")
+        value = float(int(digits or "0", 16)) if len(digits) <= 64 else math.inf
     else:
         value = float(m["dec"])
     return value * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[m["unit"].lower()]
