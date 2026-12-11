@@ -21,6 +21,16 @@ _NESTED_QUANTIFIER = re.compile(r"\)[*+?{]|\\\)[*+?{]")
 DECODED_LOG_CHARS = 1024
 
 
+# uutils head/tail word open errors differently from cat/wc/base64 (ref).
+_OPEN_FOR_READING = frozenset({"head", "tail"})
+
+
+def _open_error(prog: str, operand: str, reason: str) -> str:
+    if prog in _OPEN_FOR_READING:
+        return f"{prog}: cannot open '{operand}' for reading: {reason}\n"
+    return f"{prog}: {operand}: {reason}\n"
+
+
 def read_input(state: ShellState, prog: str, operand: str, out: Out) -> str | None:
     """Contents of ``operand`` ("-" = stdin); prints ``prog: x: error`` and returns None."""
     if operand == "-":
@@ -31,10 +41,10 @@ def read_input(state: ShellState, prog: str, operand: str, out: Out) -> str | No
             out.err(f"{prog}: {operand}: Is a directory\n")
             return None
         if not SessionFS.allowed(node, state.uid, state.gids, 4):
-            out.err(f"{prog}: {operand}: Permission denied\n")
+            out.err(_open_error(prog, operand, "Permission denied"))
             return None
     except FSError as exc:
-        out.err(f"{prog}: {operand}: {exc.message}\n")
+        out.err(_open_error(prog, operand, exc.message))
         return None
     return state.fs.text(node)
 
@@ -292,12 +302,11 @@ def wc(state: ShellState, argv: list[str], out: Out) -> int:
             "c": len(text.encode("utf-8", "surrogateescape")),
         }
         rows.append(([counts[f] for f in chosen], name if operands else ""))
-    if len(rows) > 1:
+    if len(operands) > 1:  # ref: the total line comes even if some files failed
         rows.append(([sum(r[0][i] for r in rows) for i in range(len(chosen))], "total"))
     single = len(chosen) == 1 and len(rows) == 1
-    width = (
-        1 if single else max(7 if not operands else 1, *(len(str(n)) for r in rows for n in r[0]))
-    )
+    numbers = [len(str(n)) for r in rows for n in r[0]]
+    width = 1 if single else max([7 if not operands else 1, *numbers])
     for numbers, name in rows:
         line = " ".join(f"{n:>{width}}" for n in numbers)
         out.out(line + (f" {name}" if name else "") + "\n")

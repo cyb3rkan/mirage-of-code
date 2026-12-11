@@ -388,6 +388,17 @@ filesystem:
     - {path: /etc/os-release, type: link, target: ../usr/lib/os-release, mtime: 2026-08-26T04:45:00Z}
     - {path: /etc/resolv.conf, type: link, target: ../run/systemd/resolve/stub-resolv.conf, mtime: 2026-08-26T04:46:00Z}
     - {path: /home/deploy/.bash_history, type: file, mode: "0600", owner: deploy, group: deploy, mtime: 2026-12-09T11:02:00Z}
+    # Login files (ref 2026-12-12): /etc/skel is copied into new homes with its mtimes
+    # (as ref's first user shows); root's are Ubuntu's base-files dot.bashrc/dot.profile.
+    - {path: /etc/skel, mtime: 2026-08-26T04:45:00Z}
+    - {path: /etc/skel/.bashrc, type: file, mtime: 2026-02-13T12:16:08Z}
+    - {path: /etc/skel/.profile, type: file, mtime: 2026-02-13T12:16:08Z}
+    - {path: /etc/skel/.bash_logout, type: file, mtime: 2026-02-13T12:16:08Z}
+    - {path: /home/deploy/.bashrc, type: file, owner: deploy, group: deploy, mtime: 2026-02-13T12:16:08Z}
+    - {path: /home/deploy/.profile, type: file, owner: deploy, group: deploy, mtime: 2026-02-13T12:16:08Z}
+    - {path: /home/deploy/.bash_logout, type: file, owner: deploy, group: deploy, mtime: 2026-02-13T12:16:08Z}
+    - {path: /root/.bashrc, type: file, mtime: 2026-08-24T10:33:48Z}
+    - {path: /root/.profile, type: file, mtime: 2026-08-24T10:33:48Z}
 
 # Printed after a successful interactive login (PTY). Filled from ref-ubuntu in M2.
 motd: ""

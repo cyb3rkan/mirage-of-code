@@ -344,6 +344,31 @@ async def test_processes_exist_in_the_file_system(engine, persona):
         assert persona.user(user) is not None
 
 
+def _bashrc_aliases(text: str) -> dict[str, str]:
+    return dict(re.findall(r"^\s*alias (\w+)='([^']*)'", text, flags=re.MULTILINE))
+
+
+async def test_login_files_match_the_shell_aliases(engine, persona):
+    """The aliases the engine defines are the ones in the persona's .bashrc files (ref)."""
+    from mirage.engine.state import ROOT_ALIASES, SKEL_ALIASES
+
+    root = _bashrc_aliases(persona.files["/root/.bashrc"].decode())
+    skel = _bashrc_aliases(persona.files["/etc/skel/.bashrc"].decode())
+    assert root == ROOT_ALIASES
+    assert {k: v for k, v in skel.items() if k != "alert"} == {
+        k: v for k, v in SKEL_ALIASES.items() if k != "alert"
+    }
+    assert "alert" in skel and "alert" in SKEL_ALIASES  # quoting differs: compared by name
+    for name in (".bashrc", ".profile", ".bash_logout"):
+        assert persona.files[f"/home/deploy/{name}"] == persona.files[f"/etc/skel/{name}"]
+    listing = await out(engine, "ls -la /home/deploy", user="deploy")
+    for name in (".bashrc", ".profile", ".bash_logout"):
+        assert re.search(rf"^-rw-r--r-- +1 deploy deploy .* {re.escape(name)}$", listing, re.M)
+    root_listing = await out(engine, "ls -la /root")
+    assert re.search(r"^-rw-r--r-- +1 root root +3106 .* \.bashrc$", root_listing, re.M)
+    assert re.search(r"^-rw-r--r-- +1 root root +132 .* \.profile$", root_listing, re.M)
+
+
 async def test_prepared_outputs_belong_to_installed_programs(engine, persona):
     sh = shell(engine)
     for command in persona.outputs:

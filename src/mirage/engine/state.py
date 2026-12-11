@@ -18,7 +18,7 @@ MAX_OUTPUT_CHARS = 1_000_000  # per command line, everything a command prints
 
 # Aliases defined by Ubuntu's /root/.bashrc (= /usr/share/base-files/dot.bashrc on
 # ref-ubuntu); only interactive shells read it. Non-root users get /etc/skel/.bashrc,
-# which adds "alert". M2b moves the bashrc files into the persona.
+# which adds "alert". Both files are in the persona; a test keeps these in step.
 ROOT_ALIASES = {
     "egrep": "egrep --color=auto",
     "fgrep": "fgrep --color=auto",

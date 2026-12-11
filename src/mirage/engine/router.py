@@ -196,6 +196,7 @@ class EngineShell:
         cwd = user.home if fs.exists(user.home) else "/"
         env["PWD"] = cwd
         gids = {user.gid} | {g.gid for g in persona.groups if user.name in g.members}
+        fs.search_as = (user.uid, gids)
         self.state = ShellState(
             persona=persona,
             user=user,

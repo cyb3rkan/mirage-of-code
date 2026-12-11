@@ -567,3 +567,36 @@ async def test_a_failing_program_does_not_end_the_session(engine, monkeypatch, c
     assert result.route == Route.PENDING
     assert result.stdout == "still here\n"
     assert "program failed" in caplog.text
+
+
+# --- directory search permission (ref-ubuntu 2026-12-12, user "ubuntu") --------------
+
+
+@pytest.mark.parametrize(
+    ("command", "err"),
+    [
+        ("ls -la /root", "ls: cannot open directory '/root': Permission denied"),
+        ("cat /root/.bashrc", "cat: /root/.bashrc: Permission denied"),
+        ("ls /root/.bashrc", "ls: cannot open file '/root/.bashrc': Permission denied"),
+        ("ls -l /root/x", "ls: cannot open file '/root/x': Permission denied"),
+        ("cd /root", "bash: line 1: cd: /root: Permission denied"),
+        ("echo x > /root/y", "bash: line 1: /root/y: Permission denied"),
+        ("head -n1 /root/.profile",
+         "head: cannot open '/root/.profile' for reading: Permission denied"),
+        ("tail /root/.profile",
+         "tail: cannot open '/root/.profile' for reading: Permission denied"),
+        ("head /nope", "head: cannot open '/nope' for reading: No such file or directory"),
+        ("base64 /root/.bashrc", "base64: /root/.bashrc: Permission denied"),
+        ("wc -l /root/.bashrc", "wc: /root/.bashrc: Permission denied"),
+    ],
+)  # fmt: skip
+async def test_root_home_is_not_searchable_for_users(engine, command, err):
+    result = await run(shell(engine, mode="exec", user="deploy"), command)
+    assert result.stderr == err + "\n"
+    assert result.route != Route.PENDING  # handled, not a crash routed as pending
+
+
+async def test_wc_prints_total_when_a_file_failed(engine):
+    result = await run(shell(engine, mode="exec"), "wc /nope /etc/hostname")
+    assert result.stderr == "wc: /nope: No such file or directory\n"
+    assert result.stdout.splitlines()[-1].endswith(" total")

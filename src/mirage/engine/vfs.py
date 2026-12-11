@@ -209,6 +209,9 @@ class SessionFS:
         self._clock = clock
         # Computes dynamic files (set by the shell, which knows the session's processes).
         self.dynamic: Callable[[str], str] | None = None
+        # (uid, gids) whose search (x) permission path walks need, like the kernel;
+        # set by the shell. None: no check (root, engine-internal setup).
+        self.search_as: tuple[int, set[int]] | None = None
 
     def now(self) -> float:
         return self._clock()
@@ -262,6 +265,8 @@ class SessionFS:
                     break
                 if not last and not node.is_dir:
                     raise FSError(errno.ENOTDIR, path)
+                if not last and self.search_as and not self.allowed(node, *self.search_as, 1):
+                    raise FSError(errno.EACCES, path)  # e.g. /root/x as a normal user
                 current = candidate
             if restart is None:
                 return current

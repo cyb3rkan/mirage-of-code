@@ -367,7 +367,10 @@ def ls(state: ShellState, argv: list[str], out: Out) -> int:
         try:
             physical, node = state.fs.lookup(path, follow=not no_follow)
         except FSError as exc:
-            out.err(f"ls: cannot access '{operand}': {exc.message}\n")
+            if exc.code == errno.EACCES:  # ref: a directory on the way is not searchable
+                out.err(f"ls: cannot open file '{operand}': {exc.message}\n")
+            else:
+                out.err(f"ls: cannot access '{operand}': {exc.message}\n")
             status = 2
             continue
         entry = _entry(state, operand, physical, node)
