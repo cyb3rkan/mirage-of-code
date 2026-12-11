@@ -256,7 +256,11 @@ class _Parser:
         if not isinstance(token, Op):
             return False
         text = token.text
-        digits = "".join(c for c in text if c.isdigit()) if text[:1].isdigit() else ""
+        digits = (
+            "".join(c for c in text if (c.isascii() and c.isdigit()))
+            if (text[:1].isascii() and text[:1].isdigit())
+            else ""
+        )
         op = text[len(digits) :]
         if op in UNSUPPORTED_REDIRECTS:
             raise UnsupportedSyntax(UNSUPPORTED_REDIRECTS[op], near(op), line=self.line(token))

@@ -29,7 +29,7 @@ MAX_URLS = 16
 
 def _is_ip(host: str) -> bool:
     parts = host.split(".")
-    return len(parts) == 4 and all(p.isdigit() and int(p) < 256 for p in parts)
+    return len(parts) == 4 and all((p.isascii() and p.isdigit()) and int(p) < 256 for p in parts)
 
 
 def _quotes(state: ShellState) -> tuple[str, str]:

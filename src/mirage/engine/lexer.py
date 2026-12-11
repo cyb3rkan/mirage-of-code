@@ -201,7 +201,7 @@ class _Lexer:
         if not self.in_word or self.parts or self.buf_quoted:
             return None
         text = "".join(self.buf)
-        return text if text.isdigit() and len(text) <= 2 else None
+        return text if (text.isascii() and text.isdigit()) and len(text) <= 2 else None
 
     # --- expansions -------------------------------------------------------------------
 
@@ -229,7 +229,7 @@ class _Lexer:
             length, name, op, arg = m.group(1), m.group(2), m.group(3) or "", m.group(4) or ""
             self.add_part(Param(name, quoted, "#" if length else op, arg))
             return close + 1
-        if nxt and (nxt in "?$#!@*-" or nxt.isdigit()):
+        if nxt and (nxt in "?$#!@*-" or (nxt.isascii() and nxt.isdigit())):
             self.add_part(Param(nxt, quoted))
             return i + 2
         m = _NAME_RE.match(line, i + 1)

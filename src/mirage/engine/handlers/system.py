@@ -104,7 +104,7 @@ def uname(state: ShellState, args: list[str], out: Out) -> int:
 def _user_record(state: ShellState, name: str | None) -> tuple[str, int, int] | None:
     if name is None:
         return state.user.name, state.uid, state.user.gid
-    if name.isdigit():
+    if name.isascii() and name.isdigit():
         user = next((u for u in state.persona.users if u.uid == int(name)), None)
     else:
         user = state.persona.user(name)
@@ -213,7 +213,7 @@ def nproc(state: ShellState, args: list[str], out: Out) -> int:
             continue
         if arg.startswith("--ignore="):
             value = arg.split("=", 1)[1]
-            if not value.isdigit():
+            if not (value.isascii() and value.isdigit()):
                 raise Unhandled
             count = max(1, count - int(value))
         else:
@@ -233,6 +233,9 @@ def _locale_12h(state: ShellState) -> bool:
         if value:
             return value.startswith("en_US")
     return False
+
+
+_MIN_TS, _MAX_TS = -62_135_596_800, 253_402_300_799  # 0001-01-01 .. 9999-12-31
 
 
 def date(state: ShellState, args: list[str], out: Out) -> int:
@@ -261,8 +264,10 @@ def date(state: ShellState, args: list[str], out: Out) -> int:
             value = value.strip().lower()
             if value in _DATE_RELATIVE:
                 now += _DATE_RELATIVE[value]
-            elif value.startswith("@") and value[1:].isdigit():
+            elif value.startswith("@") and (value[1:].isascii() and value[1:].isdigit()):
                 now = float(value[1:])
+                if not _MIN_TS <= now <= _MAX_TS:
+                    raise Unhandled  # out of range: not modelled
             else:
                 raise Unhandled
         elif arg == "--version":

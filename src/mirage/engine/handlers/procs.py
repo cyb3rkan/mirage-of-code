@@ -256,7 +256,7 @@ def ps(state: ShellState, args: list[str], out: Out) -> int:
                     for item in value.split(","):
                         if ch == "u":
                             users.append(item)
-                        elif item.isdigit():
+                        elif item.isascii() and item.isdigit():
                             pids.append(int(item))
                         else:
                             raise Unhandled

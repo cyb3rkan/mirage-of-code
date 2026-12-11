@@ -343,7 +343,7 @@ def kill(state: ShellState, args: list[str], out: Out) -> int:
         return 2
     status = 0
     for target in targets:
-        if target.lstrip("-").isdigit():
+        if target.lstrip("-").isascii() and target.lstrip("-").isdigit():
             state.bash_error(out, f"kill: ({target}) - No such process")
         elif target.startswith("%"):
             state.bash_error(out, f"kill: {target}: no such job")
@@ -376,7 +376,7 @@ def ulimit(state: ShellState, args: list[str], out: Out) -> int:
         return 0
     raising = (
         value == "unlimited"
-        or not value.isdigit()
+        or not (value.isascii() and value.isdigit())
         or (current != "unlimited" and int(value) > int(current))
     )
     if state.uid != 0 and raising:

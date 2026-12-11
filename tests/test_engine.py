@@ -531,3 +531,39 @@ async def test_pkill_and_killall_see_the_persona_services(engine, user, command,
     """ps shows nginx, so pkill must find it too (docs/fingerprint.md)."""
     result = await run(shell(engine, mode="exec", user=user), command)
     assert (result.stderr, result.exit_status) == (err, status)
+
+
+# --- hostile numbers (security review 2026-12-11) ---------------------------------
+
+# "²" and "٣" pass str.isdigit(); int("²") raises. Huge values overflow time_t.
+HOSTILE = ["²", "٣", "¹²", "99999999999999999999999", "-99999999999999999999", "@²", "@" + "9" * 30]
+NUMERIC_COMMANDS = [
+    "id {}", "nproc --ignore={}", "ps -p {}", "ps -u {}", "date -d {}", "date -d @{}",
+    "kill -9 {}", "kill {}", "head -n {} /etc/hosts", "tail -c {} /etc/hosts", "free -s {}",
+    "base64 -w {} /etc/hostname", "ulimit -n {}", "echo a {}>/dev/null", "echo a >&{}",
+    r"printf '\{}'", "echo ${}", "uptime {}", "w {}", "df {}", "uname {}", "ip a show {}",
+    "chmod {} /tmp", "pkill {}", "killall {}", "sleep {}", "timeout {} true", "exit {}",
+]  # fmt: skip
+
+
+@pytest.mark.parametrize("template", NUMERIC_COMMANDS)
+async def test_hostile_numbers_never_raise(engine, template):
+    for value in HOSTILE:
+        for mode in ("exec", "interactive"):
+            sh = shell(engine, mode=mode)
+            result = await run(sh, template.format(value))  # must not raise
+            assert isinstance(result.exit_status, int)
+
+
+async def test_a_failing_program_does_not_end_the_session(engine, monkeypatch, caplog):
+    from mirage.engine import router
+
+    def broken(state, args, out):
+        raise RuntimeError("bug")
+
+    monkeypatch.setitem(router.COREUTILS_HANDLERS, "uname", broken)
+    sh = shell(engine, mode="exec")
+    result = await run(sh, "uname -a; echo still here")
+    assert result.route == Route.PENDING
+    assert result.stdout == "still here\n"
+    assert "program failed" in caplog.text

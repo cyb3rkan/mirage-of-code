@@ -43,7 +43,7 @@ def special(state: ShellState, name: str, pid: int) -> str | None:
         return state.shell_name if state.dialect == "bash" else "sh"
     if name == "-":
         return "himBHs" if state.interactive else "hB"
-    if name in ("!", "@", "*") or name.isdigit():
+    if name in ("!", "@", "*") or (name.isascii() and name.isdigit()):
         return ""
     return None
 

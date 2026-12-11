@@ -64,7 +64,7 @@ def base64(state: ShellState, argv: list[str], out: Out) -> int:
             continue
         elif arg.startswith("-w") or arg.startswith("--wrap"):
             value = arg.split("=", 1)[1] if "=" in arg else (arg[2:] or next(it, "76"))
-            wrap = int(value) if value.isdigit() else 76
+            wrap = int(value) if (value.isascii() and value.isdigit()) else 76
         elif arg.startswith("-") and arg != "-":
             if set(arg[1:]) <= {"d", "i"}:
                 decode = True
@@ -240,7 +240,7 @@ def _count_arg(argv: list[str], prog: str, out: Out) -> tuple[int, bool, list[st
         else:
             operands.append(arg)
             continue
-        if not value.lstrip("+-").isdigit():
+        if not (value.lstrip("+-").isascii() and value.lstrip("+-").isdigit()):
             kind = "bytes" if by_bytes else "lines"
             out.err(f"{prog}: invalid number of {kind}: '{value}'\n")
             return None
@@ -377,7 +377,7 @@ def unescape(text: str, *, octal_zero: bool = False) -> str:
             return _ESCAPES[body[0]] + body[1:]
         if body[0] == "x":
             return chr(int(body[1:], 16)) if len(body) > 1 else "\\x"
-        if body[0].isdigit():
+        if body[0] in "01234567":
             digits = body[1:] if octal_zero and body[0] == "0" else body
             return chr(int(digits or "0", 8) & 0xFF)
         return "\\" + body

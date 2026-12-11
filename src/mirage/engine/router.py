@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import errno
 import itertools
+import logging
 import secrets
 import time
 import uuid
@@ -110,6 +111,9 @@ BUSYBOX_APPLETS = frozenset({
     "true", "uname", "wc", "whoami",
 })  # fmt: skip
 DOWNLOADERS = frozenset({"wget", "curl", "tftp", "ftpget"})
+
+
+_log = logging.getLogger(__name__)
 
 
 class _Budget(Exception):
@@ -274,6 +278,11 @@ class EngineShell:
             self._pending.clear()
         except _Budget:
             self._pending.clear()  # a loop of nested shells: stop quietly
+        except Exception:
+            # Last resort (expansion, redirections...): the session survives a bug.
+            _log.exception("input line failed, routed as pending")
+            self._pending.clear()
+            self._routes.append(Route.PENDING)
         finally:
             self._reset_nesting()
         return self._result(out, end_status, preamble)
@@ -565,8 +574,7 @@ class EngineShell:
             self._routes.append(Route.BUILTIN)
             return special(args, out)
         if name in builtins.BUILTINS:
-            self._routes.append(Route.BUILTIN)
-            return builtins.BUILTINS[name](state, args, out)
+            return self._call(builtins.BUILTINS[name], args, out, Route.BUILTIN)
         if "/" in name:
             return self._exec_path(name, args, out)
         path = builtins.find_in_path(state, name)
@@ -624,24 +632,13 @@ class EngineShell:
             function, route = PROGRAMS[program]
             handler = function if route == Route.HANDLER else None
         if handler is not None:
-            try:
-                status = handler(state, args, out)
-            except Unhandled:
-                self._routes.append(Route.PENDING)  # options not modelled: LLM in M3
-                return 0
-            self._routes.append(Route.HANDLER)
-            return status
+            return self._call(handler, args, out, Route.HANDLER)
         if in_coreutils and program in COREUTILS:
-            try:
-                if program in fsutils.PROGRAMS:
-                    status = fsutils.run_program(state, program, args, out)
-                else:
-                    status = COREUTILS[program](state, args, out)
-            except Unhandled:
-                self._routes.append(Route.PENDING)  # options not modelled: LLM in M3
-                return 0
-            self._routes.append(Route.VFS)
-            return status
+            if program in fsutils.PROGRAMS:
+                return self._call(
+                    lambda s, a, o: fsutils.run_program(s, program, a, o), args, out, Route.VFS
+                )
+            return self._call(COREUTILS[program], args, out, Route.VFS)
         wrapper = (
             self._wrapper(program)
             if in_coreutils or program in ("bash", "dash", "sudo", "busybox")
@@ -651,8 +648,7 @@ class EngineShell:
             return wrapper(name, args, out)
         if not in_coreutils and program in PROGRAMS:
             function, route = PROGRAMS[program]
-            self._routes.append(route)
-            return function(state, args, out)
+            return self._call(function, args, out, route)
         node = state.fs.get(physical)
         if node is not None and node.kind == "file" and not node.data and node.size is None:
             self._routes.append(Route.BUILTIN)
@@ -660,6 +656,24 @@ class EngineShell:
         # In the persona but not modelled yet: persona handlers (M2b) / LLM (M3).
         self._routes.append(Route.PENDING)
         return 0
+
+    def _call(self, function: Program, args: list[str], out: Out, route: Route) -> int:
+        """Run a program; options it does not model (or a bug in it) -> pending route."""
+        try:
+            status = function(self.state, args, out)
+        except Unhandled:
+            self._routes.append(Route.PENDING)  # options not modelled: LLM in M3
+            return 0
+        except (builtins.ExitShell, _Budget):
+            raise
+        except Exception:
+            # Never let one program end the attacker's session: the line is still logged.
+            # The traceback goes through render.SafeFormatter (attacker text is escaped).
+            _log.exception("program failed, routed as pending")
+            self._routes.append(Route.PENDING)
+            return 0
+        self._routes.append(route)
+        return status
 
     def _template_fields(self) -> dict[str, str]:
         fields = facts.template_fields(self.state.persona)
@@ -689,7 +703,7 @@ class EngineShell:
             if op in (">&", "<&"):
                 if target == "-":
                     table[redirect.fd] = _Sink("null")
-                elif target.isdigit():
+                elif target.isascii() and target.isdigit():
                     if int(target) in table:
                         table[redirect.fd] = table[int(target)]
                     elif op == ">&":
