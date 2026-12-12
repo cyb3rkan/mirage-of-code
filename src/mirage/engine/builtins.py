@@ -6,7 +6,7 @@ import errno
 import re
 from collections.abc import Callable
 
-from mirage.engine import textutils
+from mirage.engine import testcmd, textutils
 from mirage.engine.handlers import procs
 from mirage.engine.state import Out, ShellState
 from mirage.engine.vfs import FSError, SessionFS, join, normalize
@@ -291,9 +291,11 @@ def unalias(state: ShellState, args: list[str], out: Out) -> int:
     return status
 
 
-def find_in_path(state: ShellState, name: str) -> str | None:
+def find_in_path(state: ShellState, name: str, directories: list[str] | None = None) -> str | None:
     """First executable ``name`` in $PATH, like bash's command lookup."""
-    for directory in (state.env.get("PATH") or "").split(":"):
+    if directories is None:
+        directories = (state.env.get("PATH") or "").split(":")
+    for directory in directories:
         if not directory:
             continue
         candidate = join(normalize(directory, state.cwd), name)
@@ -308,20 +310,37 @@ def find_in_path(state: ShellState, name: str) -> str | None:
     return None
 
 
+def all_in_path(state: ShellState, name: str) -> list[str]:
+    """Every executable ``name`` in $PATH, in order ("type -a")."""
+    found = []
+    for directory in (state.env.get("PATH") or "").split(":"):
+        path = find_in_path(state, name, [directory]) if directory else None
+        if path is not None and path not in found:
+            found.append(path)
+    return found
+
+
 def type_(state: ShellState, args: list[str], out: Out) -> int:
+    every = False
+    while args and args[0] == "-a":  # other options: not modelled (a "not found" each)
+        every, args = True, args[1:]
     status = 0
     for name in args:
+        lines = []
         if name in state.aliases:
-            out.out(f"{name} is aliased to `{state.aliases[name]}'\n")
-        elif name in KEYWORDS:
-            out.out(f"{name} is a shell keyword\n")
-        elif name in BUILTINS:
-            out.out(f"{name} is a shell builtin\n")
-        elif (path := find_in_path(state, name)) is not None:
-            out.out(f"{name} is {path}\n")
-        else:
+            lines.append(f"{name} is aliased to `{state.aliases[name]}'")
+        if name in KEYWORDS:
+            lines.append(f"{name} is a shell keyword")
+        if name in BUILTINS:
+            lines.append(f"{name} is a shell builtin")
+        if every or not lines:
+            paths = all_in_path(state, name) if every else [find_in_path(state, name)]
+            lines += [f"{name} is {path}" for path in paths if path is not None]
+        if not lines:
             state.bash_error(out, f"type: {name}: not found")
             status = 1
+            continue
+        out.out("".join(line + "\n" for line in (lines if every else lines[:1])))
     return status
 
 
@@ -446,6 +465,94 @@ def set_(state: ShellState, args: list[str], out: Out) -> int:
     return 0
 
 
+_UMASK_USAGE = "umask: usage: umask [-p] [-S] [mode]"
+_UMASK_WHO = {"u": 0o700, "g": 0o070, "o": 0o007, "a": 0o777}
+_UMASK_PERM = {"r": 0o444, "w": 0o222, "x": 0o111}
+
+
+def _symbolic(mask: int) -> str:
+    perm = ~mask & 0o777
+    parts = []
+    for who, shift in (("u", 6), ("g", 3), ("o", 0)):
+        bits = (perm >> shift) & 7
+        parts.append(who + "=" + "".join(c for c, b in (("r", 4), ("w", 2), ("x", 1)) if bits & b))
+    return ",".join(parts)
+
+
+def _umask_symbolic(mask: int, spec: str) -> int | str:
+    """bash's parse_symbolic_mode() (umask.def): clauses applied to what the mask allows;
+    the new mask, or the error message. Past the end bash reports the NUL byte (ref)."""
+    perm = ~mask & 0o777
+    i, n = 0, len(spec)
+    while True:
+        who = 0
+        while i < n and spec[i] in _UMASK_WHO:
+            who |= _UMASK_WHO[spec[i]]
+            i += 1
+        who = who or 0o777
+        if i >= n or spec[i] not in "=+-":
+            return f"`{spec[i] if i < n else chr(0)}': invalid symbolic mode operator"
+        while i < n and spec[i] in "=+-":
+            op = spec[i]
+            i += 1
+            bits = 0
+            while i < n and spec[i] in _UMASK_PERM:
+                bits |= _UMASK_PERM[spec[i]]
+                i += 1
+            bits &= who
+            if op == "=":
+                perm = (perm & ~who) | bits
+            elif op == "+":
+                perm |= bits
+            else:
+                perm &= ~bits
+        if i >= n:
+            return ~perm & 0o777
+        if spec[i] != ",":
+            return f"`{spec[i]}': invalid symbolic mode character"
+        i += 1
+
+
+def umask(state: ShellState, args: list[str], out: Out) -> int:
+    """bash's umask builtin (texts, and 0002 for normal users: ref-ubuntu)."""
+    rest = list(args)
+    symbolic = print_cmd = False
+    while rest and rest[0].startswith("-") and len(rest[0]) > 1:
+        option = rest.pop(0)
+        if option == "--":
+            break
+        for letter in option[1:]:
+            if letter == "S":
+                symbolic = True
+            elif letter == "p":
+                print_cmd = True
+            else:
+                state.bash_error(out, f"umask: -{letter}: invalid option")
+                out.err(_UMASK_USAGE + "\n")
+                return 2
+    if not rest:
+        if symbolic:
+            out.out(("umask -S " if print_cmd else "") + _symbolic(state.umask) + "\n")
+        else:
+            out.out(("umask " if print_cmd else "") + f"{state.umask:04o}\n")
+        return 0
+    spec = rest[0]  # further operands are ignored (ref: "umask 1 2" sets 0001)
+    if spec[:1].isascii() and spec[:1].isdigit():
+        if not set(spec) <= set("01234567") or int(spec, 8) > 0o777:
+            state.bash_error(out, f"umask: {spec}: octal number out of range")
+            return 1
+        state.umask = int(spec, 8)
+    else:
+        result = _umask_symbolic(state.umask, spec)
+        if isinstance(result, str):
+            state.bash_error(out, f"umask: {result}")
+            return 1
+        state.umask = result
+    if symbolic:
+        out.out(_symbolic(state.umask) + "\n")
+    return 0
+
+
 def true(state: ShellState, args: list[str], out: Out) -> int:
     return 0
 
@@ -467,6 +574,9 @@ BUILTINS: dict[str, Builtin] = {
     "logout": logout,
     "printf": textutils.printf,
     "pwd": pwd,
+    "test": testcmd.test,
+    "[": testcmd.bracket,
+    "umask": umask,
     "set": set_,
     "true": true,
     "ulimit": ulimit,

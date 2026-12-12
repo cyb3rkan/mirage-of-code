@@ -573,7 +573,6 @@ def rm(state: ShellState, argv: list[str], out: Out) -> int:
     return status
 
 
-_UMASK = 0o022  # bash's default umask (root and users on Ubuntu)
 _LEVELS = {"u": 0o4700, "g": 0o2070, "o": 0o1007, "a": 0o7777}
 _SETID = 0o4000 | 0o2000
 
@@ -641,7 +640,7 @@ def _parse_change(text: str, mode: int, is_dir: bool) -> tuple[int, int]:
     return bits, pos
 
 
-def _parse_symbolic(mode: int, text: str, is_dir: bool) -> int:
+def _parse_symbolic(mode: int, text: str, is_dir: bool, umask: int) -> int:
     pos = 0
     mask = 0
     while pos < len(text) and text[pos] in _LEVELS:
@@ -657,7 +656,7 @@ def _parse_symbolic(mode: int, text: str, is_dir: bool) -> int:
         bits, used = _parse_change(rest[1:], mode, is_dir)
         rest = rest[1 + used :]
         if respect_umask:
-            bits &= ~_UMASK
+            bits &= ~umask
         if op == "+":
             mode |= bits & mask
         elif op == "-":
@@ -669,13 +668,15 @@ def _parse_symbolic(mode: int, text: str, is_dir: bool) -> int:
     return mode
 
 
-def apply_mode(spec: str, mode: int, is_dir: bool) -> int:
-    """uutils chmod (uucore::mode): each comma-separated part, numeric if it has a digit."""
+def apply_mode(spec: str, mode: int, is_dir: bool, umask: int = 0o022) -> int:
+    """uutils chmod (uucore::mode): each comma-separated part, numeric if it has a digit.
+
+    A symbolic part without u/g/o/a leaves out what the shell's umask masks."""
     for part in spec.split(","):
         if any(c.isascii() and c.isdigit() for c in part):
             mode = _parse_numeric(mode, part, is_dir)
         else:
-            mode = _parse_symbolic(mode, part, is_dir)
+            mode = _parse_symbolic(mode, part, is_dir, umask)
     return mode
 
 
@@ -716,7 +717,7 @@ def chmod(state: ShellState, argv: list[str], out: Out) -> int:
             status = 1
             continue
         try:
-            new = apply_mode(spec, node.mode, node.is_dir)
+            new = apply_mode(spec, node.mode, node.is_dir, state.umask)
         except ModeError as exc:
             out.err(f"chmod: {exc}\n")  # uutils stops at an invalid mode
             return 1

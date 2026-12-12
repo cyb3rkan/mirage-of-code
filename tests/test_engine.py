@@ -445,16 +445,18 @@ async def test_exports_and_aliases_are_bounded(engine):
 @pytest.mark.parametrize(
     ("command", "listing"),
     [
-        ("chmod +x f", "-rwxr-xr-x"),
+        ("chmod +x f", "-rwxrwxr-x"),  # a new file of deploy (umask 002) is 664
         ("chmod 600 f", "-rw-------"),
         ("chmod 4755 f", "-rwsr-xr-x"),
-        ("chmod u+s,o-r f", "-rwSr-----"),
-        ("chmod go-r f", "-rw-------"),
+        ("chmod u+s,o-r f", "-rwSrw----"),
+        ("chmod go-r f", "-rw--w----"),
         ("chmod a+w f", "-rw-rw-rw-"),
-        ("chmod +w f", "-rw-r--r--"),  # the umask (022) applies without u/g/o/a
+        ("chmod +w f", "-rw-rw-r--"),  # the umask (002) applies without u/g/o/a
+        ("umask 022; chmod +w f", "-rw-rw-r--"),
+        ("chmod o-w f; umask 022; chmod a-w f; chmod +w f", "-rw-r--r--"),
         ("chmod =r f", "-r--r--r--"),
         ("chmod u=rwx,g=rx,o= f", "-rwxr-x---"),
-        ("chmod +t f", "-rw-r--r-T"),
+        ("chmod +t f", "-rw-rw-r-T"),
         ("chmod g=u f", "-rw-rw-r--"),
     ],
 )

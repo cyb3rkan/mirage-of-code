@@ -26,7 +26,7 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
 from mirage.config import LimitsConfig
-from mirage.engine import builtins, clap, fsutils, programs, prompt, textutils
+from mirage.engine import builtins, clap, fsutils, programs, prompt, testcmd, textutils
 from mirage.engine.expand import Expander
 from mirage.engine.handlers import Unhandled, motd, net, procs, system
 from mirage.engine.lexer import Incomplete, ShellSyntaxError, UnsupportedSyntax
@@ -73,6 +73,8 @@ COREUTILS: dict[str, Program] = {
     "head": textutils.head,
     "pwd": builtins.pwd,
     "tail": textutils.tail,
+    "test": testcmd.uutils_test,
+    "[": testcmd.uutils_bracket,
     "wc": textutils.wc,
 }
 # coreutils commands answered by persona handlers (docs/SPEC.md §5.2)
@@ -214,6 +216,9 @@ class EngineShell:
         env["PWD"] = cwd
         gids = {user.gid} | {g.gid for g in persona.groups if user.name in g.members}
         fs.search_as = (user.uid, gids)
+        # pam_umask with USERGROUPS_ENAB (ref /etc/login.defs): a user with its own
+        # group gets 002 (ref: umask -> 0002); root keeps 022.
+        fs.umask = 0o022 if user.uid == 0 else 0o002
         self.state = ShellState(
             persona=persona,
             user=user,
@@ -717,7 +722,7 @@ class EngineShell:
             return await self._call(COREUTILS[program], args, out, Route.VFS)
         wrapper = (
             self._wrapper(program)
-            if in_coreutils or program in ("bash", "dash", "sudo", "busybox")
+            if in_coreutils or program in ("bash", "dash", "sudo", "busybox", "kill")
             else None
         )
         if wrapper is not None:
@@ -903,12 +908,12 @@ class EngineShell:
         """A copy of the shell state; the file system is shared (like a forked shell)."""
         s = self.state
         saved = (s.cwd, dict(s.env), dict(s.variables), dict(s.aliases), s.shell_name, s.dialect,
-                 s.command_string, s.line_no, s.depth, s.stdout_tty)  # fmt: skip
+                 s.command_string, s.line_no, s.depth, s.stdout_tty, s.umask)  # fmt: skip
         try:
             yield
         finally:
             (s.cwd, s.env, s.variables, s.aliases, s.shell_name, s.dialect,
-             s.command_string, s.line_no, s.depth, s.stdout_tty) = saved  # fmt: skip
+             s.command_string, s.line_no, s.depth, s.stdout_tty, s.umask) = saved  # fmt: skip
 
     # --- builtins that need the executor ----------------------------------------------------
 
@@ -993,7 +998,14 @@ class EngineShell:
             "timeout": self._timeout,
             "busybox": self._busybox,
             "sleep": self._sleep,
+            "kill": self._procps_kill,
         }.get(program)
+
+    async def _procps_kill(self, name: str, args: list[str], out: Out) -> int:
+        """/usr/bin/kill (procps-ng): messages start with the name it was called by."""
+        return await self._call(
+            lambda s, a, o: programs.procps_kill(s, name, a, o), args, out, Route.HANDLER
+        )
 
     async def _bash(self, name: str, args: list[str], out: Out) -> int:
         return await self._shell_program("bash", "bash", args, out)

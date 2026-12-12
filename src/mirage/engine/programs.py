@@ -314,6 +314,130 @@ def perl(state: ShellState, argv: list[str], out: Out) -> int:
     return 0
 
 
+_PROCPS_KILL_USAGE = """
+Usage:
+ kill [options] <pid> [...]
+
+Options:
+ <pid> [...]            send signal to every <pid> listed
+ -<signal>, -s, --signal <signal>
+                        specify the <signal> to be sent
+ -q, --queue <value>    integer value to be sent with the signal
+ -l, --list=[<signal>]  list all signal names, or convert one to a name
+ -L, --table            list all signal names in a nice table
+
+ -h, --help     display this help and exit
+ -V, --version  output version information and exit
+
+For more details see kill(1).
+"""
+# procps-ng names signal 29 POLL (bash: IO); no real-time signals in its lists (ref).
+_PROCPS_NAMES = tuple("POLL" if n == "IO" else n for n in procs.SIGNAL_NAMES)
+
+
+def _procps_table() -> str:
+    # "%2d %-8s" per cell; a full row's last cell is not padded, the short last row's is
+    cells = [f"{n:>2} {name:<8}" for n, name in enumerate(_PROCPS_NAMES, 1)]
+    rows = ["".join(cells[i : i + 7]) for i in range(0, len(cells), 7)]
+    return "".join((row.rstrip() if len(row) == 7 * 11 else row) + "\n" for row in rows)
+
+
+def _procps_signal(spec: str) -> int | None:
+    if spec.upper().removeprefix("SIG") == "POLL":
+        return 29
+    return procs.signal_number(spec)
+
+
+def procps_kill(state: ShellState, prog: str, argv: list[str], out: Out) -> int:
+    """procps-ng 4.0.4 kill (/usr/bin/kill), over the persona's processes (texts: ref)."""
+    if not argv:
+        out.err(_PROCPS_KILL_USAGE)
+        return 1
+    signal = procs.SIGTERM
+    signal_given = False  # "kill -9 -1": the first -N is the signal, the next one a pid
+    rest = list(argv)
+    while rest and rest[0].startswith("-") and rest[0] != "-":
+        if signal_given and _is_pid(rest[0]):
+            break
+        option = rest.pop(0)
+        if option == "--":
+            break
+        if option in ("-l", "--list") or option.startswith("--list="):
+            spec = option.split("=", 1)[1] if "=" in option else (rest[0] if rest else None)
+            if spec is None:
+                names = " ".join(_PROCPS_NAMES)
+                cut = names.index(" CHLD")
+                out.out(names[:cut] + "\n" + names[cut + 1 :] + "\n")
+                return 0
+            number = _procps_signal(spec)
+            if number is None or not 1 <= number <= len(_PROCPS_NAMES):
+                out.err(f"{prog}: unknown signal name {spec}\n")
+            elif spec.isascii() and spec.isdigit():
+                out.out(_PROCPS_NAMES[number - 1] + "\n")
+            else:
+                out.out(f"{number}\n")
+            return 0
+        if option in ("-L", "--table"):
+            out.out(_procps_table())
+            return 0
+        if option in ("-h", "--help"):
+            out.out(_PROCPS_KILL_USAGE)
+            return 0
+        if option in ("-V", "--version"):
+            out.out("kill from procps-ng 4.0.4\n")
+            return 0
+        if option in ("-s", "--signal", "-q", "--queue"):
+            value = rest.pop(0) if rest else None
+            if value is None:
+                raise Unhandled  # getopt's "option requires an argument": not measured
+            if option in ("-s", "--signal"):
+                number = _procps_signal(value)
+                signal = -1 if number is None else number  # ref: then "Invalid argument"
+                signal_given = True
+            continue
+        number = _procps_signal(option[1:])
+        if number is not None:
+            signal, signal_given = number, True
+            continue
+        if option.startswith("--"):
+            raise Unhandled  # getopt's long-option text: not modelled
+        out.err(f"{prog}: invalid argument {option[1]}\n" + _PROCPS_KILL_USAGE)
+        return 1
+    if not rest:
+        out.err(_PROCPS_KILL_USAGE)
+        return 1
+    status = 0
+    for target in rest:
+        if not _is_pid(target):
+            if target.startswith("%"):
+                out.err(f"{prog}: failed to parse argument: '(null)'\n")
+            out.err(f"{prog}: failed to parse argument: '{target}'\n")
+            status = 1
+            continue
+        pid = int(target)
+        if signal == -1:
+            out.err(f"{prog}: ({pid}): Invalid argument\n")
+            status = 1
+            continue
+        if pid in (0, -1):  # the own process group / every process the user may signal
+            if procs.kills_shell(state, signal, login_shell=False):
+                raise procs.ShellKilled(signal)
+            if pid == -1 and state.uid != 0:
+                status = 1  # some processes refused (ref: no message)
+            continue
+        code = errno.ESRCH if pid < 0 else procs.send_signal(state, pid, signal)
+        if code is not None:
+            reason = "Operation not permitted" if code == errno.EPERM else "No such process"
+            out.err(f"{prog}: ({pid}): {reason}\n")
+            status = 1
+    return status
+
+
+def _is_pid(text: str) -> bool:
+    digits = text[1:] if text.startswith("-") else text
+    return digits.isascii() and digits.isdigit() and len(digits) <= 9
+
+
 def php(state: ShellState, argv: list[str], out: Out) -> int:
     """PHP CLI: never runs code (-r, stdin and scripts succeed silently; texts: ref)."""
     it = iter(argv)

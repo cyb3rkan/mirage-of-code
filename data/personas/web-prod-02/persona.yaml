@@ -26,7 +26,7 @@ coreutils:
   # Commands mirage implements or bots probe first (ref: /usr/bin/<cmd> -> coreutils/<cmd>).
   # cp, mv and df are GNU on ref (/usr/bin/gnucp ...), see filesystem entries below.
   commands: [base64, cat, chmod, date, du, echo, env, groups, head, id, ln, ls, mkdir, nohup, nproc,
-             pwd, rm, rmdir, sleep, tail, timeout, touch, uname, wc, who, whoami]
+             pwd, rm, rmdir, sleep, tail, test, "[", timeout, touch, uname, wc, who, whoami]
 
 timezone: UTC   # a cloud VPS image keeps UTC
 
@@ -316,6 +316,7 @@ filesystem:
     - {path: /usr/bin/passwd, type: file, mode: "4755", size: 93640, mtime: 2026-02-02T20:45:00Z}
     - {path: /usr/bin/pgrep, type: file, mode: "0755", size: 39544, mtime: 2025-12-01T19:50:00Z}
     - {path: /usr/bin/pkill, type: link, target: pgrep, mtime: 2025-12-01T19:50:00Z}
+    - {path: /usr/bin/kill, type: file, mode: "0755", size: 22992, mtime: 2025-12-01T19:50:23Z}
     - {path: /usr/bin/killall, type: file, mode: "0755", size: 31632, mtime: 2026-02-02T20:37:00Z}
     - {path: /usr/lib/cargo/bin/sudo, type: file, mode: "4755", size: 1090848, mtime: 2026-08-27T08:15:00Z}
     - {path: /etc/alternatives/sudo, type: link, target: /usr/lib/cargo/bin/sudo, mtime: 2026-11-28T00:13:00Z}

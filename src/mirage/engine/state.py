@@ -199,6 +199,14 @@ class ShellState:
     def uid(self) -> int:
         return self.user.uid
 
+    @property
+    def umask(self) -> int:
+        return self.fs.umask
+
+    @umask.setter
+    def umask(self, value: int) -> None:
+        self.fs.umask = value & 0o777
+
     def get_var(self, name: str) -> str | None:
         if name in self.variables:
             return self.variables[name]

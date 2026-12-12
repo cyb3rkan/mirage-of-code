@@ -214,6 +214,7 @@ class SessionFS:
         # (uid, gids) whose search (x) permission path walks need, like the kernel;
         # set by the shell. None: no check (root, engine-internal setup).
         self.search_as: tuple[int, set[int]] | None = None
+        self.umask = 0o022  # of the shell creating files (ShellState.umask)
 
     def now(self) -> float:
         return self._clock()
@@ -362,7 +363,8 @@ class SessionFS:
         if node is None:
             self._writable_parent(physical, uid, gids)
             gid = self._primary_gid(uid, gids)
-            self._put(physical, Node("file", 0o644, uid, gid, self._clock(), data))
+            mode = 0o666 & ~self.umask
+            self._put(physical, Node("file", mode, uid, gid, self._clock(), data))
             return
         if node.is_dir:
             raise FSError(errno.EISDIR, path)
@@ -391,7 +393,7 @@ class SessionFS:
             raise FSError(errno.EEXIST, path)
         self._writable_parent(physical, uid, gids)
         gid = self._primary_gid(uid, gids)
-        self._put(physical, Node("dir", 0o755, uid, gid, self._clock()))
+        self._put(physical, Node("dir", 0o777 & ~self.umask, uid, gid, self._clock()))
 
     def chmod(self, path: str, mode: int, *, uid: int) -> None:
         """Set the permission bits; only the owner (or root) may (links are followed)."""
