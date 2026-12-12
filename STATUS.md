@@ -9,21 +9,36 @@ Son güncelleme: 2026-12-12. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen f
 | Hazırlık, M0 (iskelet, CI, ölçüm) | ✅ | |
 | M1 (SSH sunucusu) | ✅ | K1 ssh-audit/nmap karşılaştırması `docs/fingerprint.md`'de |
 | M2a (motor iskeleti) | ✅ | |
-| M2b (persona, bot payload sözdizimi) | ✅ | inceleme düzeltmeleri `304b517` |
-| M2c (web yığını, artımlı çalıştırma, builtin'ler, servis modeli) | ✅ commit'lendi, **Erkan'ın onayını bekliyor** | aşağıda |
+| M2b (persona, bot payload sözdizimi) | ✅ | inceleme düzeltmeleri `9f2efdb` |
+| M2c (web yığını, artımlı çalıştırma, builtin'ler, servis modeli) | ✅ Erkan onayladı | aşağıda |
+| M3 öncesi düzeltmeler | ✅ commit'lendi, push ve CI kontrolü Erkan'da | aşağıda |
 | M3 (LLM yedeği, guardrail'ler, ön üretim) | ⏳ başlamadı (yeni oturumda) | |
 | M4 (rapor + sınıflandırıcı) | ⏳ | |
 
-## M2c commit'leri (push edilmedi)
+Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
+Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
+
+## M2c commit'leri
 
 | Commit | İçerik |
 |---|---|
-| `8ee8f14` | Web yığını ref'ten: nginx 1.28.3, MySQL 8.4.13, PHP-FPM 8.5 (süreçler, dosyalar, sürüm çıktıları, `sock` dosya türü, `php` CLI) |
-| `c47388a` | Artımlı çalıştırma: motor satırı komut komut çalıştırır, çıktı bir sink'e akar; `sleep` gerçekten araya girer, Ctrl+C kalan komutları çalıştırmaz |
-| `d2fc6be` | `test`/`[` builtin'leri (+ uutils `/usr/bin/test`, `/usr/bin/[`), `umask` (kullanıcıda 0002), procps `/usr/bin/kill`, `type -a` |
-| `d858462` | `systemctl` ve `ss` süreç tablosundan türetilir (öldürülen servis `inactive`/`failed`) |
-| (fix) | Bağımsız inceleme bulguları (aşağıda) |
-| (docs) | `docs/fingerprint.md` M2c bölümü + bu dosya |
+| `78aa9ec` | Web yığını ref'ten: nginx 1.28.3, MySQL 8.4.13, PHP-FPM 8.5 (süreçler, dosyalar, sürüm çıktıları, `sock` dosya türü, `php` CLI) |
+| `1568fe6` | Artımlı çalıştırma: motor satırı komut komut çalıştırır, çıktı bir sink'e akar; `sleep` gerçekten araya girer, Ctrl+C kalan komutları çalıştırmaz |
+| `a9f11e0` | `test`/`[` builtin'leri (+ uutils `/usr/bin/test`, `/usr/bin/[`), `umask` (kullanıcıda 0002), procps `/usr/bin/kill`, `type -a` |
+| `dac6675` | `systemctl` ve `ss` süreç tablosundan türetilir (öldürülen servis `inactive`/`failed`) |
+| `003f836` | Bağımsız inceleme bulguları (aşağıda) |
+| `b784ad2` | `docs/fingerprint.md` M2c bölümü + bu dosya |
+
+## M3 öncesi düzeltmeler (push edilmedi)
+
+| Commit | İçerik |
+|---|---|
+| (yeniden yazım) | `origin/main..HEAD` arasındaki 28 commit'in yazar/committer e-postası `187442291+cyb3rkan@users.noreply.github.com` oldu; ağaçlar, mesajlar ve tarihler aynı (doğrulandı). Yedek: `backup/pre-email-fix` |
+| `a7cd7b0` | `AGENTS.md` silindi, `.gitignore`'a eklendi |
+| `8876adc` | Persona kernel'i 7.0.0-48; `boot_time` ref'in `dpkg.log`'una göre 2026-12-12 13:30 UTC; `/boot` ve `/usr/lib/modules` ref'ten |
+| `286ca46` | `test_max_auth_tries_disconnects_like_openssh` duvar saatine bağlı değil (gecikmeler 0, log yoklama yerine `Honeypot.stop()`) |
+| `e9789eb` | SPEC: durumdan türetilen programlar LLM'e serbest metin için gitmez (5.3.4, M3, §14); Faz 2 `debian.cnf` honeytoken'ı |
+| (bu commit) | STATUS.md |
 
 ## Bağımsız inceleme (M2c, alt ajan)
 1. **Yüksek:** uyku sırasında bağlantı koparsa satır ve IOC'leri (wget URL) log'a düşmüyordu → düzeltildi
@@ -43,10 +58,15 @@ Son güncelleme: 2026-12-12. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen f
   satırın kalanı durur.
 - Yönlendirme, boru hattı ve `$(...)` içindeki çıktı tamponlanır (bash'te de dosyaya/boruya gider).
 - `Route.PENDING`: bugün LLM'e gidecek komutların işareti (ör. `systemctl status cron`, `ss -s`, `ps auxf`).
+- **M3 tasarım kuralı (SPEC 5.3.4):** `ss`, `systemctl`, `ps`, `ip`, `df`, `free`… gibi durumdan türetilen
+  programlar LLM'e serbest metin için gitmez; `ss` için en az `-tln`, `-tlnp`, `-an`, `-s` handler'da
+  karşılanacak. Bugün `pending` olan bu düzenler M3'te ilk iş handler'a alınmalı.
 
 ## Açık konular
-- `AGENTS.md`: 2026-12-12 16:49'da repoda belirdi (CLAUDE.md'nin kopyası), ajan tarafından oluşturulmadı,
-  commit'lenmedi. Erkan karar verecek.
 - systemd `Restart=` modellenmez; ölen nginx worker'ı yeniden doğmaz.
-- `ss` yalnızca `-tulpn` harfleriyle; diğer düzenler `pending`.
+- `ss` yalnızca `-tulpn` harfleriyle; diğer düzenler `pending` (M3'te handler, yukarıda).
+- `/usr/lib/modules/<sürüm>/` ve `/boot/grub/` içleri boş (yalnızca dizinler ref'ten).
+- Diğer SSH entegrasyon testleri hâlâ `wait_for_event` (5 sn) ve `connect` (10 sn) duvar saati bütçeleri
+  kullanıyor; yük altında 120 tekrarda sorun görülmedi, CI'da kırılırsa aynı yöntemle (`hp.stop()`)
+  düzeltilir.
 - Ref VM: kernel 7.0.0-48, hostname web-prod-02, web yığını kurulu; probe birimi (`mtest`) kaldırıldı.
