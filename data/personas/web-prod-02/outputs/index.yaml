@@ -10,3 +10,14 @@ lsmod: {file: lsmod.txt}
 busybox: {file: busybox.txt}
 "busybox --help": {file: busybox.txt}
 "ssh -V": {file: ssh_version.txt, stderr: true}   # ref; must agree with ssh.version
+# Web stack (ref 2026-12-12)
+"nginx -v": {file: nginx_version.txt, stderr: true}
+"nginx -V": {file: nginx_build.txt, stderr: true}
+"mysql --version": {file: mysql_version.txt}
+"mysql -V": {file: mysql_version.txt}
+"mysqld --version": {file: mysqld_version.txt}
+"mysqld -V": {file: mysqld_version.txt}
+"php-fpm8.5 -v": {file: php_fpm_version.txt}
+"php-fpm8.5 --version": {file: php_fpm_version.txt}
+"php -m": {file: php_modules.txt}
+"php8.5 -m": {file: php_modules.txt}

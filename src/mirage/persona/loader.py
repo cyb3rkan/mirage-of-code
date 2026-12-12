@@ -206,6 +206,7 @@ class ProcessFact(_Model):
     """One long-running process for ps (started at boot unless ``start_offset`` says later)."""
 
     pid: int = Field(ge=1)
+    ppid: int | None = None  # default: 1 (a service started by systemd); 0 for pid 1
     user: str
     command: str
     vsz: int = 0
@@ -310,7 +311,7 @@ class FsEntry(_Model):
     """Metadata for a path in the virtual file system (contents come from files/)."""
 
     path: str
-    type: Literal["dir", "file", "link", "char"] = "dir"
+    type: Literal["dir", "file", "link", "char", "sock"] = "dir"
     mode: str | None = None  # octal, e.g. "1777"; default 0755 dir, 0644 file, 0777 link
     owner: str = "root"
     group: str = "root"

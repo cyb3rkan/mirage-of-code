@@ -20,10 +20,11 @@ from typing import Literal
 from mirage.persona import facts
 from mirage.persona.loader import Persona, as_utc
 
-Kind = Literal["file", "dir", "link", "char"]
+Kind = Literal["file", "dir", "link", "char", "sock"]
 ROOT = "/"
 PROC_DYNAMIC = ("uptime", "loadavg")
 MAX_SYMLINKS = 40  # Linux MAXSYMLINKS
+_DEFAULT_MODES = {"dir": 0o755, "file": 0o644, "link": 0o777, "char": 0o666, "sock": 0o777}
 DIR_SIZE = 4096
 
 # strerror() texts as printed by coreutils and bash on Linux.
@@ -38,6 +39,7 @@ _MESSAGES = {
     errno.ELOOP: "Too many levels of symbolic links",
     errno.EINVAL: "Invalid argument",
     errno.EPERM: "Operation not permitted",
+    errno.ENXIO: "No such device or address",
 }
 
 
@@ -171,7 +173,7 @@ class BaseFS:
         for entry in persona.filesystem.entries:
             ensure_dirs(entry.path)
             existing = nodes.get(entry.path)
-            default_mode = {"dir": 0o755, "file": 0o644, "link": 0o777, "char": 0o666}[entry.type]
+            default_mode = _DEFAULT_MODES[entry.type]
             nodes[entry.path] = Node(
                 kind=entry.type,
                 mode=int(entry.mode, 8) if entry.mode else default_mode,
@@ -368,6 +370,8 @@ class SessionFS:
             raise FSError(errno.EACCES, path)
         if node.kind == "char":
             return  # /dev/null and friends swallow writes
+        if node.kind == "sock":
+            raise FSError(errno.ENXIO, path)  # a socket cannot be opened
         new = node.data + data if append else data
         self._put(physical, replace(node, data=new, size=None, mtime=self._clock()))
 

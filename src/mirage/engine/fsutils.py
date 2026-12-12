@@ -89,7 +89,7 @@ class Entry:
 
 
 def mode_string(node: Node) -> str:
-    kind = {"dir": "d", "link": "l", "file": "-", "char": "c"}[node.kind]
+    kind = {"dir": "d", "link": "l", "file": "-", "char": "c", "sock": "s"}[node.kind]
     m = node.mode
     chars = []
     for shift, special, special_char in ((6, 0o4000, "s"), (3, 0o2000, "s"), (0, 0o1000, "t")):
@@ -126,6 +126,8 @@ def color_of(node: Node | None, name: str, *, dangling: bool = False) -> str | N
         return "40;31;01" if dangling else "01;36"
     if node.kind == "char":
         return "40;33;01"
+    if node.kind == "sock":
+        return "01;35"
     if node.is_dir:
         sticky, other_w = node.mode & 0o1000, node.mode & 0o002
         if sticky and other_w:
@@ -173,6 +175,8 @@ def _indicator(node: Node | None) -> str:
         return "/"
     if node.is_link:
         return "@"
+    if node.kind == "sock":
+        return "="
     if node.mode & 0o111:
         return "*"
     return ""
@@ -431,6 +435,8 @@ def cat(state: ShellState, argv: list[str], out: Out) -> int:
                 raise FSError(errno.EISDIR, operand)
             if not SessionFS.allowed(node, state.uid, state.gids, 4):
                 raise FSError(errno.EACCES, operand)
+            if node.kind == "sock":
+                raise FSError(errno.ENXIO, operand)  # open(2) on a unix socket (ref)
         except FSError as exc:
             out.err(f"cat: {operand}: {exc.message}\n")
             status = 1

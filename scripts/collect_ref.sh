@@ -194,6 +194,42 @@ run dpkg_web "dpkg-query -W -f='\${Package} \${Version}\n' 'nginx*' 'mysql-*' 'p
 run getent_web 'getent passwd www-data mysql; getent group www-data mysql'
 run systemctl_running 'systemctl list-units --type=service --state=running --no-pager'
 
+# Shell builtins (test, [, umask) and util-linux kill: texts of bash -c and of the shell.
+# bash -c CASE: stdout+stderr and $? of each case, one block per case.
+probe() {
+  local name=$1 case
+  shift
+  for case in "$@"; do
+    printf '$ %s\n' "$case"
+    bash -c "$case" 2>&1 < /dev/null
+    printf 'st=%s\n' "$?"
+  done > "$OUT/cmd/$name.out"
+  printf '%s\t%s\t%s\n' "$name" 0 "probe ($#)" >> "$MANIFEST"
+}
+probe test_errors '[ 1' '[ -f' '[ 1 -eq a ]' '[ a = ]' '[ a b c ]' '[ -q a ]' '[ ( ]' \
+  'test 1 -lt' 'test a -nt' '[ 1 2 ]' '[ ! ]' '[ -n ]' 'test' '[ ]' '[ a -a ]' \
+  '[ 99999999999999999999 -gt 1 ]' '[ 1 -eq 1' 'test 1 ]' '[ a -o ]' '[ ! -f ]' '[[ 1' \
+  '[ "" ]' '[ a ]' '[ -1 -lt 2 ]' '[ " 3 " -eq 3 ]' '[ 3x -eq 3 ]' '[ 0x10 -eq 16 ]' 'test --help' '[ --help ]' '[ --version ]'
+probe test_files '[ -e /etc ]' '[ -d /etc/passwd ]' '[ -f /etc/passwd ]' '[ -r /etc/shadow ]' \
+  '[ -w /etc/passwd ]' '[ -x /usr/bin/ls ]' '[ -s /etc/hostname ]' '[ -L /bin ]' '[ -h /bin ]' \
+  '[ -u /usr/bin/sudo ]' '[ -k /tmp ]' '[ -O /tmp ]' '[ -G ~ ]' '[ -O ~ ]' '[ /etc -ef /etc/ ]' \
+  '[ /etc/passwd -nt /etc/hostname ]' '[ abc \< abd ]' '[ 1 -eq 01 ]' '[ -z "" ]' '[ a == a ]' \
+  '[ -v PATH ]' '[ -o emacs ]' '[ -t 0 ]' '[ -p /nope ]' '[ -S /run/systemd/notify ]' '[ -c /dev/null ]' \
+  '[ -b /dev/sda ]' '[ -x /root ]' '[ -r /root/.bashrc ]' '[ ! -e /nope ] && echo ok' \
+  '[ a = a -a b = c ]' '[ \( a = a \) -o b = c ]' 'test -d /tmp && echo dir'
+run umask_probe 'umask; umask -S; umask -p; (umask 077; umask; umask -S); (umask u=rwx,g=rx,o=; umask); umask 999; echo $?; umask -x; echo $?; umask a+q; echo $?; umask 1 2; echo $?; touch '"$SCRATCH"'/u; mkdir '"$SCRATCH"'/ud; stat -c "%a %n" '"$SCRATCH"'/u '"$SCRATCH"'/ud'
+run umask_login 'grep -n "umask\|USERGROUPS_ENAB\|UMASK" /etc/login.defs /etc/pam.d/common-session /etc/profile 2>/dev/null'
+run kill_bin 'stat -c "%n|%s|%a|%U|%G|%y" /usr/bin/kill; ls -l /usr/bin/kill; readlink -f /usr/bin/kill; /usr/bin/kill -V; /usr/bin/kill; echo "st=$?"; /usr/bin/kill -l | head -3; /usr/bin/kill -L | head -3; /usr/bin/kill -0 999999; echo "st=$?"; /usr/bin/kill -0 abc; echo "st=$?"; /usr/bin/kill -FOO 1; echo "st=$?"; /usr/bin/kill --nope; echo "st=$?"'
+run kill_help '/usr/bin/kill --help'
+run type_builtins 'type test [ umask kill; type -a kill test'
+
+# systemd states for derived systemctl/ss output (read-only: inactive/failed units of ref).
+run systemctl_states 'systemctl status apt-daily.service --no-pager; echo "st=$?"; systemctl status nope.service --no-pager; echo "st=$?"; systemctl is-active nginx mysql php8.5-fpm nope; echo "st=$?"; systemctl is-enabled nginx; systemctl is-failed nginx; echo "st=$?"; systemctl --failed --no-pager; systemctl list-units --type=service --all --no-pager | head -5'
+run systemctl_status_all 'for u in nginx mysql php8.5-fpm ssh cron; do systemctl status $u --no-pager -n 0; echo "st=$?"; done'
+run systemctl_show_web 'systemctl show nginx mysql php8.5-fpm -p Id,Restart,KillMode,KillSignal,SuccessExitStatus,Type,MainPID,ExecMainStartTimestamp,FragmentPath,UnitFileState,UnitFilePreset,Description'
+run ss_variants 'ss -tulpn; ss -tlnp; ss -lnt; ss -ltn4; ss -s; ss -antp | head; netstat -tlnp; netstat -antp | head'
+run ls_la_www 'ls -la /var/www/html /run/php /run/mysqld /var/log/nginx /var/log/mysql 2>&1'
+
 # --- files ------------------------------------------------------------------------------
 for f in /etc/passwd /etc/group /etc/os-release /etc/hosts /etc/hostname /etc/crontab \
          /etc/issue /etc/issue.net /etc/lsb-release /etc/motd /etc/timezone /etc/resolv.conf \

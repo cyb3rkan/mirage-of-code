@@ -105,13 +105,16 @@ processes:
   - {pid: 1036, user: root, command: /usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal, vsz: 126116, rss: 32964, stat: Ssl}
   - {pid: 1041, user: _chrony, command: /usr/sbin/chronyd -n -F 1, vsz: 12096, rss: 2404, stat: S}
   - {pid: 1088, user: root, command: /usr/sbin/qemu-ga, vsz: 162968, rss: 3980, stat: Ssl}
-  - {pid: 1102, user: mysql, command: /usr/sbin/mysqld, vsz: 2416312, rss: 412860, stat: Ssl, cpu_time: "3:41"}
+  - {pid: 1095, user: root, command: "php-fpm: master process (/etc/php/8.5/fpm/php-fpm.conf)", vsz: 178404, rss: 22620, cpu_time: "0:04"}
+  - {pid: 1102, user: mysql, command: /usr/sbin/mysqld, vsz: 967212, rss: 526116, stat: Ssl, cpu_time: "3:41"}
+  - {pid: 1180, ppid: 1095, user: www-data, command: "php-fpm: pool www", vsz: 179064, rss: 9112, stat: S}
+  - {pid: 1181, ppid: 1095, user: www-data, command: "php-fpm: pool www", vsz: 179064, rss: 9112, stat: S}
   - {pid: 1236, user: root, command: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", vsz: 10744, rss: 7840}
-  - {pid: 1251, user: root, command: "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;", vsz: 11160, rss: 2148}
-  - {pid: 1252, user: www-data, command: "nginx: worker process", vsz: 12988, rss: 5212, stat: S, cpu_time: "0:12"}
-  - {pid: 1253, user: www-data, command: "nginx: worker process", vsz: 12988, rss: 5076, stat: S, cpu_time: "0:09"}
-  - {pid: 1254, user: www-data, command: "nginx: worker process", vsz: 12988, rss: 4956, stat: S, cpu_time: "0:08"}
-  - {pid: 1255, user: www-data, command: "nginx: worker process", vsz: 12988, rss: 4880, stat: S, cpu_time: "0:07"}
+  - {pid: 1251, user: root, command: "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;", vsz: 14872, rss: 2316}
+  - {pid: 1252, ppid: 1251, user: www-data, command: "nginx: worker process", vsz: 16920, rss: 5312, stat: S, cpu_time: "0:12"}
+  - {pid: 1253, ppid: 1251, user: www-data, command: "nginx: worker process", vsz: 16920, rss: 5176, stat: S, cpu_time: "0:09"}
+  - {pid: 1254, ppid: 1251, user: www-data, command: "nginx: worker process", vsz: 16920, rss: 5056, stat: S, cpu_time: "0:08"}
+  - {pid: 1255, ppid: 1251, user: www-data, command: "nginx: worker process", vsz: 16920, rss: 4980, stat: S, cpu_time: "0:07"}
   - {pid: 1310, user: root, command: "/usr/sbin/agetty -o -- \\u --noreset --noclear --keep-baud 115200,57600,38400,9600 - vt220", vsz: 6492, rss: 2068, stat: Ss+, tty: ttyS0}
   - {pid: 1312, user: root, command: /usr/sbin/agetty --noreset --noclear --issue-file=/etc/issue:/etc/issue.d:/run/issue.d:/usr/lib/issue.d - linux, vsz: 8488, rss: 2908, stat: Ss+, tty: tty1}
 
@@ -121,12 +124,14 @@ versions:   # ref (package versions in docs/fingerprint.md)
   wget: "GNU Wget 1.25.0 built on linux-gnu."
   curl: "curl 8.18.0 (x86_64-pc-linux-gnu) libcurl/8.18.0 OpenSSL/3.5.5 zlib/1.3.1 brotli/1.2.0 zstd/1.5.7 libidn2/2.3.8 libpsl/0.21.2 libssh2/1.11.1 nghttp2/1.68.0 librtmp/2.3 mit-krb5/1.22.1 OpenLDAP/2.6.10"
   busybox: "BusyBox v1.37.0 (Ubuntu 1:1.37.0-7ubuntu1) multi-call binary."
+  php: |-
+    PHP 8.5.4 (cli) (built: Dec  6 2026 23:31:12) (NTS)
+    Copyright (c) The PHP Group
+    Built by Ubuntu
+    Zend Engine v4.5.4, Copyright (c) Zend Technologies
+        with Zend OPcache v8.5.4, Copyright (c), by Zend Technologies
 
 command_not_found:   # ref, Ubuntu's command-not-found handler (interactive shells)
-  php: |
-    Command 'php' not found, but can be installed with:
-    sudo apt install php8.5-cli  # version 8.5.4-0ubuntu1.1, or
-    sudo apt install php-cli     # version 2:8.5+99ubuntu1
   node: |
     Command 'node' not found, but can be installed with:
     sudo apt install nodejs
@@ -165,7 +170,7 @@ users:
   - {name: landscape, uid: 103, gid: 106, gecos: "", home: /var/lib/landscape, shell: /usr/sbin/nologin, shadow: "!"}
   - {name: fwupd-refresh, uid: 984, gid: 984, gecos: "Firmware update daemon", home: /var/lib/fwupd, shell: /usr/sbin/nologin, shadow: "!*"}
   - {name: sshd, uid: 983, gid: 65534, gecos: "sshd user", home: /run/sshd, shell: /usr/sbin/nologin, shadow: "!*"}
-  - {name: mysql, uid: 104, gid: 107, gecos: "MySQL Server,,,", home: /nonexistent, shell: /bin/false, shadow: "!"}
+  - {name: mysql, uid: 104, gid: 107, gecos: "MySQL Server", home: /nonexistent, shell: /bin/false, shadow: "!"}
   - {name: deploy, uid: 1000, gid: 1000, gecos: "deploy", home: /home/deploy, shell: /bin/bash, shadow: "$y$j9T$7aXcPq2LmV9sKd4Tn1Rw0.$Gh5Jk8Lm1Np3Qr6St9Uv2Wx4Yz7Ab0Cd3Ef5Gh8Ij1"}
 
 groups:
@@ -371,10 +376,13 @@ filesystem:
     - {path: /usr/sbin/rsyslogd, type: file, mode: "0755", size: 821104, mtime: 2026-01-22T11:40:00Z}
     - {path: /usr/share/unattended-upgrades/unattended-upgrade-shutdown, type: file, mode: "0755", size: 12871, mtime: 2026-04-02T08:55:00Z}
     - {path: /usr/sbin/qemu-ga, type: file, mode: "0755", size: 609280, mtime: 2026-06-30T15:20:00Z}
-    - {path: /usr/sbin/mysqld, type: file, mode: "0755", size: 66519744, mtime: 2026-10-21T07:48:00Z}
-    - {path: /usr/bin/mysql, type: file, mode: "0755", size: 7920432, mtime: 2026-10-21T07:48:00Z}
+    - {path: /usr/sbin/mysqld, type: file, mode: "0755", size: 62348352, mtime: 2026-11-30T16:21:09Z}
+    - {path: /usr/bin/mysql, type: file, mode: "0755", size: 6956112, mtime: 2026-11-30T16:21:09Z}
     - {path: /usr/sbin/sshd, type: file, mode: "0755", size: 1083448, mtime: 2026-10-08T16:36:00Z}
-    - {path: /usr/sbin/nginx, type: file, mode: "0755", size: 1395088, mtime: 2026-06-11T12:30:00Z}
+    - {path: /usr/sbin/nginx, type: file, mode: "0755", size: 1603320, mtime: 2026-11-19T13:43:18Z}
+    - {path: /usr/bin/php8.5, type: file, mode: "0755", size: 12187272, mtime: 2026-12-06T23:31:12Z}
+    - {path: /usr/bin/php, type: link, target: /etc/alternatives/php, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/alternatives/php, type: link, target: /usr/bin/php8.5, mtime: 2026-12-06T23:31:12Z}
     - {path: /usr/sbin/agetty, type: file, mode: "0755", size: 68000, mtime: 2026-08-19T14:23:00Z}
     - {path: /usr/sbin/lsmod, type: link, target: ../bin/kmod, mtime: 2026-01-30T10:00:00Z}
     - {path: /usr/bin/kmod, type: file, mode: "0755", size: 175488, mtime: 2026-01-30T10:00:00Z}
@@ -384,6 +392,138 @@ filesystem:
     - {path: /var/lib/mysql, mode: "0700", owner: mysql, group: mysql, mtime: 2026-12-10T19:45:00Z}
     - {path: /etc/shadow, type: file, mode: "0640", group: shadow, mtime: 2026-11-28T00:15:00Z}
     - {path: /etc/gshadow, type: file, mode: "0640", group: shadow, mtime: 2026-11-28T00:15:00Z}
+    # Web stack (ref-ubuntu 2026-12-12: nginx 1.28.3, MySQL 8.4.13, PHP 8.5.4 FPM): stock
+    # files, modes and package mtimes from ref; install times moved to provisioning.
+    - {path: /etc/nginx, mtime: 2026-11-28T00:12:34Z}
+    - {path: /etc/nginx/uwsgi_params, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/nginx/proxy_params, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/nginx/koi-utf, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/nginx/fastcgi_params, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/nginx/sites-available, mtime: 2026-11-28T00:12:34Z}
+    - {path: /etc/nginx/sites-available/default, type: file, mtime: 2026-11-28T01:02:00Z}
+    - {path: /etc/nginx/sites-enabled, mtime: 2026-11-28T00:12:34Z}
+    - {path: /etc/nginx/sites-enabled/default, type: link, target: /etc/nginx/sites-available/default, mtime: 2026-11-28T00:12:34Z}
+    - {path: /etc/nginx/nginx.conf, type: file, mtime: 2026-03-27T21:03:50Z}
+    - {path: /etc/nginx/modules-enabled, mtime: 2026-11-19T13:43:18Z}
+    - {path: /etc/nginx/snippets, mtime: 2026-11-28T00:12:34Z}
+    - {path: /etc/nginx/snippets/fastcgi-php.conf, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/nginx/snippets/snakeoil.conf, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/nginx/win-utf, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/nginx/conf.d, mtime: 2026-11-19T13:43:18Z}
+    - {path: /etc/nginx/mime.types, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/nginx/modules-available, mtime: 2026-11-19T13:43:18Z}
+    - {path: /etc/nginx/scgi_params, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/nginx/fastcgi.conf, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/nginx/koi-win, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /etc/mysql, mtime: 2026-11-28T00:12:42Z}
+    - {path: /etc/mysql/debian.cnf, type: file, mode: "0600", mtime: 2026-11-28T00:12:42Z}
+    - {path: /etc/mysql/mysql.cnf, type: file, mtime: 2025-05-07T18:28:36Z}
+    - {path: /etc/mysql/my.cnf.fallback, type: file, mtime: 2024-06-04T19:34:29Z}
+    - {path: /etc/mysql/debian-start, type: file, mode: "0755", mtime: 2026-11-30T16:21:09Z}
+    - {path: /etc/mysql/conf.d, mtime: 2026-11-28T00:12:32Z}
+    - {path: /etc/mysql/conf.d/mysql.cnf, type: file, mtime: 2024-06-04T19:34:29Z}
+    - {path: /etc/mysql/conf.d/mysqldump.cnf, type: file, mtime: 2024-06-04T19:34:29Z}
+    - {path: /etc/mysql/mysql.conf.d, mtime: 2026-11-28T00:12:42Z}
+    - {path: /etc/mysql/mysql.conf.d/mysqld.cnf, type: file, mtime: 2025-05-07T18:28:36Z}
+    - {path: /etc/mysql/mysql.conf.d/mysql.cnf, type: file, mtime: 2025-05-07T18:28:36Z}
+    - {path: /etc/mysql/my.cnf, type: link, target: /etc/alternatives/my.cnf, mtime: 2024-06-04T19:34:29Z}
+    - {path: /etc/php, mtime: 2026-11-28T00:12:33Z}
+    - {path: /etc/php/8.5, mtime: 2026-11-28T00:12:33Z}
+    - {path: /etc/php/8.5/fpm, mtime: 2026-11-28T00:12:41Z}
+    - {path: /etc/php/8.5/fpm/pool.d, mtime: 2026-11-28T00:12:41Z}
+    - {path: /etc/php/8.5/fpm/pool.d/www.conf, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/fpm/php-fpm.conf, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/fpm/conf.d, mtime: 2026-11-28T00:12:40Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-sysvmsg.ini, type: link, target: /etc/php/8.5/mods-available/sysvmsg.ini, mtime: 2026-11-28T00:12:37Z}
+    - {path: /etc/php/8.5/fpm/conf.d/10-mysqlnd.ini, type: link, target: /etc/php/8.5/mods-available/mysqlnd.ini, mtime: 2026-11-28T00:12:39Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-tokenizer.ini, type: link, target: /etc/php/8.5/mods-available/tokenizer.ini, mtime: 2026-11-28T00:12:38Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-sysvshm.ini, type: link, target: /etc/php/8.5/mods-available/sysvshm.ini, mtime: 2026-11-28T00:12:38Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-fileinfo.ini, type: link, target: /etc/php/8.5/mods-available/fileinfo.ini, mtime: 2026-11-28T00:12:35Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-iconv.ini, type: link, target: /etc/php/8.5/mods-available/iconv.ini, mtime: 2026-11-28T00:12:36Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-posix.ini, type: link, target: /etc/php/8.5/mods-available/posix.ini, mtime: 2026-11-28T00:12:37Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-shmop.ini, type: link, target: /etc/php/8.5/mods-available/shmop.ini, mtime: 2026-11-28T00:12:37Z}
+    - {path: /etc/php/8.5/fpm/conf.d/10-pdo.ini, type: link, target: /etc/php/8.5/mods-available/pdo.ini, mtime: 2026-11-28T00:12:36Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-ffi.ini, type: link, target: /etc/php/8.5/mods-available/ffi.ini, mtime: 2026-11-28T00:12:36Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-readline.ini, type: link, target: /etc/php/8.5/mods-available/readline.ini, mtime: 2026-11-28T00:12:40Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-sysvsem.ini, type: link, target: /etc/php/8.5/mods-available/sysvsem.ini, mtime: 2026-11-28T00:12:38Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-mysqli.ini, type: link, target: /etc/php/8.5/mods-available/mysqli.ini, mtime: 2026-11-28T00:12:40Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-gettext.ini, type: link, target: /etc/php/8.5/mods-available/gettext.ini, mtime: 2026-11-28T00:12:36Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-ctype.ini, type: link, target: /etc/php/8.5/mods-available/ctype.ini, mtime: 2026-11-28T00:12:35Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-phar.ini, type: link, target: /etc/php/8.5/mods-available/phar.ini, mtime: 2026-11-28T00:12:37Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-sockets.ini, type: link, target: /etc/php/8.5/mods-available/sockets.ini, mtime: 2026-11-28T00:12:37Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-ftp.ini, type: link, target: /etc/php/8.5/mods-available/ftp.ini, mtime: 2026-11-28T00:12:36Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-calendar.ini, type: link, target: /etc/php/8.5/mods-available/calendar.ini, mtime: 2026-11-28T00:12:35Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-exif.ini, type: link, target: /etc/php/8.5/mods-available/exif.ini, mtime: 2026-11-28T00:12:35Z}
+    - {path: /etc/php/8.5/fpm/conf.d/20-pdo_mysql.ini, type: link, target: /etc/php/8.5/mods-available/pdo_mysql.ini, mtime: 2026-11-28T00:12:40Z}
+    - {path: /etc/php/8.5/fpm/php.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/cli, mtime: 2026-11-28T00:12:40Z}
+    - {path: /etc/php/8.5/cli/conf.d, mtime: 2026-11-28T00:12:40Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-sysvmsg.ini, type: link, target: /etc/php/8.5/mods-available/sysvmsg.ini, mtime: 2026-11-28T00:12:37Z}
+    - {path: /etc/php/8.5/cli/conf.d/10-mysqlnd.ini, type: link, target: /etc/php/8.5/mods-available/mysqlnd.ini, mtime: 2026-11-28T00:12:39Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-tokenizer.ini, type: link, target: /etc/php/8.5/mods-available/tokenizer.ini, mtime: 2026-11-28T00:12:38Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-sysvshm.ini, type: link, target: /etc/php/8.5/mods-available/sysvshm.ini, mtime: 2026-11-28T00:12:38Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-fileinfo.ini, type: link, target: /etc/php/8.5/mods-available/fileinfo.ini, mtime: 2026-11-28T00:12:35Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-iconv.ini, type: link, target: /etc/php/8.5/mods-available/iconv.ini, mtime: 2026-11-28T00:12:36Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-posix.ini, type: link, target: /etc/php/8.5/mods-available/posix.ini, mtime: 2026-11-28T00:12:37Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-shmop.ini, type: link, target: /etc/php/8.5/mods-available/shmop.ini, mtime: 2026-11-28T00:12:37Z}
+    - {path: /etc/php/8.5/cli/conf.d/10-pdo.ini, type: link, target: /etc/php/8.5/mods-available/pdo.ini, mtime: 2026-11-28T00:12:36Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-ffi.ini, type: link, target: /etc/php/8.5/mods-available/ffi.ini, mtime: 2026-11-28T00:12:36Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-readline.ini, type: link, target: /etc/php/8.5/mods-available/readline.ini, mtime: 2026-11-28T00:12:40Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-sysvsem.ini, type: link, target: /etc/php/8.5/mods-available/sysvsem.ini, mtime: 2026-11-28T00:12:38Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-mysqli.ini, type: link, target: /etc/php/8.5/mods-available/mysqli.ini, mtime: 2026-11-28T00:12:40Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-gettext.ini, type: link, target: /etc/php/8.5/mods-available/gettext.ini, mtime: 2026-11-28T00:12:36Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-ctype.ini, type: link, target: /etc/php/8.5/mods-available/ctype.ini, mtime: 2026-11-28T00:12:35Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-phar.ini, type: link, target: /etc/php/8.5/mods-available/phar.ini, mtime: 2026-11-28T00:12:37Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-sockets.ini, type: link, target: /etc/php/8.5/mods-available/sockets.ini, mtime: 2026-11-28T00:12:37Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-ftp.ini, type: link, target: /etc/php/8.5/mods-available/ftp.ini, mtime: 2026-11-28T00:12:36Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-calendar.ini, type: link, target: /etc/php/8.5/mods-available/calendar.ini, mtime: 2026-11-28T00:12:35Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-exif.ini, type: link, target: /etc/php/8.5/mods-available/exif.ini, mtime: 2026-11-28T00:12:35Z}
+    - {path: /etc/php/8.5/cli/conf.d/20-pdo_mysql.ini, type: link, target: /etc/php/8.5/mods-available/pdo_mysql.ini, mtime: 2026-11-28T00:12:40Z}
+    - {path: /etc/php/8.5/cli/php.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available, mtime: 2026-11-28T00:12:40Z}
+    - {path: /etc/php/8.5/mods-available/sysvmsg.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/pdo.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/tokenizer.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/sysvshm.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/mysqli.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/posix.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/sockets.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/sysvsem.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/fileinfo.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/readline.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/iconv.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/ctype.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/phar.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/pdo_mysql.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/shmop.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/gettext.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/exif.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/ftp.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/ffi.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/mysqlnd.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /etc/php/8.5/mods-available/calendar.ini, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /var/www/html/index.nginx-debian.html, type: file, mtime: 2026-11-28T00:12:34Z}
+    - {path: /run/php, owner: www-data, group: www-data, mtime: 2026-12-10T19:45:24Z}
+    - {path: /run/php/php-fpm.sock, type: link, target: /etc/alternatives/php-fpm.sock, mtime: 2026-12-10T19:45:24Z}
+    - {path: /run/php/php8.5-fpm.sock, type: sock, mode: "0660", owner: www-data, group: www-data, mtime: 2026-12-10T19:45:24Z}
+    - {path: /run/mysqld, owner: mysql, group: mysql, mtime: 2026-12-10T19:45:24Z}
+    - {path: /run/mysqld/mysqld.sock, type: sock, owner: mysql, group: mysql, mtime: 2026-12-10T19:45:24Z}
+    - {path: /run/mysqld/mysqlx.sock, type: sock, owner: mysql, group: mysql, mtime: 2026-12-10T19:45:24Z}
+    - {path: /var/log/nginx, group: adm, mtime: 2026-12-10T19:45:34Z}
+    - {path: /var/log/mysql, mode: "0750", owner: mysql, group: adm, mtime: 2026-12-10T19:45:42Z}
+    - {path: /etc/alternatives/my.cnf, type: link, target: /etc/mysql/mysql.cnf, mtime: 2026-11-28T00:12:42Z}
+    - {path: /etc/alternatives/php-fpm.sock, type: link, target: /run/php/php8.5-fpm.sock, mtime: 2026-11-28T00:12:24Z}
+    - {path: /etc/alternatives/php, type: link, target: /usr/bin/php8.5, mtime: 2026-12-06T23:31:12Z}
+    - {path: /usr/sbin/php-fpm8.5, type: file, size: 12163072, mode: "0755", mtime: 2026-12-06T23:31:12Z}
+    - {path: /usr/lib/systemd/system/nginx.service, type: file, mtime: 2026-03-27T14:26:06Z}
+    - {path: /usr/lib/systemd/system/mysql.service, type: file, mtime: 2025-05-07T18:28:36Z}
+    - {path: /usr/lib/systemd/system/php8.5-fpm.service, type: file, mtime: 2026-12-06T23:31:12Z}
+    - {path: /run/php/php8.5-fpm.pid, type: file, mtime: 2026-12-10T19:45:24Z}
+    - {path: /run/mysqld/mysqld.sock.lock, type: file, mode: "0600", owner: mysql, group: mysql, mtime: 2026-12-10T19:45:24Z}
+    - {path: /run/mysqld/mysqlx.sock.lock, type: file, mode: "0600", owner: mysql, group: mysql, mtime: 2026-12-10T19:45:24Z}
+    - {path: /var/log/nginx/access.log, type: file, mode: "0640", owner: www-data, group: adm, mtime: 2026-12-10T19:45:34Z}
+    - {path: /var/log/nginx/error.log, type: file, mode: "0640", owner: www-data, group: adm, mtime: 2026-12-10T19:45:38Z}
+    - {path: /var/log/mysql/error.log, type: file, mode: "0640", owner: mysql, group: adm, mtime: 2026-12-10T19:45:24Z}
     - {path: /var/www/html/config.php, type: file, mode: "0640", owner: www-data, group: www-data, mtime: 2026-12-02T16:20:00Z}
     - {path: /etc/os-release, type: link, target: ../usr/lib/os-release, mtime: 2026-08-26T04:45:00Z}
     - {path: /etc/resolv.conf, type: link, target: ../run/systemd/resolve/stub-resolv.conf, mtime: 2026-08-26T04:46:00Z}

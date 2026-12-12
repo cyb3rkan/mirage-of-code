@@ -21,6 +21,7 @@
   netplan-configure.service                      loaded active exited  Netplan Backend Configuration
   networkd-dispatcher.service                    loaded active running Dispatcher daemon for systemd-networkd
   nginx.service                                  loaded active running A high performance web server and a reverse proxy server
+  php8.5-fpm.service                             loaded active running The PHP 8.5 FastCGI Process Manager
   polkit.service                                 loaded active running Authorization Manager
   qemu-guest-agent.service                       loaded active running QEMU Guest Agent
   rsyslog.service                                loaded active running System Logging Service
@@ -62,5 +63,5 @@ Legend: LOAD   → Reflects whether the unit definition was properly loaded.
         ACTIVE → The high-level unit activation state, i.e. generalization of SUB.
         SUB    → The low-level unit activation state, values depend on unit type.
 
-58 loaded units listed. Pass --all to see loaded but inactive units, too.
+59 loaded units listed. Pass --all to see loaded but inactive units, too.
 To show all installed unit files use 'systemctl list-unit-files'.

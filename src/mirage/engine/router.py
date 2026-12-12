@@ -87,6 +87,7 @@ PROGRAMS: dict[str, tuple[Program, Route]] = {
     "pgrep": (programs.pgrep, Route.HANDLER),
     "pkill": (programs.pkill, Route.HANDLER),
     "python3.14": (programs.python3, Route.BLOCKED),
+    "php8.5": (programs.php, Route.BLOCKED),
     "wget": (programs.wget, Route.HANDLER),
     "which.debianutils": (programs.which, Route.HANDLER),
     # persona handlers

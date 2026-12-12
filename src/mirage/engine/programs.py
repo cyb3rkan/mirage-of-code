@@ -314,12 +314,36 @@ def perl(state: ShellState, argv: list[str], out: Out) -> int:
     return 0
 
 
-def _script_exists(state: ShellState, path: str, out: Out, missing: str) -> int:
+def php(state: ShellState, argv: list[str], out: Out) -> int:
+    """PHP CLI: never runs code (-r, stdin and scripts succeed silently; texts: ref)."""
+    it = iter(argv)
+    for arg in it:
+        if arg in ("-v", "--version"):
+            out.out(state.persona.versions.get("php", "PHP 8") + "\n")
+            return 0
+        if arg in ("-r", "-R", "-B", "-E", "-a"):
+            return 0
+        if arg in ("-f", "-F"):
+            script = next(it, None)
+            if script is None:
+                raise Unhandled
+            return _script_exists(state, script, out, f"Could not open input file: {script}\n", 1)
+        if arg in ("-h", "-i", "-l", "-s", "-w", "-S", "-t", "-c", "-d", "--ini"):
+            raise Unhandled  # help, phpinfo, lint ... : not modelled
+        if arg == "--":
+            break
+        if arg.startswith("-"):
+            raise Unhandled  # usage + "Error in argument ...": not modelled
+        return _script_exists(state, arg, out, f"Could not open input file: {arg}\n", 1)
+    return 0
+
+
+def _script_exists(state: ShellState, path: str, out: Out, missing: str, status: int = 2) -> int:
     try:
         state.fs.lookup(normalize(path, state.cwd))
     except FSError:
         out.err(missing)
-        return 2
+        return status
     return 0
 
 

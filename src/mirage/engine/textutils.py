@@ -45,6 +45,9 @@ def read_input(state: ShellState, prog: str, operand: str, out: Out) -> str | No
         if not SessionFS.allowed(node, state.uid, state.gids, 4):
             out.err(_open_error(prog, operand, "Permission denied"))
             return None
+        if node.kind == "sock":  # open(2) on a unix socket (ref: cat)
+            out.err(_open_error(prog, operand, "No such device or address"))
+            return None
     except FSError as exc:
         out.err(_open_error(prog, operand, exc.message))
         return None

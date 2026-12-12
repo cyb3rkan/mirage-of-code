@@ -192,9 +192,7 @@ def process_table(state: ShellState, self_args: str) -> list[Proc]:
 
 
 def _from_fact(fact: ProcessFact, boot: float) -> Proc:
-    ppid = 0 if fact.pid == 1 else 1
-    if fact.command.startswith("nginx: worker"):
-        ppid = 1251
+    ppid = fact.ppid if fact.ppid is not None else (0 if fact.pid == 1 else 1)
     return Proc(
         fact.pid,
         ppid,
