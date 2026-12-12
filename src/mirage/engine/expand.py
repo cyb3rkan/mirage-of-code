@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import fnmatch
 import re
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
 from mirage.engine.lexer import GLOB_CHARS, CmdSub, Lit, Param, Tilde, Word
@@ -18,7 +18,7 @@ from mirage.engine.vfs import FSError, SessionFS, join
 
 _IFS_RE = re.compile(r"[ \t\n]+")
 
-Capture = Callable[[str], str]  # runs a command substitution, returns its stdout
+Capture = Callable[[str], Awaitable[str]]  # runs a command substitution, returns its stdout
 
 
 @dataclass(frozen=True, slots=True)
@@ -78,7 +78,7 @@ class Expander:
         user = self.state.persona.user(part.user)
         return user.home if user else "~" + part.user
 
-    def segments(self, word: Word) -> list[_Seg]:
+    async def segments(self, word: Word) -> list[_Seg]:
         segs: list[_Seg] = []
         for part in word.parts:
             if isinstance(part, Lit):
@@ -88,19 +88,19 @@ class Expander:
             elif isinstance(part, Param):
                 segs.append(_Seg(self.param(part), not part.quoted, not part.quoted))
             elif isinstance(part, CmdSub):
-                text = self.capture(part.source).rstrip("\n")
+                text = (await self.capture(part.source)).rstrip("\n")
                 segs.append(_Seg(text, not part.quoted, not part.quoted))
         return segs
 
-    def string(self, word: Word) -> str:
+    async def string(self, word: Word) -> str:
         """Expand without splitting or globbing (assignments, redirect targets)."""
-        return "".join(seg.text for seg in self.segments(word))
+        return "".join(seg.text for seg in await self.segments(word))
 
-    def fields(self, word: Word) -> list[str]:
+    async def fields(self, word: Word) -> list[str]:
         fields: list[list[_Seg]] = []
         current: list[_Seg] = []
         exists = False
-        for seg in self.segments(word):
+        for seg in await self.segments(word):
             if not seg.split:
                 current.append(seg)
                 exists = exists or seg.text != "" or not seg.glob
@@ -125,10 +125,10 @@ class Expander:
                 result.append(text)
         return result
 
-    def words(self, words: list[Word]) -> list[str]:
+    async def words(self, words: list[Word]) -> list[str]:
         argv: list[str] = []
         for word in words:
-            argv.extend(self.fields(word))
+            argv.extend(await self.fields(word))
         return argv
 
 

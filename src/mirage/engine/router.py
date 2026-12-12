@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import contextlib
 import errno
+import inspect
 import itertools
 import logging
 import math
@@ -20,7 +21,7 @@ import re
 import secrets
 import time
 import uuid
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
@@ -39,7 +40,18 @@ from mirage.engine.state import (
     initial_env,
 )
 from mirage.engine.vfs import BaseFS, FSError, SessionFS, join, name_of, normalize
-from mirage.models import DELAY, STDERR, STDOUT, CommandResult, EventId, Route, ShellContext
+from mirage.models import (
+    DELAY,
+    RAW,
+    STDERR,
+    STDOUT,
+    CommandResult,
+    EventId,
+    Interrupted,
+    Route,
+    ShellContext,
+    Sink,
+)
 from mirage.persona import facts
 from mirage.persona.loader import Persona, User
 
@@ -50,7 +62,8 @@ MAX_LOGGED_INPUT = 1024
 _ROUTE_PRIORITY = (Route.PENDING, Route.BLOCKED, Route.NOT_FOUND)
 _CLOSERS = {'"': '"', "'": "'", "`": "`", "$(": ")", "${": "}"}
 
-Program = Callable[[ShellState, list[str], Out], int]
+# A program writes to Out and returns its status; an async one may stream (M3: LLM).
+Program = Callable[[ShellState, list[str], Out], int | Awaitable[int]]
 
 # coreutils programs (resolved file in persona.coreutils.directory, by name)
 COREUTILS: dict[str, Program] = {
@@ -257,28 +270,39 @@ class EngineShell:
     def resize(self, width: int, height: int) -> None:
         self.state.width, self.state.height = width, height
 
-    async def run(self, line: str) -> CommandResult:
-        """Run one input line: a typed/pasted line (PTY), a stdin line, or an exec command."""
+    async def run(self, line: str, sink: Sink | None = None) -> CommandResult:
+        """Run one input line: a typed/pasted line (PTY), a stdin line, or an exec command.
+
+        Commands run one after the other. With a ``sink`` (the SSH session) each
+        command's output goes there as soon as the command ends, and a pause (sleep)
+        is waited out by the sink before the next command starts; if the sink raises
+        ``Interrupted`` (Ctrl+C), the rest of the line does not run ($? = 130). The
+        result holds everything that was written, for the log (and for callers
+        without a sink, like the tests).
+        """
         state = self.state
         state.events.clear()
         state.commands_run = 0
         self._routes = []
-        out = Out(tty=state.mode == "interactive")
+        self._ps0_sent = False
+        out = Out(tty=state.mode == "interactive", sink=sink)
         text = line[: self.engine.max_input_length]
         end_status: int | None = None
         end_signal: str | None = None
-        preamble = ""
+        interrupted = False
         try:
             if state.mode == "exec":
                 state.exec_command = text
-                self._run_text(text, out, start_line=1, at_eof=True)
+                await self._run_text(text, out, start_line=1, at_eof=True)
             else:
                 for raw in text.split("\n"):
                     if state.mode == "login":
                         state.line_no += 1
-                    ran = self._feed(raw.rstrip("\r"), out)
-                    if ran and state.interactive and not preamble:
-                        preamble = self.ps0()
+                    await self._feed(raw.rstrip("\r"), out)
+        except Interrupted:
+            interrupted = True
+            self._pending.clear()
+            state.last_status = 130
         except builtins.ExitShell as exc:
             end_status = exc.status
             self._pending.clear()
@@ -295,7 +319,13 @@ class EngineShell:
             self._routes.append(Route.PENDING)
         finally:
             self._reset_nesting()
-        return self._result(out, end_status, preamble, end_signal)
+        if not interrupted:
+            try:
+                await out.flush()  # the rest: syntax errors, output before exit / kill -9 $$
+            except Interrupted:
+                interrupted = True
+                state.last_status = 130
+        return self._result(out, end_status, end_signal, interrupted=interrupted)
 
     def _reset_nesting(self) -> None:
         """Back to the login shell (subshell context managers restore this too)."""
@@ -314,10 +344,15 @@ class EngineShell:
         out = Out(tty=self.state.mode == "interactive")
         self._eof_error("\n".join(self._pending), self._pending_start, out)
         self._pending.clear()
-        return self._result(out, None, "")
+        return self._result(out, None)
 
     def _result(
-        self, out: Out, end_status: int | None, preamble: str, end_signal: str | None = None
+        self,
+        out: Out,
+        end_status: int | None,
+        end_signal: str | None = None,
+        *,
+        interrupted: bool = False,
     ) -> CommandResult:
         state = self.state
         routes = self._routes
@@ -331,13 +366,13 @@ class EngineShell:
             end_session=end_status is not None,
             exit_signal=end_signal,
             continuation=bool(self._pending) and state.mode == "interactive",
-            preamble=preamble,
+            interrupted=interrupted,
             events=events,
         )
 
     # --- reading commands ---------------------------------------------------------------
 
-    def _feed(self, raw: str, out: Out) -> bool:
+    async def _feed(self, raw: str, out: Out) -> bool:
         """One physical line of an interactive/login shell. Returns True if it ran something."""
         state = self.state
         if not self._pending:
@@ -351,14 +386,23 @@ class EngineShell:
         except ShellSyntaxError as exc:
             self._pending.clear()
             self._remember(source)
+            self._ps0(out)
             self._syntax_error(exc, source, self._pending_start, out)
             return True
         self._pending.clear()
         self._remember(source)
-        self._execute(items, out, self._pending_start)
+        if items:
+            self._ps0(out)
+        await self._execute(items, out, self._pending_start)
         return bool(items)
 
-    def _run_text(self, text: str, out: Out, *, start_line: int, at_eof: bool) -> None:
+    def _ps0(self, out: Out) -> None:
+        """bash prints PS0 once a complete command was read, before running it."""
+        if self.state.interactive and not self._ps0_sent:
+            self._ps0_sent = True
+            out.write(RAW, self.ps0())
+
+    async def _run_text(self, text: str, out: Out, *, start_line: int, at_eof: bool) -> None:
         """A script (exec command, ``bash -c``, ``| sh``, ``source``): run each complete command."""
         lines = text.split("\n")
         buffer: list[str] = []
@@ -373,7 +417,7 @@ class EngineShell:
             except Incomplete as exc:
                 if exc.quote == "\\" and index == len(lines) - 1:
                     buffer[-1] = raw[:-1]  # a backslash at the very end is dropped
-                    self._run_text("\n".join(buffer), out, start_line=start, at_eof=at_eof)
+                    await self._run_text("\n".join(buffer), out, start_line=start, at_eof=at_eof)
                     return
                 continue
             except ShellSyntaxError as exc:
@@ -381,7 +425,7 @@ class EngineShell:
                 self._syntax_error(exc, source, start, out)
                 continue
             buffer = []
-            self._execute(items, out, start)
+            await self._execute(items, out, start)
         if buffer and at_eof:
             self._eof_error("\n".join(buffer), start, out)
 
@@ -456,14 +500,14 @@ class EngineShell:
 
     # --- lists and pipelines ------------------------------------------------------------
 
-    def _execute(self, items: list[AndOr], out: Out, start: int) -> None:
+    async def _execute(self, items: list[AndOr], out: Out, start: int) -> None:
         for item in items:
             if item.background:
-                self._background(item, out, start)
+                await self._background(item, out, start)
             else:
-                self._and_or(item, out, start)
+                await self._and_or(item, out, start)
 
-    def _background(self, item: AndOr, out: Out, start: int) -> None:
+    async def _background(self, item: AndOr, out: Out, start: int) -> None:
         """``cmd &``: runs at once in a subshell; interactive shells print the job line."""
         state = self.state
         self._jobs += 1
@@ -472,22 +516,26 @@ class EngineShell:
             out.err(f"[{self._jobs}] {self.state.last_pid}\n")
         job = Out(out.stdin, tty=out.tty)
         with self._subshell(), suppress(builtins.ExitShell):
-            self._and_or(item, job, start)
+            await self._and_or(item, job, start)
         for fd, text in job.without_delays():  # the shell does not wait for a job
             out.write(fd, text)
         state.last_status = 0
 
-    def _and_or(self, item: AndOr, out: Out, start: int) -> None:
+    async def _and_or(self, item: AndOr, out: Out, start: int) -> None:
+        """Run the pipelines one by one; each one's output (and pause) reaches the
+        terminal before the next starts (``Out.flush``)."""
         state = self.state
-        state.last_status = self._pipeline(item.first, out, start)
+        state.last_status = await self._pipeline(item.first, out, start)
+        await out.flush()
         for op, pipeline in item.rest:
             if (op == "&&") == (state.last_status == 0):
-                state.last_status = self._pipeline(pipeline, out, start)
+                state.last_status = await self._pipeline(pipeline, out, start)
+                await out.flush()
 
-    def _pipeline(self, pipeline: Pipeline, out: Out, start: int) -> int:
+    async def _pipeline(self, pipeline: Pipeline, out: Out, start: int) -> int:
         commands = pipeline.commands
         if len(commands) == 1:
-            status = self._command(commands[0], out, start)
+            status = await self._command(commands[0], out, start)
         else:
             stdin = out.stdin
             status = 0
@@ -499,7 +547,7 @@ class EngineShell:
                 stage = Out(stdin, tty=out.tty and last)
                 with self._subshell():  # every element of a pipeline is a subshell
                     try:
-                        status = self._command(command, stage, start)
+                        status = await self._command(command, stage, start)
                     except builtins.ExitShell as exc:
                         status = exc.status
                 wait = max(wait, stage.delayed)
@@ -512,16 +560,17 @@ class EngineShell:
             self.state.pipeline = []
         return (0 if status else 1) if pipeline.negate else status
 
-    def _command(self, command: Simple | Group, out: Out, start: int) -> int:
+    async def _command(self, command: Simple | Group, out: Out, start: int) -> int:
         if isinstance(command, Group):
-            return self._group(command, out, start)
-        return self._simple(command, out, start)
+            return await self._group(command, out, start)
+        return await self._simple(command, out, start)
 
-    def _group(self, group: Group, out: Out, start: int) -> int:
+    async def _group(self, group: Group, out: Out, start: int) -> int:
         state = self.state
         expander = Expander(state, self._capturer(out), self.osc.pid)
-        inner = Out(out.stdin)
-        table = self._redirect(group.redirects, inner, out, expander)
+        # Without redirections the group writes through to the caller (it streams).
+        inner = Out(out.stdin, parent=None if group.redirects else out)
+        table = await self._redirect(group.redirects, inner, out, expander)
         if table is None:
             return 1 if state.dialect == "bash" else 2
         inner.tty = out.tty and table[STDOUT] == _Sink("fd", STDOUT)
@@ -529,18 +578,24 @@ class EngineShell:
             if group.subshell:
                 with self._subshell():
                     try:
-                        self._execute(group.body, inner, start)
+                        await self._execute(group.body, inner, start)
                     except builtins.ExitShell as exc:
                         state.last_status = exc.status
             else:
-                self._execute(group.body, inner, start)
+                await self._execute(group.body, inner, start)
         finally:
-            self._deliver(inner, table, out)
+            self._finish_output(inner, table, out)
         return state.last_status
+
+    def _finish_output(self, inner: Out, table: dict[int, _Sink], out: Out) -> None:
+        if inner.parent is not None:
+            inner.forward()  # what is still unsent goes on to the caller
+        else:
+            self._deliver(inner, table, out)
 
     # --- simple commands ----------------------------------------------------------------
 
-    def _simple(self, cmd: Simple, out: Out, start: int) -> int:
+    async def _simple(self, cmd: Simple, out: Out, start: int) -> int:
         state = self.state
         state.line_no = start + cmd.line - 1
         state.commands_run += 1
@@ -548,10 +603,10 @@ class EngineShell:
             raise _Budget
         self._sub_status = None
         expander = Expander(state, self._capturer(out), self.osc.pid)
-        argv = expander.words(cmd.words)
-        assignments = [(name, expander.string(word)) for name, word in cmd.assignments]
-        inner = Out(out.stdin)
-        table = self._redirect(cmd.redirects, inner, out, expander)
+        argv = await expander.words(cmd.words)
+        assignments = [(name, await expander.string(word)) for name, word in cmd.assignments]
+        inner = Out(out.stdin, parent=None if cmd.redirects else out)
+        table = await self._redirect(cmd.redirects, inner, out, expander)
         if table is None:
             self._routes.append(Route.BUILTIN)
             return 1 if state.dialect == "bash" else 2
@@ -564,9 +619,9 @@ class EngineShell:
                 self._routes.append(Route.BUILTIN)
                 return self._sub_status or 0
             with self._temp_env(assignments):
-                return self._dispatch(argv, inner)
+                return await self._dispatch(argv, inner)
         finally:
-            self._deliver(inner, table, out)
+            self._finish_output(inner, table, out)
 
     @contextmanager
     def _temp_env(self, assignments: list[tuple[str, str]]) -> Iterator[None]:
@@ -584,22 +639,22 @@ class EngineShell:
                 else:
                     state.env.pop(name, None)
 
-    def _dispatch(self, argv: list[str], out: Out) -> int:
+    async def _dispatch(self, argv: list[str], out: Out) -> int:
         """Run one expanded command: shell builtin, else a program from $PATH."""
         state = self.state
         name, args = argv[0], argv[1:]
         special = self._special_builtin(name)
         if special is not None:
             self._routes.append(Route.BUILTIN)
-            return special(args, out)
+            return await special(args, out)
         if name in builtins.BUILTINS:
-            return self._call(builtins.BUILTINS[name], args, out, Route.BUILTIN)
+            return await self._call(builtins.BUILTINS[name], args, out, Route.BUILTIN)
         if "/" in name:
-            return self._exec_path(name, args, out)
+            return await self._exec_path(name, args, out)
         path = builtins.find_in_path(state, name)
         if path is None:
             return self._not_found(name, args, out)
-        return self._run_binary(state.fs.resolve(path), name, args, out)
+        return await self._run_binary(state.fs.resolve(path), name, args, out)
 
     def _not_found(self, name: str, args: list[str], out: Out) -> int:
         state = self.state
@@ -617,7 +672,7 @@ class EngineShell:
             state.bash_error(out, f"{name}: command not found")
         return 127
 
-    def _exec_path(self, name: str, args: list[str], out: Out) -> int:
+    async def _exec_path(self, name: str, args: list[str], out: Out) -> int:
         state = self.state
         try:
             physical, node = state.fs.lookup(normalize(name, state.cwd))
@@ -632,9 +687,9 @@ class EngineShell:
             self._routes.append(Route.BUILTIN)
             state.bash_error(out, f"{name}: {problem}")
             return 126
-        return self._run_binary(physical, name, args, out)
+        return await self._run_binary(physical, name, args, out)
 
-    def _run_binary(self, physical: str, name: str, args: list[str], out: Out) -> int:
+    async def _run_binary(self, physical: str, name: str, args: list[str], out: Out) -> int:
         state = self.state
         program = name_of(physical)
         if program == "pgrep" and "pkill" in name_of(name):
@@ -653,23 +708,23 @@ class EngineShell:
             function, route = PROGRAMS[program]
             handler = function if route == Route.HANDLER else None
         if handler is not None:
-            return self._call(handler, args, out, Route.HANDLER)
+            return await self._call(handler, args, out, Route.HANDLER)
         if in_coreutils and program in COREUTILS:
             if program in fsutils.PROGRAMS:
-                return self._call(
+                return await self._call(
                     lambda s, a, o: fsutils.run_program(s, program, a, o), args, out, Route.VFS
                 )
-            return self._call(COREUTILS[program], args, out, Route.VFS)
+            return await self._call(COREUTILS[program], args, out, Route.VFS)
         wrapper = (
             self._wrapper(program)
             if in_coreutils or program in ("bash", "dash", "sudo", "busybox")
             else None
         )
         if wrapper is not None:
-            return wrapper(name, args, out)
+            return await wrapper(name, args, out)
         if not in_coreutils and program in PROGRAMS:
             function, route = PROGRAMS[program]
-            return self._call(function, args, out, route)
+            return await self._call(function, args, out, route)
         node = state.fs.get(physical)
         if node is not None and node.kind == "file" and not node.data and node.size is None:
             self._routes.append(Route.BUILTIN)
@@ -678,14 +733,19 @@ class EngineShell:
         self._routes.append(Route.PENDING)
         return 0
 
-    def _call(self, function: Program, args: list[str], out: Out, route: Route) -> int:
-        """Run a program; options it does not model (or a bug in it) -> pending route."""
+    async def _call(self, function: Program, args: list[str], out: Out, route: Route) -> int:
+        """Run a program; options it does not model (or a bug in it) -> pending route.
+
+        A program may be async (M3: the LLM handler streams with ``await out.flush()``).
+        """
         try:
             status = function(self.state, args, out)
+            if inspect.isawaitable(status):
+                status = await status
         except Unhandled:
             self._routes.append(Route.PENDING)  # options not modelled: LLM in M3
             return 0
-        except (builtins.ExitShell, procs.ShellKilled, _Budget):
+        except (builtins.ExitShell, procs.ShellKilled, _Budget, Interrupted):
             raise
         except Exception:
             # Never let one program end the attacker's session: the line is still logged.
@@ -713,13 +773,13 @@ class EngineShell:
 
     # --- redirections -----------------------------------------------------------------
 
-    def _redirect(
+    async def _redirect(
         self, redirects: list[Redirect], inner: Out, out: Out, expander: Expander
     ) -> dict[int, _Sink] | None:
         """Apply redirections left to right; on error print bash's message and return None."""
         table: dict[int, _Sink] = {STDOUT: _Sink("fd", STDOUT), STDERR: _Sink("fd", STDERR)}
         for redirect in redirects:
-            target = expander.string(redirect.target)
+            target = await expander.string(redirect.target)
             op = redirect.op
             if op in (">&", "<&"):
                 if target == "-":
@@ -817,8 +877,8 @@ class EngineShell:
 
     # --- command substitution and subshells ----------------------------------------------
 
-    def _capturer(self, out: Out) -> Callable[[str], str]:
-        def capture(source: str) -> str:
+    def _capturer(self, out: Out) -> Callable[[str], Awaitable[str]]:
+        async def capture(source: str) -> str:
             state = self.state
             if state.depth >= MAX_DEPTH:
                 state.bash_error(out, "fork: retry: Resource temporarily unavailable")
@@ -827,7 +887,7 @@ class EngineShell:
             with self._subshell():
                 state.depth += 1
                 try:
-                    self._run_text(source, sub, start_line=state.line_no, at_eof=True)
+                    await self._run_text(source, sub, start_line=state.line_no, at_eof=True)
                 except builtins.ExitShell as exc:
                     state.last_status = exc.status
             self._sub_status = state.last_status
@@ -852,7 +912,7 @@ class EngineShell:
 
     # --- builtins that need the executor ----------------------------------------------------
 
-    def _special_builtin(self, name: str) -> Callable[[list[str], Out], int] | None:
+    def _special_builtin(self, name: str) -> Callable[[list[str], Out], Awaitable[int]] | None:
         return {
             "exec": self._exec,
             "eval": self._eval,
@@ -861,18 +921,18 @@ class EngineShell:
             "command": self._command_builtin,
         }.get(name)
 
-    def _exec(self, args: list[str], out: Out) -> int:
+    async def _exec(self, args: list[str], out: Out) -> int:
         if not args:
             return 0
         if name_of(args[0]) in ("bash", "sh", "dash") and len(args) == 1:
             return 0  # "exec bash": the new shell looks the same
-        status = self._dispatch(args, out)
+        status = await self._dispatch(args, out)
         raise builtins.ExitShell(status)
 
-    def _eval(self, args: list[str], out: Out) -> int:
-        return self._in_same_shell(" ".join(args), out, start_line=self.state.line_no)
+    async def _eval(self, args: list[str], out: Out) -> int:
+        return await self._in_same_shell(" ".join(args), out, start_line=self.state.line_no)
 
-    def _source(self, args: list[str], out: Out) -> int:
+    async def _source(self, args: list[str], out: Out) -> int:
         state = self.state
         if not args:
             state.bash_error(out, ".: filename argument required")
@@ -881,9 +941,9 @@ class EngineShell:
         text = self._read_script(args[0], out)
         if text is None:
             return 1
-        return self._in_same_shell(text, out, start_line=1)
+        return await self._in_same_shell(text, out, start_line=1)
 
-    def _in_same_shell(self, text: str, out: Out, *, start_line: int) -> int:
+    async def _in_same_shell(self, text: str, out: Out, *, start_line: int) -> int:
         """eval / source: no subshell, but nested like one (``X='eval $X'; eval $X``)."""
         state = self.state
         if state.depth >= MAX_DEPTH:
@@ -891,12 +951,12 @@ class EngineShell:
             return 1
         state.depth += 1
         try:
-            self._run_text(text, out, start_line=start_line, at_eof=True)
+            await self._run_text(text, out, start_line=start_line, at_eof=True)
         finally:
             state.depth -= 1
         return state.last_status
 
-    def _command_builtin(self, args: list[str], out: Out) -> int:
+    async def _command_builtin(self, args: list[str], out: Out) -> int:
         state = self.state
         if args and args[0] in ("-v", "-V"):
             status = 1
@@ -908,7 +968,7 @@ class EngineShell:
                     out.out(path + "\n")
                     status = 0
             return status
-        return self._dispatch(args, out) if args else 0
+        return await self._dispatch(args, out) if args else 0
 
     def _read_script(self, path: str, out: Out) -> str | None:
         state = self.state
@@ -923,7 +983,7 @@ class EngineShell:
 
     # --- wrappers: programs that run other commands --------------------------------------------
 
-    def _wrapper(self, program: str) -> Callable[[str, list[str], Out], int] | None:
+    def _wrapper(self, program: str) -> Callable[[str, list[str], Out], Awaitable[int]] | None:
         return {
             "bash": self._bash,
             "dash": self._dash,
@@ -935,13 +995,13 @@ class EngineShell:
             "sleep": self._sleep,
         }.get(program)
 
-    def _bash(self, name: str, args: list[str], out: Out) -> int:
-        return self._shell_program("bash", "bash", args, out)
+    async def _bash(self, name: str, args: list[str], out: Out) -> int:
+        return await self._shell_program("bash", "bash", args, out)
 
-    def _dash(self, name: str, args: list[str], out: Out) -> int:
-        return self._shell_program("dash", "sh", args, out)
+    async def _dash(self, name: str, args: list[str], out: Out) -> int:
+        return await self._shell_program("dash", "sh", args, out)
 
-    def _shell_program(self, dialect: str, shown: str, args: list[str], out: Out) -> int:
+    async def _shell_program(self, dialect: str, shown: str, args: list[str], out: Out) -> int:
         """``bash -c STRING``, ``sh FILE``, ``... | sh`` (script from stdin)."""
         state = self.state
         self._routes.append(Route.BUILTIN)
@@ -970,7 +1030,7 @@ class EngineShell:
         if state.depth >= MAX_DEPTH:
             state.bash_error(out, "fork: retry: Resource temporarily unavailable")
             return 254
-        inner = Out(stdin, tty=out.tty)
+        inner = Out(stdin, tty=out.tty, parent=out)  # the nested shell's output streams
         with self._subshell():
             state.variables = {}
             state.aliases = {}
@@ -979,13 +1039,12 @@ class EngineShell:
             state.command_string = command_string
             state.depth += 1
             try:
-                self._run_text(script, inner, start_line=1, at_eof=True)
+                await self._run_text(script, inner, start_line=1, at_eof=True)
                 status = state.last_status
             except builtins.ExitShell as exc:
                 status = exc.status
             finally:
-                for fd, text in inner.chunks:
-                    out.write(fd, text)
+                inner.forward()
         return status
 
     def _read_nested_script(self, dialect: str, shown: str, path: str, out: Out) -> str | int:
@@ -1006,7 +1065,7 @@ class EngineShell:
             return 127
         return self.state.fs.text(node)
 
-    def _sudo(self, name: str, args: list[str], out: Out) -> int:
+    async def _sudo(self, name: str, args: list[str], out: Out) -> int:
         state = self.state
         rest = list(args)
         non_interactive = False
@@ -1022,7 +1081,7 @@ class EngineShell:
             if not rest:
                 self._routes.append(Route.BUILTIN)
                 return 0
-            return self._dispatch(rest, out)
+            return await self._dispatch(rest, out)
         self._routes.append(Route.HANDLER)
         if non_interactive:
             out.err("sudo: interactive authentication is required\n")
@@ -1033,7 +1092,7 @@ class EngineShell:
         self._routes[-1] = Route.PENDING  # password prompt: later milestone
         return 1
 
-    def _env(self, name: str, args: list[str], out: Out) -> int:
+    async def _env(self, name: str, args: list[str], out: Out) -> int:
         state = self.state
         rest = list(args)
         clear = False
@@ -1075,22 +1134,22 @@ class EngineShell:
             for key, value in assignments:
                 state.env[key] = value[:8192]
             if "/" in rest[0]:
-                return self._exec_path(rest[0], rest[1:], out)
-            return self._run_binary(state.fs.resolve(path), rest[0], rest[1:], out)
+                return await self._exec_path(rest[0], rest[1:], out)
+            return await self._run_binary(state.fs.resolve(path), rest[0], rest[1:], out)
         finally:
             state.env = saved
 
-    def _nohup(self, name: str, args: list[str], out: Out) -> int:
+    async def _nohup(self, name: str, args: list[str], out: Out) -> int:
         state = self.state
         if not args:
             self._routes.append(Route.VFS)
             out.err("nohup: missing operand\nTry 'nohup --help' for more information.\n")
             return 125
         if not out.tty:
-            return self._dispatch(args, out)
+            return await self._dispatch(args, out)
         out.err("nohup: ignoring input and appending output to 'nohup.out'\n")
         captured = Out(None)
-        status = self._dispatch(args, captured)
+        status = await self._dispatch(args, captured)
         table = {
             STDOUT: _Sink("file", path=join(state.cwd, "nohup.out")),
             STDERR: _Sink("fd", STDERR),
@@ -1104,7 +1163,7 @@ class EngineShell:
         self._deliver(captured, table, out)
         return status
 
-    def _timeout(self, name: str, args: list[str], out: Out) -> int:
+    async def _timeout(self, name: str, args: list[str], out: Out) -> int:
         """``timeout N CMD``: the command's pauses are cut at N seconds (status 124)."""
         rest = [a for a in args if not a.startswith("-")] if args else []
         if len(rest) < 2:
@@ -1119,7 +1178,7 @@ class EngineShell:
         start = args.index(rest[0])
         limit = _seconds(rest[0])
         inner = Out(out.stdin, tty=out.tty)
-        status = self._dispatch(args[start + 1 :], inner)
+        status = await self._dispatch(args[start + 1 :], inner)
         if limit is None or limit <= 0 or inner.delayed <= limit:
             for fd, text in inner.chunks:
                 out.write(fd, text)
@@ -1136,7 +1195,7 @@ class EngineShell:
                 out.write(fd, text)
         return 124
 
-    def _sleep(self, name: str, args: list[str], out: Out) -> int:
+    async def _sleep(self, name: str, args: list[str], out: Out) -> int:
         """uutils sleep: really waits (the SSH layer pauses the output, Ctrl+C stops it)."""
         self._routes.append(Route.VFS)
         if not args:
@@ -1164,7 +1223,7 @@ class EngineShell:
         out.delay(total)
         return 0
 
-    def _busybox(self, name: str, args: list[str], out: Out) -> int:
+    async def _busybox(self, name: str, args: list[str], out: Out) -> int:
         state = self.state
         if not args or args[0] in ("--help", "--list"):
             self._routes.append(Route.PENDING)  # help text: persona outputs (M2b)
@@ -1178,11 +1237,11 @@ class EngineShell:
             out.err(f"{applet}: applet not found\n")
             return 127
         if applet in ("sh", "ash"):
-            return self._shell_program("dash", "sh", rest, out)
+            return await self._shell_program("dash", "sh", rest, out)
         if applet in builtins.BUILTINS:
             self._routes.append(Route.HANDLER)
             return builtins.BUILTINS[applet](state, rest, out)
-        return self._dispatch([applet, *rest], out)
+        return await self._dispatch([applet, *rest], out)
 
 
 # Unambiguous (linear: an operand can be megabytes via $(cat f)); ASCII digits only.

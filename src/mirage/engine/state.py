@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from mirage.engine.vfs import SessionFS
-from mirage.models import DELAY, STDERR, STDOUT
+from mirage.models import DELAY, STDERR, STDOUT, Sink
 from mirage.persona.loader import Persona, User
 
 Mode = Literal["interactive", "login", "exec"]
@@ -43,13 +43,55 @@ SKEL_ALIASES = {
 
 
 class Out:
-    """What one command reads (``stdin``) and writes (stdout/stderr, in order)."""
+    """What one command reads (``stdin``) and writes (stdout/stderr, in order).
 
-    def __init__(self, stdin: str | None = None, *, tty: bool = False) -> None:
+    Output is kept in ``chunks``. The Out of an input line may have a ``sink``: then
+    ``flush()`` hands the chunks not sent yet to it (the router flushes after every
+    command, so a pause really sits between two commands). An Out with a ``parent``
+    passes its chunks on to that Out instead (bash -c, groups and commands without
+    redirections), so nested commands stream too. Other Outs only collect (pipes,
+    redirections, $(...)).
+    """
+
+    def __init__(
+        self,
+        stdin: str | None = None,
+        *,
+        tty: bool = False,
+        sink: Sink | None = None,
+        parent: Out | None = None,
+    ) -> None:
         self.chunks: list[tuple[int, str]] = []
         self.stdin = stdin  # None: the terminal (nothing to read)
         self.tty = tty  # stdout is the terminal
+        self.sink = sink
+        self.parent = parent
         self._size = 0
+        self._sent = 0  # chunks already handed on (never merged into again)
+
+    def forward(self) -> None:
+        """Hand the chunks not sent yet to the parent (no-op without one)."""
+        if self.parent is None:
+            return
+        for fd, text in self.chunks[self._sent :]:
+            self.parent.write(fd, text)
+        self._sent = len(self.chunks)
+
+    async def flush(self) -> None:
+        """Send what was written so far to the terminal (if this Out leads there)."""
+        if self.parent is not None:
+            self.forward()
+            await self.parent.flush()
+            return
+        if self.sink is None:
+            return
+        while self._sent < len(self.chunks):
+            fd, text = self.chunks[self._sent]
+            self._sent += 1
+            await self.sink(fd, text)
+
+    def _mergeable(self, fd: int) -> bool:
+        return len(self.chunks) > self._sent and self.chunks[-1][0] == fd
 
     def write(self, fd: int, text: str) -> None:
         if fd == DELAY:  # copied from an inner Out (pipeline, redirection, subshell)
@@ -59,7 +101,7 @@ class Out:
             return
         text = text[: MAX_OUTPUT_CHARS - self._size]
         self._size += len(text)
-        if self.chunks and self.chunks[-1][0] == fd:
+        if self._mergeable(fd):
             self.chunks[-1] = (fd, self.chunks[-1][1] + text)
         else:
             self.chunks.append((fd, text))
@@ -74,7 +116,7 @@ class Out:
         seconds = min(seconds, MAX_DELAY - self.delayed)  # also "sleep inf" (inf - inf is NaN)
         if seconds <= 0:
             return
-        if self.chunks and self.chunks[-1][0] == DELAY:
+        if self._mergeable(DELAY):
             seconds += float(self.chunks[-1][1])
             self.chunks[-1] = (DELAY, repr(seconds))
         else:

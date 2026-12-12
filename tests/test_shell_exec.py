@@ -301,7 +301,7 @@ async def test_commands_before_a_syntax_error_still_run(engine):
 async def test_interactive_open_quote_continues(engine):
     sh = shell(engine, mode="interactive", term="vt100")
     first = await sh.run('echo "a')
-    assert (first.continuation, first.text, first.preamble) == (True, "", "")
+    assert (first.continuation, first.text, first.interrupted) == (True, "", False)
     second = await sh.run('b"')
     assert (second.continuation, second.stdout) == (False, "a\nb\n")
     assert sh.state.history[-1] == 'echo "a\nb"'

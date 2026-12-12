@@ -9,13 +9,17 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from mirage.models import STDOUT, CommandResult, Route, ShellContext
+from mirage.models import STDOUT, CommandResult, Route, ShellContext, Sink
 
 
 class Shell(Protocol):
     """One attacker shell (one SSH channel)."""
 
-    async def run(self, line: str) -> CommandResult: ...
+    async def run(self, line: str, sink: Sink | None = None) -> CommandResult:
+        """Run one line. With a ``sink`` the output goes there while the line runs
+        (pauses included; the sink raises Interrupted on Ctrl+C); the result keeps
+        all of it for the log."""
+        ...
 
     def precmd(self) -> str:
         """Bytes bash prints before the prompt (PROMPT_COMMAND), e.g. OSC 3008."""
@@ -50,10 +54,12 @@ class EchoShell:
     def __init__(self, ctx: ShellContext) -> None:
         self.ctx = ctx
 
-    async def run(self, line: str) -> CommandResult:
+    async def run(self, line: str, sink: Sink | None = None) -> CommandResult:
         words = line.split()
         if words and words[0] in ("exit", "logout"):
             return CommandResult((), 0, Route.BUILTIN, end_session=True)
+        if sink is not None:
+            await sink(STDOUT, line + "\n")
         return CommandResult(((STDOUT, line + "\n"),), 0, Route.ECHO)
 
     def precmd(self) -> str:

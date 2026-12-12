@@ -16,7 +16,15 @@ from typing import TYPE_CHECKING, Any
 
 import asyncssh
 
-from mirage.models import DELAY, STDERR, CommandResult, EventId, ShellContext
+from mirage.models import (
+    DELAY,
+    RAW,
+    STDERR,
+    CommandResult,
+    EventId,
+    Interrupted,
+    ShellContext,
+)
 from mirage.ssh.commands import Shell
 from mirage.ssh.line_discipline import (
     Bell,
@@ -285,18 +293,39 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
     async def _execute(self, line: str, *, pasted: bool = False) -> bool:
         """Run one input line and write its output. Returns True if the shell ended."""
         start = time.monotonic()
-        result = await self.shell.run(line)
-        latency_ms = round((time.monotonic() - start) * 1000)
+        result = await self.shell.run(line, sink=self._sink)  # output streams via _sink
+        latency_ms = round((time.monotonic() - start) * 1000)  # pauses (sleep) included
         self._continuation = result.continuation
-        return await self._show(line, result, latency_ms=latency_ms, pasted=pasted)
+        return await self._show(line, result, latency_ms=latency_ms, pasted=pasted, sent=True)
+
+    async def _sink(self, fd: int, text: str) -> None:
+        """The engine's output, command by command, in order (Interrupted = Ctrl+C)."""
+        if fd == DELAY:  # sleep: the next command starts after the pause
+            if not await self._pause(float(text)):
+                raise Interrupted
+        elif fd == RAW:
+            self._write_raw(text)
+        elif fd == STDERR and not self._pty:  # without a PTY the streams stay apart
+            self._write_stderr(text)
+        else:
+            self._write(text)
 
     async def _show(
-        self, line: str, result: CommandResult, *, latency_ms: int = 0, pasted: bool = False
+        self,
+        line: str,
+        result: CommandResult,
+        *,
+        latency_ms: int = 0,
+        pasted: bool = False,
+        sent: bool = False,
     ) -> bool:
-        """Log and write a command's result. Returns True if the shell ended."""
+        """Log (and write, unless ``sent``) a command's result. True if the shell ended."""
         self._last_status = result.exit_status
-        if result.preamble:
-            self._write_raw(result.preamble)
+        if not sent:
+            for fd, text in result.chunks:
+                await self._sink(fd, text)
+        if result.interrupted:  # Ctrl+C killed the running command and the rest of the line
+            self._write_raw("^C\r\n")
         if line.strip():
             await self._server.emit(
                 EventId.COMMAND_INPUT,
@@ -307,32 +336,17 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
             )
         for eventid, fields in result.events:
             await self._server.emit(EventId(eventid), channel_id=self._channel_id, **fields)
-        interrupted = False
-        for fd, text in result.chunks:
-            if fd == DELAY:  # sleep: the rest of the output comes after the pause
-                if not await self._pause(float(text)):
-                    interrupted = True
-                    break
-            # With a PTY both streams go to the terminal; without one they stay apart.
-            elif fd == STDERR and not self._pty:
-                self._write_stderr(text)
-            else:
-                self._write(text)
-        if interrupted:  # Ctrl+C killed the running command and the rest of the line
-            self._write_raw("^C\r\n")
-            self.shell.interrupted()
-            self._last_status = 130
         if line.strip():
             await self._server.emit(
                 EventId.COMMAND_OUTPUT,
                 channel_id=self._channel_id,
                 input=line,
                 output_len=len(result.text),
-                latency_ms=latency_ms + round(result.delay * 1000),
+                latency_ms=latency_ms,
                 route=str(result.route),
                 exit_status=self._last_status,
             )
-        if result.end_session and not interrupted:
+        if result.end_session and not result.interrupted:
             if result.exit_signal is not None:
                 self._exit_signal(result.exit_signal)
                 return True

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import secrets
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from enum import StrEnum
 from typing import Literal
@@ -63,6 +64,17 @@ STDERR = 2
 # Not a stream: a pause of float(text) seconds (sleep), in output order. The SSH
 # layer waits it out; everything after it is shown only then.
 DELAY = -1
+# Not a stream either: terminal bytes written as they are (bash's PS0 before a command).
+RAW = -2
+
+# Where the output of an input line goes while it runs: (fd, text) chunks in order,
+# STDOUT/STDERR, DELAY (the sink waits; raising Interrupted stops the rest of the
+# line) and RAW. The SSH session is the sink of the engine (docs/SPEC.md §5.3).
+Sink = Callable[[int, str], Awaitable[None]]
+
+
+class Interrupted(Exception):
+    """Raised by a sink: the terminal interrupted the running command (Ctrl+C)."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,13 +88,13 @@ class CommandResult:
     exit_signal: str | None = None  # the shell was killed ("KILL"): no "logout"
     # The line is incomplete (open quote, trailing |): show PS2 and read more.
     continuation: bool = False
-    preamble: str = ""  # terminal bytes before the output (bash PS0), written raw
+    interrupted: bool = False  # Ctrl+C during a pause stopped the rest of the line
     events: tuple[tuple[str, dict[str, object]], ...] = ()  # (EventId, fields) to log
 
     @property
     def text(self) -> str:
         """Everything as a terminal shows it (stdout and stderr interleaved)."""
-        return "".join(text for fd, text in self.chunks if fd != DELAY)
+        return "".join(text for fd, text in self.chunks if fd in (STDOUT, STDERR))
 
     @property
     def delay(self) -> float:
