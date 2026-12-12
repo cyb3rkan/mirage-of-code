@@ -518,6 +518,20 @@ Persona `outputs/index.yaml` + `files/` + handler'lar + şablon alanları. Exit 
 - System prompt kuralları: yalnızca terminal çıktısı üret; açıklama, markdown, kod bloğu yok; persona
   olgularıyla çelişme; bilmediğin şeyi gerçekçi hata ile cevapla.
 
+**Durumdan türetilen programlar (M3 tasarım kuralı)**
+- Çıktısı persona olgularından veya oturum durumundan (süreç tablosu, öldürülen servisler, overlay, cwd,
+  ortam) **türetilen** programlar (`ss`, `systemctl`, `ps`, `ip`, `df`, `free`, `uptime`, `w`, `who`,
+  `hostnamectl`, `uname`, `id` …) **serbest metin üretimi için LLM'e gitmez**: LLM bu durumu bilmez ve
+  saldırganın az önce öldürdüğü bir süreci "çalışıyor" gösterebilir.
+- Yaygın seçenekler handler'da karşılanır. `ss` için en az: `-tln`, `-tlnp`, `-an`, `-s` (ve mevcut
+  `-tulpn`); diğer programlar için gerçek bot/saldırgan verisinde (CyberLab, M3 ön üretim listesi) sık görülen
+  düzenler.
+- Karşılanmayan bir seçenek LLM'e giderse prompt'a ilgili **durum anlık görüntüsü** eklenir (ör. `ss` için
+  canlı dinleyen soketler ve sahibi süreçler, `systemctl` için birim durumları, `ps` için süreç tablosu) —
+  prompt düzenine uygun olarak en sona, yeni olgular bölümüne. Çıktı bu durumla **çelişmemeli**; çıktı
+  filtresi olabildiğince denetler (ör. anlık görüntüde olmayan PID/port/birim adı geçen satır → ret,
+  `mirage.llm.blocked`) ve test edilir.
+
 **Satır tamponlu streaming**
 - Token'lar tampona alınır; **tam satır** oluştuğunda satır çıktı filtresinden geçer ve kanala yazılır.
 - Satır sonu gelmeden tampon **512 karakteri** (config) aşarsa, o parça filtreden geçirilip yazılır.
@@ -798,6 +812,8 @@ Her milestone sonunda Türkçe özet + commit (push yok), Erkan'ın onayı bekle
 - Semaphore, timeout, bütçeler, `num_predict`, çıktı filtresi, canary, injection tespiti loglama.
 - M0 ölçümüne göre model seçimi (Erkan).
 - **Hafif ön üretim** (`scripts/pregen.py`) → gözden geçirme → persona'ya dondurma.
+- **Durumdan türetilen programlar** (5.3.4): LLM'e serbest metin için gitmez; `ss` için en az `-tln`,
+  `-tlnp`, `-an`, `-s` handler'da; kalan seçenekler LLM'e giderse durum anlık görüntüsüyle.
 - **Kabul:**
   - PATH'te olup hazır çıktısı olmayan bir komut (ör. `lsblk`, `docker ps`) LLM'den gerçekçi cevap alır, satır
     satır akar; ikinci kez aynı cevap gelir.
@@ -805,6 +821,9 @@ Her milestone sonunda Türkçe özet + commit (push yok), Erkan'ın onayı bekle
     satırlarda), iki parçaya bölünmüş canary, satır sonu olmayan uzun çıktı (512 sınırı), eşzamanlılık=1 testleri.
   - LLM çalışırken başka bir oturum statik komutlarda donmaz (test).
   - Ön üretim en az bir komut kümesi için çalışmış, sonuç persona'da `pregen` route'uyla dönüyor.
+  - `kill -9 <nginx master>` sonrası `ss -tln`, `ss -tlnp`, `ss -an`, `ss -s` ve `systemctl status nginx`
+    LLM'e gitmeden aynı durumu gösterir; LLM'e giden bir durum komutunun prompt'unda anlık görüntü vardır ve
+    anlık görüntüyle çelişen `FakeLLM` çıktısı reddedilir (test).
 
 ### M4 — Rapor + sınıflandırıcı
 - (Başlangıçta: R1'i Erkan'ın yazması konuşulur.)
@@ -848,6 +867,9 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
   ağ ayrıntılarıyla karşılaştırabilir; şu anki değerler (`10.114.0.7/20`, `52:54:00:…`, `ens3`) geçicidir.
 - **`/var/www/html/.env` yemi** honeytoken olarak eklenir (Canarytokens ile veritabanı/API anahtarı; tetiklenme
   takibi). Faz 1'de bilerek yok: içi boş ya da sahte bir anahtar honeytoken altyapısı olmadan değer üretmez.
+- **`/etc/mysql/debian.cnf`** honeytoken olur: `debian-sys-maint` parolası (Faz 1'de kurgusal) izlenebilir bir
+  kimlik bilgisiyle değiştirilir; root olarak okuyan saldırganın bunu `mysql -u debian-sys-maint -p` ile ya da
+  başka bir hizmette denemesi tetiklenme olarak kaydedilir.
 
 ---
 
@@ -907,6 +929,7 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 | Persona: kötü yapılandırılmış KVM VPS (virtio, `52:54:00`, Xeon/EPYC, şifreyle root) | Tutarlı sanallaştırma hikâyesi; ref-ubuntu Hyper-V izleri maskelenir |
 | LLM çıktısı Faz 1'de satır tamponlu stream; 512 karakter sınırı | Gecikmeyi gizler, filtre yine çalışır |
 | Hafif ön üretim M3'te; `num_predict` ~150 | Çalışma anında LLM'e nadiren gitmek |
+| Durumdan türetilen programlar (`ss`, `systemctl`, `ps`, `ip`, `df`, `free`…) LLM'e serbest metin için gitmez | LLM oturum durumunu bilmez; öldürülen süreci canlı gösteren çıktı tutarlılığı bozar |
 | Ayrıştırma hedefi bot payload kalıpları; elle yazılmış tokenizer (bashlex GPLv3, eklenmedi) | Kapsamı dar tutmak; MIT lisansını korumak |
 | Proje lisansı MIT | GPL bağımlılık eklenmez (dağıtılan imaj GPL'e tabi olurdu) |
 | SSH fingerprint kabulü: "neredeyse aynı + farklar belgelenmiş" | AsyncSSH yeni OpenSSH KEX'lerini desteklemeyebilir |
