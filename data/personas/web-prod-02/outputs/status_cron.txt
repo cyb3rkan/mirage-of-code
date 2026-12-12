@@ -1,0 +1,7 @@
+     Loaded: loaded (/usr/lib/systemd/system/cron.service; enabled; preset: enabled)
+ Invocation: 9255b8e9d397b1c5f93f19fdb2164ee7
+       Docs: man:cron(8)
+   Main PID: 939 (cron)
+      Tasks: 1 (limit: 9125)
+     Memory: 1.1M (peak: 3.9M)
+        CPU: 1.247s

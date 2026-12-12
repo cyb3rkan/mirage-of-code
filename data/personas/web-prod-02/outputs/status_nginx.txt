@@ -1,0 +1,9 @@
+     Loaded: loaded (/usr/lib/systemd/system/nginx.service; enabled; preset: enabled)
+ Invocation: 7b1f690e18ae88bcdbbeb202b83f1731
+       Docs: man:nginx(8)
+    Process: 1244 ExecStartPre=/usr/sbin/nginx -t -q -g daemon on; master_process on; (code=exited, status=0/SUCCESS)
+    Process: 1249 ExecStart=/usr/sbin/nginx -g daemon on; master_process on; (code=exited, status=0/SUCCESS)
+   Main PID: 1251 (nginx)
+      Tasks: 5 (limit: 9125)
+     Memory: 9.8M (peak: 11.2M)
+        CPU: 37.214s

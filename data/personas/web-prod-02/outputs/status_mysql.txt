@@ -1,0 +1,8 @@
+     Loaded: loaded (/usr/lib/systemd/system/mysql.service; enabled; preset: enabled)
+ Invocation: 62d9b4f8d9ad5f466b17b3fad6ffe2c0
+    Process: 1043 ExecStartPre=/usr/share/mysql/mysql-systemd-start pre (code=exited, status=0/SUCCESS)
+   Main PID: 1102 (mysqld)
+     Status: "Server is operational"
+      Tasks: 37 (limit: 9125)
+     Memory: 561.4M (peak: 563.0M)
+        CPU: 3min 41.288s

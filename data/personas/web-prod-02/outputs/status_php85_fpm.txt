@@ -1,0 +1,9 @@
+     Loaded: loaded (/usr/lib/systemd/system/php8.5-fpm.service; enabled; preset: enabled)
+ Invocation: 9ee031d94cb1e9fc9c746a7f2f5a58b8
+       Docs: man:php-fpm8.5(8)
+    Process: 1183 ExecStartPost=/usr/lib/php/php-fpm-socket-helper install /run/php/php-fpm.sock /etc/php/8.5/fpm/pool.d/www.conf 85 (code=exited, status=0/SUCCESS)
+   Main PID: 1095 (php-fpm8.5)
+     Status: "Processes active: 0, idle: 2, Requests: 0, slow: 0, Traffic: 0.00req/sec"
+      Tasks: 3 (limit: 9125)
+     Memory: 36.8M (peak: 41M)
+        CPU: 4.106s

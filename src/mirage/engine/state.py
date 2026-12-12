@@ -176,6 +176,7 @@ class ShellState:
     pipeline: list[str] = field(default_factory=list)
     pipeline_index: int = 0
     dead_pids: set[int] = field(default_factory=set)  # killed persona processes
+    kills: dict[int, tuple[int, float]] = field(default_factory=dict)  # pid: signal, time
 
     @property
     def interactive(self) -> bool:

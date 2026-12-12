@@ -28,7 +28,7 @@ from dataclasses import dataclass
 from mirage.config import LimitsConfig
 from mirage.engine import builtins, clap, fsutils, programs, prompt, testcmd, textutils
 from mirage.engine.expand import Expander
-from mirage.engine.handlers import Unhandled, motd, net, procs, system
+from mirage.engine.handlers import Unhandled, motd, net, procs, services, system
 from mirage.engine.lexer import Incomplete, ShellSyntaxError, UnsupportedSyntax
 from mirage.engine.parser import AndOr, Group, Pipeline, Redirect, Simple, parse
 from mirage.engine.state import (
@@ -114,6 +114,8 @@ PROGRAMS: dict[str, tuple[Program, Route]] = {
     "lsb_release": (system.lsb_release, Route.HANDLER),
     "lscpu": (system.lscpu, Route.HANDLER),
     "ps": (procs.ps, Route.HANDLER),
+    "ss": (services.ss, Route.HANDLER),
+    "systemctl": (services.systemctl, Route.HANDLER),
     "systemd-detect-virt": (system.detect_virt, Route.HANDLER),
     "uptime": (procs.uptime, Route.HANDLER),
     "w": (procs.w, Route.HANDLER),
@@ -706,6 +708,8 @@ class EngineShell:
             text = static.text
             if static.template:
                 text = text.format_map(self._template_fields())
+            if static.derive is not None:
+                text = services.derive(static.derive, state, text)
             out.write(STDERR if static.stderr else STDOUT, text)
             return static.status
         handler = COREUTILS_HANDLERS.get(program) if in_coreutils else None
@@ -762,12 +766,7 @@ class EngineShell:
         return status
 
     def _template_fields(self) -> dict[str, str]:
-        fields = facts.template_fields(self.state.persona)
-        fields["uid"] = str(self.state.uid)
-        fields["user"] = self.state.user.name
-        fields["user_unit"] = f"user@{self.state.uid}.service"
-        fields["runtime_unit"] = f"user-runtime-dir@{self.state.uid}.service"
-        return fields
+        return services.template_fields(self.state)
 
     def _dynamic_file(self, name: str) -> str:
         persona = self.state.persona

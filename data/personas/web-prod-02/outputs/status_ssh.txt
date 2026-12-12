@@ -1,0 +1,10 @@
+     Loaded: loaded (/usr/lib/systemd/system/ssh.service; disabled; preset: enabled)
+ Invocation: ba5895c99f020afdb140aaa81fb35a76
+TriggeredBy: ● ssh.socket
+       Docs: man:sshd(8)
+             man:sshd_config(5)
+    Process: 1234 ExecStartPre=/usr/sbin/sshd -t (code=exited, status=0/SUCCESS)
+   Main PID: 1236 (sshd)
+      Tasks: 1 (limit: 9125)
+     Memory: 8.4M (peak: 10.2M)
+        CPU: 1.873s

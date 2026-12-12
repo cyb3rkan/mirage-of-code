@@ -90,9 +90,11 @@ processes:
   - {pid: 1, user: root, command: /usr/lib/systemd/systemd --switched-root --system --deserialize=54, vsz: 25312, rss: 16540, cpu_time: "0:07"}
   - {pid: 442, user: root, command: /usr/lib/systemd/systemd-journald, vsz: 50780, rss: 22080, stat: S<s, cpu_time: "0:02"}
   - {pid: 483, user: root, command: /usr/sbin/multipathd -d -s, vsz: 279492, rss: 9644, stat: SLsl, cpu_time: "0:04"}
-  - {pid: 501, user: systemd-resolve, command: /usr/lib/systemd/systemd-resolved, vsz: 23028, rss: 15096}
+  - {pid: 501, user: systemd-resolve, command: /usr/lib/systemd/systemd-resolved, vsz: 23028, rss: 15096,
+      listen: ["127.0.0.54:53", "127.0.0.53%lo:53"]}
   - {pid: 505, user: root, command: /usr/lib/systemd/systemd-udevd, vsz: 39988, rss: 14128, cpu_time: "0:01"}
-  - {pid: 741, user: systemd-network, command: /usr/lib/systemd/systemd-networkd, vsz: 21432, rss: 12484}
+  - {pid: 741, user: systemd-network, command: /usr/lib/systemd/systemd-networkd, vsz: 21432, rss: 12484,
+      listen: ["10.114.0.7%ens3:68"]}
   - {pid: 938, user: root, command: /bin/sh /usr/lib/systemd/scripts/chronyd-starter.sh -n -F 1, vsz: 2888, rss: 2008}
   - {pid: 939, user: root, command: /usr/sbin/cron -f -P, vsz: 7060, rss: 3404}
   - {pid: 940, user: messagebus, command: "@dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only", vsz: 9136, rss: 6044}
@@ -100,17 +102,21 @@ processes:
   - {pid: 955, user: polkitd, command: /usr/lib/polkit-1/polkitd --no-debug --log-level=notice, vsz: 308288, rss: 10156, stat: Ssl}
   - {pid: 959, user: root, command: /usr/lib/snapd/snapd, vsz: 1854856, rss: 43072, stat: Ssl, cpu_time: "0:11"}
   - {pid: 961, user: root, command: /usr/lib/systemd/systemd-logind, vsz: 18752, rss: 9964}
-  - {pid: 1024, user: _chrony, command: /usr/sbin/chronyd -n -F 1, vsz: 20424, rss: 7832, stat: S}
+  - {pid: 1024, user: _chrony, command: /usr/sbin/chronyd -n -F 1, vsz: 20424, rss: 7832, stat: S,
+      listen: ["127.0.0.1:323", "[::1]:323"]}
   - {pid: 1031, user: syslog, command: /usr/sbin/rsyslogd -n -iNONE, vsz: 220548, rss: 6416, stat: Ssl}
   - {pid: 1036, user: root, command: /usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal, vsz: 126116, rss: 32964, stat: Ssl}
   - {pid: 1041, user: _chrony, command: /usr/sbin/chronyd -n -F 1, vsz: 12096, rss: 2404, stat: S}
   - {pid: 1088, user: root, command: /usr/sbin/qemu-ga, vsz: 162968, rss: 3980, stat: Ssl}
   - {pid: 1095, user: root, command: "php-fpm: master process (/etc/php/8.5/fpm/php-fpm.conf)", vsz: 178404, rss: 22620, cpu_time: "0:04"}
-  - {pid: 1102, user: mysql, command: /usr/sbin/mysqld, vsz: 967212, rss: 526116, stat: Ssl, cpu_time: "3:41"}
+  - {pid: 1102, user: mysql, command: /usr/sbin/mysqld, vsz: 967212, rss: 526116, stat: Ssl, cpu_time: "3:41",
+      listen: ["127.0.0.1:3306", "127.0.0.1:33060"]}
   - {pid: 1180, ppid: 1095, user: www-data, command: "php-fpm: pool www", vsz: 179064, rss: 9112, stat: S}
   - {pid: 1181, ppid: 1095, user: www-data, command: "php-fpm: pool www", vsz: 179064, rss: 9112, stat: S}
-  - {pid: 1236, user: root, command: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", vsz: 10744, rss: 7840}
-  - {pid: 1251, user: root, command: "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;", vsz: 14872, rss: 2316}
+  - {pid: 1236, user: root, command: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", vsz: 10744, rss: 7840,
+      listen: ["0.0.0.0:22", "[::]:22"]}
+  - {pid: 1251, user: root, command: "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;", vsz: 14872, rss: 2316,
+      listen: ["0.0.0.0:80", "[::]:80"]}
   - {pid: 1252, ppid: 1251, user: www-data, command: "nginx: worker process", vsz: 16920, rss: 5312, stat: S, cpu_time: "0:12"}
   - {pid: 1253, ppid: 1251, user: www-data, command: "nginx: worker process", vsz: 16920, rss: 5176, stat: S, cpu_time: "0:09"}
   - {pid: 1254, ppid: 1251, user: www-data, command: "nginx: worker process", vsz: 16920, rss: 5056, stat: S, cpu_time: "0:08"}
@@ -239,6 +245,35 @@ groups:
 
 # File system skeleton. Contents come from files/; directories of files/ paths are
 # created implicitly (0755 root:root). Times are UTC.
+# systemd units and their main process (M2c). systemctl derives each unit's state from it
+# and ss drops the sockets (listen:) of dead processes: killed by HUP/INT/PIPE/TERM, or by
+# a signal in clean_exit (the daemon exits 0), a unit is "inactive (dead)", otherwise
+# "failed (Result: signal)" (ref: a probe unit killed with TERM and KILL). Restart= is not
+# modelled. status: the "systemctl status" body measured on ref (data/raw/ref3), its PIDs
+# mapped to the persona's; Tasks' limit scaled from ref's 1812 to this RAM.
+services:
+  - {unit: chrony.service, pid: 938, started: 9}
+  - {unit: cron.service, pid: 939, started: 9, status: status_cron.txt}
+  - {unit: dbus.service, pid: 940, started: 9}
+  - {unit: getty@tty1.service, pid: 1312, started: 12}
+  - {unit: multipathd.service, pid: 483, started: 4}
+  - {unit: mysql.service, pid: 1102, started: 10, clean_exit: [15], journal: true, status: status_mysql.txt}
+  - {unit: networkd-dispatcher.service, pid: 953, started: 9}
+  - {unit: nginx.service, pid: 1251, started: 11, clean_exit: [2, 3, 15], journal: true, status: status_nginx.txt}
+  - {unit: php8.5-fpm.service, pid: 1095, started: 10, clean_exit: [2, 3, 15], journal: true, status: status_php85_fpm.txt}
+  - {unit: polkit.service, pid: 955, started: 9}
+  - {unit: qemu-guest-agent.service, pid: 1088, started: 10}
+  - {unit: rsyslog.service, pid: 1031, started: 10}
+  - {unit: serial-getty@ttyS0.service, pid: 1310, started: 12}
+  - {unit: snapd.service, pid: 959, started: 9}
+  - {unit: ssh.service, pid: 1236, started: 11, status: status_ssh.txt}
+  - {unit: systemd-journald.service, pid: 442, started: 3}
+  - {unit: systemd-logind.service, pid: 961, started: 9}
+  - {unit: systemd-networkd.service, pid: 741, started: 6}
+  - {unit: systemd-resolved.service, pid: 501, started: 4}
+  - {unit: systemd-udevd.service, pid: 505, started: 4}
+  - {unit: unattended-upgrades.service, pid: 1036, started: 10}
+
 filesystem:
   mtime: 2026-11-28T00:10:00Z
   entries:

@@ -316,6 +316,9 @@ def send_signal(state: ShellState, pid: int, signal: int) -> int | None:
                 break
             dead |= children
     state.dead_pids |= dead
+    now = state.fs.now()
+    for killed in dead:  # systemctl shows how each unit's main process ended
+        state.kills[killed] = (signal, now)
     return None
 
 

@@ -214,6 +214,21 @@ class ProcessFact(_Model):
     stat: str = "Ss"
     cpu_time: str = "0:00"  # TIME column of ps aux
     tty: str = "?"
+    # "Local Address:Port" of the sockets it holds (ss lines; gone once it is killed)
+    listen: tuple[str, ...] = ()
+
+
+class ServiceFact(_Model):
+    """A running systemd unit and its main process (systemctl derives its state)."""
+
+    unit: str = Field(pattern=r"^[A-Za-z0-9@._-]+\.service$")
+    pid: int = Field(ge=1)
+    started: int = Field(default=0, ge=0)  # seconds after boot_time ("Active: ... since")
+    # signals the daemon handles by exiting 0 (nginx: INT, QUIT, TERM)
+    clean_exit: tuple[int, ...] = ()
+    journal: bool = False  # its journal holds only systemd's own lines (ref)
+    status: str | None = None  # outputs/ file: the "systemctl status" body (ref layout)
+    status_text: str = ""  # filled by load_persona() from ``status``
 
 
 class StaticOutput(_Model):
@@ -223,6 +238,9 @@ class StaticOutput(_Model):
     status: int = Field(default=0, ge=0, le=255)
     template: bool = False  # str.format fields from facts.template_fields()
     stderr: bool = False
+    # derived from the process table at run time (handlers/services.py): systemctl
+    # lists ("units", "running") and ss ("ss")
+    derive: Literal["units", "running", "ss"] | None = None
 
 
 class _OutputEntry(_Model):
@@ -230,6 +248,7 @@ class _OutputEntry(_Model):
     status: int = Field(default=0, ge=0, le=255)
     template: bool = False
     stderr: bool = False
+    derive: Literal["units", "running", "ss"] | None = None
 
     @field_validator("file")
     @classmethod
@@ -367,6 +386,8 @@ class Persona(_Model):
     boot_time: datetime
     # Daemons shown by ps (besides kernel threads and the attacker's own session).
     processes: tuple[ProcessFact, ...] = ()
+    # systemd units with a main process above (systemctl, ss; docs/fingerprint.md)
+    services: tuple[ServiceFact, ...] = ()
     # Prepared outputs keyed by the normalized command line. Filled by load_persona().
     outputs: dict[str, StaticOutput] = Field(default_factory=dict)
     # Contents of files/, keyed by absolute virtual path. Filled by load_persona().
@@ -470,18 +491,38 @@ def _read_outputs(root: Path) -> dict[str, StaticOutput]:
             entry = _OutputEntry.model_validate(raw)
         except ValidationError as exc:
             raise PersonaError(f"{index}: {key!r}: {exc}") from exc
-        path = root / entry.file
-        if path.is_symlink() or not path.is_file():
-            raise PersonaError(f"{index}: {key!r}: {entry.file} is not a regular file")
-        if path.stat().st_size > MAX_PERSONA_FILE_BYTES:
-            raise PersonaError(f"persona output too large: {path}")
         outputs[command] = StaticOutput(
-            text=path.read_text(encoding="utf-8"),
+            text=_read_output_file(root, entry.file, f"{index}: {key!r}"),
             status=entry.status,
             template=entry.template,
             stderr=entry.stderr,
+            derive=entry.derive,
         )
     return outputs
+
+
+def _read_output_file(root: Path, name: str, where: str) -> str:
+    if not _OUTPUT_FILE_RE.fullmatch(name):
+        raise PersonaError(f"{where}: output file must be a plain lowercase .txt name")
+    path = root / name
+    if path.is_symlink() or not path.is_file():
+        raise PersonaError(f"{where}: {name} is not a regular file")
+    if path.stat().st_size > MAX_PERSONA_FILE_BYTES:
+        raise PersonaError(f"persona output too large: {path}")
+    return path.read_text(encoding="utf-8")
+
+
+def _read_service_status(root: Path, services: object) -> object:
+    """Put the text of each service's ``status`` file into ``status_text``."""
+    if not isinstance(services, list) or not (root / OUTPUT_INDEX).is_file():
+        return services  # the model reports errors; no outputs/ (like _read_outputs)
+    filled = []
+    for entry in services:
+        if isinstance(entry, dict) and isinstance(entry.get("status"), str):
+            where = f"service {entry.get('unit')!r}"
+            entry = {**entry, "status_text": _read_output_file(root, entry["status"], where)}
+        filled.append(entry)
+    return filled
 
 
 def load_persona(directory: Path) -> Persona:
@@ -503,6 +544,11 @@ def load_persona(directory: Path) -> Persona:
     try:
         files = _read_files(directory / FILES_DIR)
         outputs = _read_outputs(directory / OUTPUTS_DIR)
+        if "services" in data:
+            data = {
+                **data,
+                "services": _read_service_status(directory / OUTPUTS_DIR, data["services"]),
+            }
         return Persona.model_validate({**data, "files": files, "outputs": outputs})
     except ValidationError as exc:
         raise PersonaError(f"invalid persona {path}:\n{exc}") from exc

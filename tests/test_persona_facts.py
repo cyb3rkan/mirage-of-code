@@ -392,7 +392,16 @@ def _copy_persona(tmp_path: Path, index: str) -> Path:
     (target / "persona.yaml").write_bytes((PERSONA_DIR / "persona.yaml").read_bytes())
     (target / "outputs" / "index.yaml").write_text(index, encoding="utf-8")
     (target / "outputs" / "ok.txt").write_text("hello {hostname}\n", encoding="utf-8")
+    for status in (PERSONA_DIR / "outputs").glob("status_*.txt"):  # persona.yaml services
+        (target / "outputs" / status.name).write_bytes(status.read_bytes())
     return target
+
+
+def test_service_status_file_must_exist(tmp_path):
+    target = _copy_persona(tmp_path, "")
+    (target / "outputs" / "status_nginx.txt").unlink()
+    with pytest.raises(PersonaError, match=r"status_nginx.txt"):
+        load_persona(target)
 
 
 def test_outputs_load_and_normalize_keys(tmp_path):
