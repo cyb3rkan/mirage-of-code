@@ -15,7 +15,7 @@ from mirage.models import EventId, Route, ShellContext
 from mirage.persona.loader import load_persona
 from tests.conftest import PERSONA_DIR
 
-NOW = 1_797_000_000.0  # 2026-12-11 14:40:00 UTC
+NOW = 1_797_150_300.0  # 2026-12-13 08:25:00 UTC
 CORPUS = Path(__file__).parent / "data" / "bot_payloads.txt"
 
 
@@ -94,7 +94,7 @@ async def test_acceptance_wget_logs_the_url_and_downloads_nothing(engine):
         {"url": "http://x/y.sh", "outfile": "/root/y.sh"}
     ]
     assert result.stderr == (
-        "--2026-12-11 14:40:00--  http://x/y.sh\n"
+        "--2026-12-13 08:25:00--  http://x/y.sh\n"
         "Resolving x (x)... failed: Temporary failure in name resolution.\n"
         "wget: unable to resolve host address ‘x’\n"
     )

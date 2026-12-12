@@ -178,8 +178,13 @@ ref'e nginx 1.28.3, mysql-server 8.4.13 ve php8.5-fpm kuruldu; `scripts/collect_
 | `--state=running` alt bilgisi | `N loaded units listed.` (`--all` ipucu yok) | düzeltildi (önceki persona dosyası ipucunu basıyordu) |
 
 ### Varsayımlar (M2c)
-- **Kernel:** ref 7.0.0-48'e güncellendi (2 Aralık derlemesi); persona 10 Aralık'ta açılmış bir sunucu
-  olduğundan 7.0.0-44'te kaldı (tutarlı hikâye).
+- **Kernel (M3 öncesi düzeltme):** persona 7.0.0-48'e çekildi; web yığını verisi (`data/raw/ref3`) bu
+  çekirdekte toplandı. Zaman çizelgesi ref'in `dpkg.log`'u ve `/boot` listesinden ölçüldü:
+  `linux-image-7.0.0-48-generic` 2026-12-12 13:28 UTC'de kuruldu, makine 13:30'da yeniden açıldı →
+  `boot_time: 2026-12-12T13:30:00Z`; açılışa bağlı mtime'lar (`/dev`, `/run`, soketler, log dizinleri) aynı
+  farkla (+1 gün 17 sa 45 dk) kaydırıldı. `/boot` (iki çekirdek, `.old` bağlantıları, `grub`) ve
+  `/usr/lib/modules` (`-30` artığı dahil) ref'teki ad/boyut/izin/mtime ile eklendi; içerikleri boş
+  (`/usr/lib/modules/<sürüm>/` alt ağacı modellenmedi).
 - **Temiz çıkış:** nginx ve php-fpm `INT/QUIT/TERM`'de, mysqld `TERM`'de 0 ile çıkar → `Main PID: N
   (code=exited, status=0/SUCCESS)`, birim `inactive (dead)`. Diğer daemon'lar (cron, sshd …) için systemd
   kuralı: `HUP/INT/PIPE/TERM` temiz (`inactive`), diğer ölümcül sinyaller `failed`. sshd'nin TERM'de 255 ile

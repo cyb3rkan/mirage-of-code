@@ -20,7 +20,7 @@ from mirage.ssh.server import Honeypot
 from mirage.storage.events import EventLog, LogLimits
 from tests.conftest import PERSONA_DIR
 
-NOW = 1_797_000_000.0  # 2026-12-11 14:40:00 UTC
+NOW = 1_797_150_300.0  # 2026-12-13 08:25:00 UTC
 NGINX_PIDS = {1251, 1252, 1253, 1254, 1255}
 
 

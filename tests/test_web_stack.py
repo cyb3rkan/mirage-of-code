@@ -82,7 +82,7 @@ async def test_php_is_no_longer_missing(engine):
 
 async def test_runtime_sockets_look_like_ref(engine):
     listing = (await run(engine, "ls -la /run/php")).stdout
-    assert "srw-rw----  1 www-data www-data    0 Dec 10 19:45 php8.5-fpm.sock" in listing
+    assert "srw-rw----  1 www-data www-data    0 Dec 12 13:30 php8.5-fpm.sock" in listing
     assert "php-fpm.sock -> /etc/alternatives/php-fpm.sock" in listing
     assert (await run(engine, "cat /run/php/php8.5-fpm.pid")).stdout == "1095\n"
     assert "mysqld.sock" in (await run(engine, "ls /run/mysqld")).stdout

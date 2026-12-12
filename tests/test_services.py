@@ -17,7 +17,7 @@ LIST = "systemctl list-units --type=service --no-pager"
 RUNNING = "systemctl list-units --type=service --state=running --no-pager"
 ACTIVE = "     Active: active (running) "
 FAILED = "     Active: failed (Result: signal) "
-NOW = datetime(2026, 12, 12, 14, 0, tzinfo=UTC).timestamp()  # the tests' fixed clock
+NOW = datetime(2026, 12, 14, 7, 45, tzinfo=UTC).timestamp()  # the tests' fixed clock
 
 
 @pytest.fixture(scope="module")
@@ -116,14 +116,14 @@ async def test_status_of_a_running_service(engine):
     result = await shell(engine).run("systemctl status nginx")
     lines = result.stdout.splitlines()
     assert lines[0] == "● " + NGINX
-    assert lines[2] == ACTIVE + "since Thu 2026-12-10 19:45:11 UTC; 1 day 18h ago"
+    assert lines[2] == ACTIVE + "since Sat 2026-12-12 13:30:11 UTC; 1 day 18h ago"
     cgroup = lines[lines.index("     CGroup: /system.slice/nginx.service") + 1 :]
     assert cgroup[0].startswith('             ├─1251 "nginx: master process')
     assert cgroup[4] == '             └─1255 "nginx: worker process"'
     assert cgroup[5] == ""
     assert cgroup[6:] == [
-        f"Dec 10 19:45:11 web-prod-02 systemd[1]: Starting {NGINX}...",
-        f"Dec 10 19:45:11 web-prod-02 systemd[1]: Started {NGINX}.",
+        f"Dec 12 13:30:11 web-prod-02 systemd[1]: Starting {NGINX}...",
+        f"Dec 12 13:30:11 web-prod-02 systemd[1]: Started {NGINX}.",
     ]
     assert (result.exit_status, result.route) == (0, Route.HANDLER)
 
@@ -189,7 +189,7 @@ async def test_kill_9_leaves_nginx_failed_everywhere(engine, clock):
     status = await sh.run("systemctl status nginx")
     lines = status.stdout.splitlines()
     assert lines[0] == "× " + NGINX
-    assert lines[2] == FAILED + "since Sat 2026-12-12 14:00:00 UTC; 5s ago"
+    assert lines[2] == FAILED + "since Mon 2026-12-14 07:45:00 UTC; 5s ago"
     assert lines[3] == "   Duration: 1d 18h 14min 49s"
     assert "   Main PID: 1251 (code=killed, signal=KILL)" in lines
     assert "   Mem peak: 11.2M" in lines

@@ -11,7 +11,7 @@ from mirage.persona.loader import load_persona
 from mirage.persona.sanitize import find_traces
 from tests.conftest import PERSONA_DIR
 
-NOW = 1_797_000_000.0  # 2026-12-11 14:40:00 UTC (boot 2026-12-10 19:45 -> up 18:55)
+NOW = 1_797_150_300.0  # 2026-12-13 08:25:00 UTC (boot 2026-12-12 13:30 -> up 18:55)
 
 
 @pytest.fixture(scope="module")
@@ -47,18 +47,18 @@ async def run(engine, line, **kwargs):
     [
         ("uname", "Linux\n"),
         ("uname -s", "Linux\n"),
-        ("uname -snr", "Linux web-prod-02 7.0.0-44-generic\n"),
-        ("uname -n -r -s", "Linux web-prod-02 7.0.0-44-generic\n"),
-        ("uname -rs", "Linux 7.0.0-44-generic\n"),
+        ("uname -snr", "Linux web-prod-02 7.0.0-48-generic\n"),
+        ("uname -n -r -s", "Linux web-prod-02 7.0.0-48-generic\n"),
+        ("uname -rs", "Linux 7.0.0-48-generic\n"),
         ("uname -m", "x86_64\n"),
         ("uname -p", "unknown\n"),
         ("uname -i", "unknown\n"),
         ("uname -o", "GNU/Linux\n"),
-        ("uname --kernel-release", "7.0.0-44-generic\n"),
-        ("uname -a", "Linux web-prod-02 7.0.0-44-generic #44-Ubuntu SMP PREEMPT_DYNAMIC "
-                     "Fri Nov  6 02:38:04 UTC 2026 x86_64 GNU/Linux\n"),
-        ("uname -an", "Linux web-prod-02 7.0.0-44-generic #44-Ubuntu SMP PREEMPT_DYNAMIC "
-                      "Fri Nov  6 02:38:04 UTC 2026 x86_64 GNU/Linux\n"),
+        ("uname --kernel-release", "7.0.0-48-generic\n"),
+        ("uname -a", "Linux web-prod-02 7.0.0-48-generic #48-Ubuntu SMP PREEMPT_DYNAMIC "
+                     "Wed Dec  2 13:12:37 UTC 2026 x86_64 GNU/Linux\n"),
+        ("uname -an", "Linux web-prod-02 7.0.0-48-generic #48-Ubuntu SMP PREEMPT_DYNAMIC "
+                      "Wed Dec  2 13:12:37 UTC 2026 x86_64 GNU/Linux\n"),
         ("uname --version", "uname (uutils coreutils) 0.10.0\n"),
     ],
 )  # fmt: skip
@@ -140,18 +140,18 @@ async def test_system_facts(engine, line, user, out, err, status):
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
-        ("date", "Fri Dec 11 02:40:00 PM UTC 2026\n"),  # uutils + en_US.UTF-8 (ref)
-        ("date -u", "Fri Dec 11 02:40:00 PM UTC 2026\n"),
-        ("LANG=C date", "Fri Dec 11 14:40:00 UTC 2026\n"),
-        ("date +%s", "1797000000\n"),
-        ('date "+%Y-%m-%d %H:%M:%S"', "2026-12-11 14:40:00\n"),
-        ("date -R", "Fri, 11 Dec 2026 14:40:00 +0000\n"),
-        ("date -I", "2026-12-11\n"),
-        ("date --rfc-3339=seconds", "2026-12-11 14:40:00+00:00\n"),
-        ("date -d yesterday", "Thu Dec 10 02:40:00 PM UTC 2026\n"),
+        ("date", "Sun Dec 13 08:25:00 AM UTC 2026\n"),  # uutils + en_US.UTF-8 (ref)
+        ("date -u", "Sun Dec 13 08:25:00 AM UTC 2026\n"),
+        ("LANG=C date", "Sun Dec 13 08:25:00 UTC 2026\n"),
+        ("date +%s", "1797150300\n"),
+        ('date "+%Y-%m-%d %H:%M:%S"', "2026-12-13 08:25:00\n"),
+        ("date -R", "Sun, 13 Dec 2026 08:25:00 +0000\n"),
+        ("date -I", "2026-12-13\n"),
+        ("date --rfc-3339=seconds", "2026-12-13 08:25:00+00:00\n"),
+        ("date -d yesterday", "Sat Dec 12 08:25:00 AM UTC 2026\n"),
         ("date -d @0 +%F", "1970-01-01\n"),
         ("date +%Z%z", "UTC+0000\n"),
-        ("date +%e:%-d:%j:%A:%B:%%", "11:11:345:Friday:December:%\n"),
+        ("date +%e:%-d:%j:%A:%B:%%", "13:13:347:Sunday:December:%\n"),
     ],
 )
 async def test_date(engine, line, expected):
@@ -161,11 +161,11 @@ async def test_date(engine, line, expected):
 @pytest.mark.parametrize(
     ("line", "expected"),
     [
-        ("uptime", " 14:40:00 up 18:55,  1 user,  load average: 0.06, 0.10, 0.04\n"),
+        ("uptime", " 08:25:00 up 18:55,  1 user,  load average: 0.09, 0.05, 0.05\n"),
         ("uptime -p", "up 18 hours, 55 minutes\n"),
-        ("uptime -s", "2026-12-10 19:45:00\n"),
+        ("uptime -s", "2026-12-12 13:30:00\n"),
         ("who", ""),  # no utmp on Ubuntu 26.04 (ref)
-        ("who -b", "           system boot  2026-12-10 19:45\n"),
+        ("who -b", "           system boot  2026-12-12 13:30\n"),
     ],
 )
 async def test_uptime_and_who(engine, line, expected):
@@ -174,7 +174,7 @@ async def test_uptime_and_who(engine, line, expected):
 
 async def test_uptime_grows_with_the_clock(engine, clock):
     clock["now"] = NOW + 2 * 86400 + 125
-    assert (await run(engine, "uptime")).stdout.startswith(" 14:42:05 up 2 days, 18:57,  1 user,")
+    assert (await run(engine, "uptime")).stdout.startswith(" 08:27:05 up 2 days, 18:57,  1 user,")
     first = (await run(engine, "cat /proc/uptime")).stdout
     clock["now"] += 10
     second = (await run(engine, "cat /proc/uptime")).stdout
@@ -185,10 +185,10 @@ async def test_w_layouts(engine):
     exec_w = (await run(engine, "w")).stdout.splitlines()
     assert exec_w[1] == "USER     TTY      FROM             LOGIN@   IDLE   JCPU   PCPU  WHAT"
     assert exec_w[2] == (
-        "root              198.51.100.7     14:40           0.00s  0.01s sshd-session: r"
+        "root              198.51.100.7     08:25           0.00s  0.01s sshd-session: r"
     )
     pty_w = (await run(engine, "w -h", mode="interactive", term="xterm")).stdout
-    assert pty_w == "root     pts/0    198.51.100.7     14:40    0.00s  0.00s   ?    w -h\n"
+    assert pty_w == "root     pts/0    198.51.100.7     08:25    0.00s  0.00s   ?    w -h\n"
 
 
 # --- memory and disk -----------------------------------------------------------------
@@ -264,18 +264,18 @@ async def test_ps_aux_layout(engine):
     lines = (await run(engine, "ps aux")).stdout.splitlines()
     assert lines[0] == "USER         PID %CPU %MEM    VSZ   RSS TTY      STAT START   TIME COMMAND"
     assert lines[1] == (
-        "root           1  0.0  0.2  25312 16540 ?        Ss   19:45   0:07 "
+        "root           1  0.0  0.2  25312 16540 ?        Ss   13:30   0:07 "
         "/usr/lib/systemd/systemd --switched-root --system --deserialize=54"
     )
-    assert "root           2  0.0  0.0      0     0 ?        S    19:45   0:00 [kthreadd]" in lines
+    assert "root           2  0.0  0.0      0     0 ?        S    13:30   0:00 [kthreadd]" in lines
     users = {line.split()[0] for line in lines[1:]}
     assert {"systemd+", "message+", "www-data", "mysql", "_chrony"} <= users  # 8-char cut
-    assert lines[-1].endswith(" R    14:40   0:00 ps aux")
+    assert lines[-1].endswith(" R    08:25   0:00 ps aux")
 
 
 async def test_ps_ef_layout_and_pipeline_siblings(engine):
     lines = (await run(engine, "ps -ef | grep nginx")).stdout.splitlines()
-    assert lines[0].startswith("root        1251       1  0 19:45 ?        00:00:00 nginx: master")
+    assert lines[0].startswith("root        1251       1  0 13:30 ?        00:00:00 nginx: master")
     assert lines[-1].endswith(" grep nginx")  # like the real thing, grep finds itself
     header = (await run(engine, "ps -ef | head -1")).stdout
     assert header == "UID          PID    PPID  C STIME TTY          TIME CMD\n"
@@ -367,7 +367,7 @@ async def test_hostnamectl(engine, persona):
     assert "  Virtualization: kvm\n" in text
     assert " Hardware Vendor: QEMU\n" in text
     assert f"      Machine ID: {persona.system.machine_id}\n" in text
-    assert "    Firmware Age: 12y 8month 1w 4d\n" in text  # SeaBIOS date 2014-04-01
+    assert "    Firmware Age: 12y 8month 1w 5d\n" in text  # SeaBIOS date 2014-04-01
 
 
 # --- not modelled -> pending ----------------------------------------------------------
@@ -395,12 +395,12 @@ async def test_pending_handlers_never_print_half_an_output(engine):
 
 def test_motd_is_computed_from_the_persona(engine, persona):
     pty = shell(engine, mode="interactive", term="xterm").motd()
-    assert pty.startswith("Welcome to Ubuntu 26.04.1 LTS (GNU/Linux 7.0.0-44-generic x86_64)\n")
-    assert " System information as of Fri Dec 11 02:40:00 PM UTC 2026\n" in pty
+    assert pty.startswith("Welcome to Ubuntu 26.04.1 LTS (GNU/Linux 7.0.0-48-generic x86_64)\n")
+    assert " System information as of Sun Dec 13 08:25:00 AM UTC 2026\n" in pty
     assert "  Usage of /:   13.4% of 154.94GB   Users logged in:       0\n" in pty
     assert "  Memory usage: 15%                 IPv4 address for ens3: 10.114.0.7\n" in pty
     assert "  Swap usage:   0%\n\n\nExpanded Security Maintenance" in pty
-    assert pty.endswith("sudo pro status\n\n\nLast login: Thu Dec 10 21:08:52 2026 from 10.8.0.6\n")
+    assert pty.endswith("sudo pro status\n\n\nLast login: Sat Dec 12 14:53:52 2026 from 10.8.0.6\n")
     no_pty = shell(engine, mode="interactive").motd()
     assert no_pty.endswith("sudo pro status\n\n\n")  # sshd prints "Last login" only with a PTY
     assert find_traces(pty) == []

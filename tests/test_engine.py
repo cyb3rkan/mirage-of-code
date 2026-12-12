@@ -19,7 +19,7 @@ from mirage.persona.loader import PersonaError, load_persona
 from mirage.persona.sanitize import find_traces
 from tests.conftest import PERSONA_DIR
 
-NOW = 1_797_000_000.0  # 2026-12-11 14:40:00 UTC
+NOW = 1_797_150_300.0  # 2026-12-13 08:25:00 UTC
 
 
 @pytest.fixture(scope="module")
@@ -196,7 +196,7 @@ async def test_ls_long_format_and_colours(engine):
     out = (await run(sh, "ls -l /")).stdout.splitlines()
     assert out[0].startswith("total ")
     assert "lrwxrwxrwx   1 root root     7 Apr 20  2026 bin -> usr/bin" in out
-    assert "drwxrwxrwt   2 root root   240 Dec 10 19:45 tmp" in out
+    assert "drwxrwxrwt   2 root root   240 Dec 12 13:30 tmp" in out
     colour = (await run(shell(engine), "ls -d /tmp /usr")).stdout
     assert colour == "\x1b[0m\x1b[30;42m/tmp\x1b[0m  \x1b[01;34m/usr\x1b[0m\n"
 

@@ -20,7 +20,7 @@ from mirage.persona.loader import PersonaError, load_persona
 from mirage.persona.sanitize import find_traces, mask, sanitize_archive, scan_directory
 from tests.conftest import PERSONA_DIR
 
-NOW = 1_797_000_000.0  # 2026-12-11 14:40:00 UTC
+NOW = 1_797_150_300.0  # 2026-12-13 08:25:00 UTC
 
 
 @pytest.fixture(scope="module")

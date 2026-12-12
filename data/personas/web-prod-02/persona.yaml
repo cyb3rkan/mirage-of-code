@@ -38,10 +38,12 @@ os:   # ref
   version_id: "26.04"
   codename: resolute
 
+# ref 2026-12-12 (data/raw/ref3): linux-image-7.0.0-48-generic installed at 13:28 UTC, then a
+# reboot; boot_time, /boot and /usr/lib/modules below follow that measured timeline.
 kernel:   # ref (the stock Ubuntu kernel string)
-  release: 7.0.0-44-generic
-  version: "#44-Ubuntu SMP PREEMPT_DYNAMIC Fri Nov  6 02:38:04 UTC 2026"
-  build: "(buildd@lcy02-amd64-068) (x86_64-linux-gnu-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, GNU ld (GNU Binutils for Ubuntu) 2.46)"
+  release: 7.0.0-48-generic
+  version: "#48-Ubuntu SMP PREEMPT_DYNAMIC Wed Dec  2 13:12:37 UTC 2026"
+  build: "(buildd@lcy02-amd64-070) (x86_64-linux-gnu-gcc (Ubuntu 15.2.0-16ubuntu1) 15.2.0, GNU ld (GNU Binutils for Ubuntu) 2.46)"
 
 # QEMU's "Icelake-Server" CPU model (family 6, model 134, stepping 0), 4 vCPU / 8 GB.
 hardware:
@@ -82,7 +84,7 @@ network:
   prefix: 20
   gateway: 10.114.0.1
 
-boot_time: 2026-12-10T19:45:00Z   # also the mtime of /dev, /proc, /run, /sys
+boot_time: 2026-12-12T13:30:00Z   # also the mtime of /dev, /proc, /run, /sys
 
 # Long-running processes besides kernel threads and the attacker's own session
 # (ref's daemons without the host-specific and desktop ones, plus the web stack and qemu-ga).
@@ -282,14 +284,29 @@ filesystem:
     - {path: /lib, type: link, target: usr/lib, mtime: 2026-04-20T00:00:00Z}
     - {path: /lib64, type: link, target: usr/lib64, mtime: 2026-04-20T00:00:00Z}
     - {path: /sbin, type: link, target: usr/sbin, mtime: 2026-04-20T00:00:00Z}
-    - {path: /boot, mtime: 2026-11-28T00:14:00Z}
+    # /boot and /usr/lib/modules (ref 2026-12-12): -44 kept as the previous kernel, -30 left
+    # as a removed-but-not-purged modules directory (dpkg "rc").
+    - {path: /boot, mtime: 2026-12-12T13:28:34Z}
     - {path: /boot/efi, mode: "0700", mtime: 1970-01-01T00:00:00Z}   # vfat mount point
-    - {path: /dev, size: 4020, nlink: 19, mtime: 2026-12-10T19:45:00Z}
-    - {path: /dev/null, type: char, rdev: "1, 3", mtime: 2026-12-10T19:45:00Z}
-    - {path: /dev/zero, type: char, rdev: "1, 5", mtime: 2026-12-10T19:45:00Z}
-    - {path: /dev/random, type: char, rdev: "1, 8", mtime: 2026-12-10T19:45:00Z}
-    - {path: /dev/urandom, type: char, rdev: "1, 9", mtime: 2026-12-10T19:45:00Z}
-    - {path: /dev/tty, type: char, group: tty, rdev: "5, 0", mtime: 2026-12-10T19:45:00Z}
+    - {path: /boot/grub, mtime: 2026-12-12T13:28:38Z}
+    - {path: /boot/System.map-7.0.0-44-generic, type: file, mode: "0600", size: 10892719, mtime: 2026-11-06T01:23:31Z}
+    - {path: /boot/System.map-7.0.0-48-generic, type: file, mode: "0600", size: 10897807, mtime: 2026-12-02T09:32:14Z}
+    - {path: /boot/config-7.0.0-44-generic, type: file, size: 308652, mtime: 2026-11-06T01:23:31Z}
+    - {path: /boot/config-7.0.0-48-generic, type: file, size: 308632, mtime: 2026-12-02T09:32:14Z}
+    - {path: /boot/initrd.img, type: link, target: initrd.img-7.0.0-48-generic, mtime: 2026-12-12T13:28:22Z}
+    - {path: /boot/initrd.img-7.0.0-44-generic, type: file, mode: "0600", size: 60554976, mtime: 2026-12-12T13:27:50Z}
+    - {path: /boot/initrd.img-7.0.0-48-generic, type: file, mode: "0600", size: 60568101, mtime: 2026-12-12T13:28:34Z}
+    - {path: /boot/initrd.img.old, type: link, target: initrd.img-7.0.0-44-generic, mtime: 2026-12-10T20:44:20Z}
+    - {path: /boot/vmlinuz, type: link, target: vmlinuz-7.0.0-48-generic, mtime: 2026-12-12T13:28:22Z}
+    - {path: /boot/vmlinuz-7.0.0-44-generic, type: file, mode: "0600", size: 17357192, mtime: 2026-11-06T01:28:20Z}
+    - {path: /boot/vmlinuz-7.0.0-48-generic, type: file, mode: "0600", size: 17369480, mtime: 2026-12-02T11:26:32Z}
+    - {path: /boot/vmlinuz.old, type: link, target: vmlinuz-7.0.0-44-generic, mtime: 2026-12-10T20:44:20Z}
+    - {path: /dev, size: 4020, nlink: 19, mtime: 2026-12-12T13:30:00Z}
+    - {path: /dev/null, type: char, rdev: "1, 3", mtime: 2026-12-12T13:30:00Z}
+    - {path: /dev/zero, type: char, rdev: "1, 5", mtime: 2026-12-12T13:30:00Z}
+    - {path: /dev/random, type: char, rdev: "1, 8", mtime: 2026-12-12T13:30:00Z}
+    - {path: /dev/urandom, type: char, rdev: "1, 9", mtime: 2026-12-12T13:30:00Z}
+    - {path: /dev/tty, type: char, group: tty, rdev: "5, 0", mtime: 2026-12-12T13:30:00Z}
     - {path: /etc, mtime: 2026-11-28T00:15:00Z}
     - {path: /home}
     - {path: /home/deploy, mode: "0750", owner: deploy, group: deploy}
@@ -297,20 +314,24 @@ filesystem:
     - {path: /media, mtime: 2026-08-26T04:45:00Z}
     - {path: /mnt, mtime: 2026-08-26T04:45:00Z}
     - {path: /opt, mtime: 2026-08-26T04:45:00Z}
-    - {path: /proc, mode: "0555", size: 0, nlink: 125, mtime: 2026-12-10T19:45:00Z}
+    - {path: /proc, mode: "0555", size: 0, nlink: 125, mtime: 2026-12-12T13:30:00Z}
     - {path: /root, mode: "0700", mtime: 2026-11-28T00:15:00Z}
-    - {path: /run, size: 920, nlink: 33, mtime: 2026-12-10T19:45:00Z}
-    - {path: /run/lock, mode: "1777", size: 60, mtime: 2026-12-10T19:45:00Z}
-    - {path: /run/user, size: 60, mtime: 2026-12-10T19:45:00Z}
-    - {path: /dev/shm, mode: "1777", size: 40, mtime: 2026-12-10T19:45:00Z}
+    - {path: /run, size: 920, nlink: 33, mtime: 2026-12-12T13:30:00Z}
+    - {path: /run/lock, mode: "1777", size: 60, mtime: 2026-12-12T13:30:00Z}
+    - {path: /run/user, size: 60, mtime: 2026-12-12T13:30:00Z}
+    - {path: /dev/shm, mode: "1777", size: 40, mtime: 2026-12-12T13:30:00Z}
     - {path: /snap, mtime: 2026-08-26T04:47:00Z}
     - {path: /srv, mtime: 2026-08-26T04:45:00Z}
-    - {path: /sys, mode: "0555", size: 0, nlink: 13, mtime: 2026-12-10T19:45:00Z}
-    - {path: /tmp, mode: "1777", size: 240, mtime: 2026-12-10T19:45:00Z}
+    - {path: /sys, mode: "0555", size: 0, nlink: 13, mtime: 2026-12-12T13:30:00Z}
+    - {path: /tmp, mode: "1777", size: 240, mtime: 2026-12-12T13:30:00Z}
     - {path: /usr, mtime: 2026-08-26T04:45:00Z}
     - {path: /usr/bin}
     - {path: /usr/games}
     - {path: /usr/lib}
+    - {path: /usr/lib/modules, mtime: 2026-12-12T13:28:04Z}
+    - {path: /usr/lib/modules/7.0.0-30-generic, mtime: 2026-12-10T20:44:21Z}
+    - {path: /usr/lib/modules/7.0.0-44-generic, mtime: 2026-11-28T00:09:04Z}
+    - {path: /usr/lib/modules/7.0.0-48-generic, mtime: 2026-12-12T13:28:25Z}
     - {path: /usr/lib64}
     - {path: /usr/local}
     - {path: /usr/local/bin, mtime: 2026-08-26T04:45:00Z}
@@ -425,7 +446,7 @@ filesystem:
     - {path: /usr/bin/systemd-detect-virt, type: file, mode: "0755", size: 18768, mtime: 2026-07-27T20:44:00Z}
     - {path: /usr/bin/hostnamectl, type: file, mode: "0755", size: 39208, mtime: 2026-07-27T20:44:00Z}
     - {path: /var/www/html, owner: www-data, group: www-data, mtime: 2026-12-02T16:20:00Z}
-    - {path: /var/lib/mysql, mode: "0700", owner: mysql, group: mysql, mtime: 2026-12-10T19:45:00Z}
+    - {path: /var/lib/mysql, mode: "0700", owner: mysql, group: mysql, mtime: 2026-12-12T13:30:00Z}
     - {path: /etc/shadow, type: file, mode: "0640", group: shadow, mtime: 2026-11-28T00:15:00Z}
     - {path: /etc/gshadow, type: file, mode: "0640", group: shadow, mtime: 2026-11-28T00:15:00Z}
     # Web stack (ref-ubuntu 2026-12-12: nginx 1.28.3, MySQL 8.4.13, PHP 8.5.4 FPM): stock
@@ -539,14 +560,14 @@ filesystem:
     - {path: /etc/php/8.5/mods-available/mysqlnd.ini, type: file, mtime: 2026-12-06T23:31:12Z}
     - {path: /etc/php/8.5/mods-available/calendar.ini, type: file, mtime: 2026-12-06T23:31:12Z}
     - {path: /var/www/html/index.nginx-debian.html, type: file, mtime: 2026-11-28T00:12:34Z}
-    - {path: /run/php, owner: www-data, group: www-data, mtime: 2026-12-10T19:45:24Z}
-    - {path: /run/php/php-fpm.sock, type: link, target: /etc/alternatives/php-fpm.sock, mtime: 2026-12-10T19:45:24Z}
-    - {path: /run/php/php8.5-fpm.sock, type: sock, mode: "0660", owner: www-data, group: www-data, mtime: 2026-12-10T19:45:24Z}
-    - {path: /run/mysqld, owner: mysql, group: mysql, mtime: 2026-12-10T19:45:24Z}
-    - {path: /run/mysqld/mysqld.sock, type: sock, owner: mysql, group: mysql, mtime: 2026-12-10T19:45:24Z}
-    - {path: /run/mysqld/mysqlx.sock, type: sock, owner: mysql, group: mysql, mtime: 2026-12-10T19:45:24Z}
-    - {path: /var/log/nginx, group: adm, mtime: 2026-12-10T19:45:34Z}
-    - {path: /var/log/mysql, mode: "0750", owner: mysql, group: adm, mtime: 2026-12-10T19:45:42Z}
+    - {path: /run/php, owner: www-data, group: www-data, mtime: 2026-12-12T13:30:24Z}
+    - {path: /run/php/php-fpm.sock, type: link, target: /etc/alternatives/php-fpm.sock, mtime: 2026-12-12T13:30:24Z}
+    - {path: /run/php/php8.5-fpm.sock, type: sock, mode: "0660", owner: www-data, group: www-data, mtime: 2026-12-12T13:30:24Z}
+    - {path: /run/mysqld, owner: mysql, group: mysql, mtime: 2026-12-12T13:30:24Z}
+    - {path: /run/mysqld/mysqld.sock, type: sock, owner: mysql, group: mysql, mtime: 2026-12-12T13:30:24Z}
+    - {path: /run/mysqld/mysqlx.sock, type: sock, owner: mysql, group: mysql, mtime: 2026-12-12T13:30:24Z}
+    - {path: /var/log/nginx, group: adm, mtime: 2026-12-12T13:30:34Z}
+    - {path: /var/log/mysql, mode: "0750", owner: mysql, group: adm, mtime: 2026-12-12T13:30:42Z}
     - {path: /etc/alternatives/my.cnf, type: link, target: /etc/mysql/mysql.cnf, mtime: 2026-11-28T00:12:42Z}
     - {path: /etc/alternatives/php-fpm.sock, type: link, target: /run/php/php8.5-fpm.sock, mtime: 2026-11-28T00:12:24Z}
     - {path: /etc/alternatives/php, type: link, target: /usr/bin/php8.5, mtime: 2026-12-06T23:31:12Z}
@@ -554,12 +575,12 @@ filesystem:
     - {path: /usr/lib/systemd/system/nginx.service, type: file, mtime: 2026-03-27T14:26:06Z}
     - {path: /usr/lib/systemd/system/mysql.service, type: file, mtime: 2025-05-07T18:28:36Z}
     - {path: /usr/lib/systemd/system/php8.5-fpm.service, type: file, mtime: 2026-12-06T23:31:12Z}
-    - {path: /run/php/php8.5-fpm.pid, type: file, mtime: 2026-12-10T19:45:24Z}
-    - {path: /run/mysqld/mysqld.sock.lock, type: file, mode: "0600", owner: mysql, group: mysql, mtime: 2026-12-10T19:45:24Z}
-    - {path: /run/mysqld/mysqlx.sock.lock, type: file, mode: "0600", owner: mysql, group: mysql, mtime: 2026-12-10T19:45:24Z}
-    - {path: /var/log/nginx/access.log, type: file, mode: "0640", owner: www-data, group: adm, mtime: 2026-12-10T19:45:34Z}
-    - {path: /var/log/nginx/error.log, type: file, mode: "0640", owner: www-data, group: adm, mtime: 2026-12-10T19:45:38Z}
-    - {path: /var/log/mysql/error.log, type: file, mode: "0640", owner: mysql, group: adm, mtime: 2026-12-10T19:45:24Z}
+    - {path: /run/php/php8.5-fpm.pid, type: file, mtime: 2026-12-12T13:30:24Z}
+    - {path: /run/mysqld/mysqld.sock.lock, type: file, mode: "0600", owner: mysql, group: mysql, mtime: 2026-12-12T13:30:24Z}
+    - {path: /run/mysqld/mysqlx.sock.lock, type: file, mode: "0600", owner: mysql, group: mysql, mtime: 2026-12-12T13:30:24Z}
+    - {path: /var/log/nginx/access.log, type: file, mode: "0640", owner: www-data, group: adm, mtime: 2026-12-12T13:30:34Z}
+    - {path: /var/log/nginx/error.log, type: file, mode: "0640", owner: www-data, group: adm, mtime: 2026-12-12T13:30:38Z}
+    - {path: /var/log/mysql/error.log, type: file, mode: "0640", owner: mysql, group: adm, mtime: 2026-12-12T13:30:24Z}
     - {path: /var/www/html/config.php, type: file, mode: "0640", owner: www-data, group: www-data, mtime: 2026-12-02T16:20:00Z}
     - {path: /etc/os-release, type: link, target: ../usr/lib/os-release, mtime: 2026-08-26T04:45:00Z}
     - {path: /etc/resolv.conf, type: link, target: ../run/systemd/resolve/stub-resolv.conf, mtime: 2026-08-26T04:46:00Z}
