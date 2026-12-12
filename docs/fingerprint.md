@@ -160,6 +160,43 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 - **Başka kullanıcının sürecini gerçekten öldürmek** ölçülmedi; hata metni sinyal 0 ile ölçüldü, metin
   sinyalden bağımsızdır.
 
+## Web yığını ve M2c (ref-ubuntu, 2026-12-12)
+
+ref'e nginx 1.28.3, mysql-server 8.4.13 ve php8.5-fpm kuruldu; `scripts/collect_ref.sh` yeniden çalıştırıldı
+(ham çıktı `data/raw/ref3/`, git dışı). Persona'nın web yığını (süreçler, ikili boyutları/zamanları,
+`/etc/nginx`, `/etc/mysql`, `/etc/php/8.5` ağaçları, sürüm çıktıları) bu ölçümden.
+
+| Konu | Ölçülen | mirage |
+|---|---|---|
+| `test` / `[` (bash 5.3) | `[: missing `]'`, `integer expected`, `unary/binary operator expected`, `` `)' expected, found ]``; `test -t abc` → hata (2); `[ 0x10 -eq 16 ]` hata | `engine/testcmd.py` (bash `test.c` mantığı, özyinelemesiz) |
+| `/usr/bin/test`, `/usr/bin/[` | uutils bağlantısı: `test: invalid integer 'x'`, `[: missing ']'` | aynı sonuçlar; ölçülmeyen uutils hata metinleri `pending` |
+| `umask` | kullanıcı `0002` (`pam_umask`, `USERGROUPS_ENAB yes`), root `0022`; `-S`, `-p`, sembolik mod, hata metinleri (mod sonunda bash NUL baytı basar) | aynı; yeni dosya/dizin/yönlendirme ve `chmod +w` umask'a uyar; alt kabuk ve `bash -c` geri yükler |
+| `/usr/bin/kill` | procps-ng 4.0.4: usage, `-l` (`POLL`, `IO` değil), `-L` tablosu, `-V`, pid başına hata, `%1` → `'(null)'` + `'%1'` | aynı; builtin `kill` ile aynı süreç tablosu |
+| `type -a kill` | builtin + `/usr/bin/kill` + `/bin/kill` | aynı (`test`, `[` için de) |
+| Öldürülen servis (geçici kullanıcı birimiyle) | TERM → `○ … inactive (dead)`; KILL → `× … failed (Result: signal) since …`, `Duration:`, `Main PID: N (code=killed, signal=KILL)`, `Mem peak:`; listede `● … loaded failed failed`; `--failed` biçimi; günlükte `Main process exited, code=killed, status=9/KILL` + `Failed with result 'signal'.` | `systemctl status/is-active/is-failed/list-units/--failed` ve `ss -tulpn` süreç tablosundan türetilir |
+| `systemctl status` (nginx, mysql, php8.5-fpm, ssh, cron) | `-n 0` ile gövde; açılış günlüğü yalnızca systemd'nin `Starting/Started` satırları (nginx, mysql, php-fpm) | gövde ref düzeninde (PID'ler persona'nınki); CGroup ağacı canlı süreçlerden |
+| `--state=running` alt bilgisi | `N loaded units listed.` (`--all` ipucu yok) | düzeltildi (önceki persona dosyası ipucunu basıyordu) |
+
+### Varsayımlar (M2c)
+- **Kernel:** ref 7.0.0-48'e güncellendi (2 Aralık derlemesi); persona 10 Aralık'ta açılmış bir sunucu
+  olduğundan 7.0.0-44'te kaldı (tutarlı hikâye).
+- **Temiz çıkış:** nginx ve php-fpm `INT/QUIT/TERM`'de, mysqld `TERM`'de 0 ile çıkar → `Main PID: N
+  (code=exited, status=0/SUCCESS)`, birim `inactive (dead)`. Diğer daemon'lar (cron, sshd …) için systemd
+  kuralı: `HUP/INT/PIPE/TERM` temiz (`inactive`), diğer ölümcül sinyaller `failed`. sshd'nin TERM'de 255 ile
+  çıkması gibi ayrıntılar modellenmedi.
+- **Restart=** modellenmez (mysql ve php-fpm'de `on-failure`; gerçek sistemde KILL'den sonra yeniden başlar).
+  getty'ler de yeniden doğmaz. Kullanıcı yalnızca tutarlılık istedi.
+- Öldürülen birimin `Status:` ve `Tasks:` satırları düşer, `Memory:` → `Mem peak:` olur (probe biriminde ölçülen
+  düzen); `Docs:`/`Process:` satırları kalır.
+- `Tasks:` sınırı ref'in 1812'sinden persona'nın RAM'ine ölçeklendi (`9125`); `Memory`/`CPU` değerleri
+  persona süreçlerinin `ps` değerleriyle uyumlu seçildi, `Invocation:` kimlikleri rastgele üretildi.
+- Günlük satırları yalnızca root ve `adm` üyelerine görünür (ref'te `ubuntu` adm'de). sshd ve cron kendi
+  satırlarını günlüğe yazdığından onların `status`'u yalnızca `-n 0` ile cevaplanır, aksi `pending`.
+- Ölen nginx worker'ı yeniden doğmaz (gerçek nginx master yenisini başlatır); birim `active` kalır.
+- `ss` yalnızca `-tulpn` harfleriyle (her sıra/gruplama) cevaplanır; `-tlnp`, `-s` gibi düzenler terminal
+  genişliğine göre farklı sütun aralığı kullandığından `pending`.
+- `debian.cnf` parolası, boş nginx/mysql log'ları ve `index.php` etkin varsayılan site kurgusal.
+
 ## Bilinen, henüz taklit edilmeyen davranışlar
 
 | Davranış | ref-ubuntu | mirage | Plan |
@@ -169,7 +206,7 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 | Agent / X11 forwarding istekleri | reddedilir/kabul edilir | reddedilir, **ama loglanamıyor** (AsyncSSH bu istekler için kanca sunmuyor) | Bilinen eksik |
 | Geçersiz kullanıcı vs geçerli kullanıcı zamanlaması | OpenSSH sabit gecikmeye çalışır | tüm kullanıcılar aynı gecikme | — |
 | Yorumlayıcı kodu (`python3 -c 'print(1)'`, `perl -e 'print 1'`) | kodu çalıştırır (`1`) | sessiz başarı, çıktı yok | Kasıtlı (güvenlik kuralı 1/8) |
-| `sleep N`, `timeout` | gerçekten bekler; Ctrl+C `^C\r\n` basar, `$?`=130, satırın kalanı çalışmaz | gerçekten bekler (oturum süresiyle sınırlı, boşta sayılmaz); Ctrl+C aynı baytlar, aynı `$?`; uyku sırasında yazılan tuşlar tty gibi yankılanır ve prompt'tan sonra tekrar görünür (ref'teki gibi). **Fark:** motor satırı önceden çalıştırır, SSH katmanı yalnızca çıktıyı bekletir; `sleep 5; cd /tmp` + Ctrl+C'de `cd` yine de uygulanmış olur | ✅ (fark kabul edildi) |
+| `sleep N`, `timeout` | gerçekten bekler; Ctrl+C `^C\r\n` basar, `$?`=130, satırın kalanı çalışmaz | gerçekten bekler (oturum süresiyle sınırlı, boşta sayılmaz); Ctrl+C aynı baytlar, aynı `$?`; uyku sırasında yazılan tuşlar tty gibi yankılanır ve prompt'tan sonra tekrar görünür (ref'teki gibi). Motor satırı komut komut çalıştırır (M2c): `sleep 5; cd /tmp` + Ctrl+C'de `cd` çalışmaz. **Kalan fark:** yönlendirmeli grup (`{ …; } >f`), boru hattı, `$(...)` ve `timeout` içinde komutlar önceden çalışır, bekleme sonra gelir: `{ sleep 9; kill -9 1251; } >/dev/null` + Ctrl+C'de nginx yine ölmüş olur (gösterilmeyen çıktı sonuca/log'a girmez) | ✅ (fark kabul edildi) |
 | Arka plan işi `cmd &` | `[1] PID`, sonraki prompt'ta `[1]+  Done ...` | `[1] PID` var, `Done` satırı yok | Bilinen eksik |
 | Normal kullanıcıyla PTY'de `sudo` | sudo-rs şifre sorar | `pending` (şifre istemi sonraki adım) | M2b+/M3 |
 | `wget` / `curl` | gerçekten bağlanır | asla bağlanmaz: ad → DNS hatası, IP → `Connection refused` (ref metinleri); URL `cowrie.session.file_download` | Kasıtlı (güvenlik kuralı 3) |
@@ -181,11 +218,11 @@ listesini persona'daki listeyle ve sırayla sınırlar. Test bunu korur.
 | `ss -tulpn` root ile | `Process` sütunu (`users:(("sshd",pid=…))`) | sütun yok (normal kullanıcı görünümü) | Bilinen fark |
 | `hostname YENI` root ile | adı değiştirir | `pending` | Bilinen eksik |
 | `lsblk` | snap `loop` aygıtları da listelenir | yalnız `vda` (snap'siz kurulum hikâyesi) | Kasıtlı |
-| `kill`/`pkill`/`killall` | süreç ölür, `ps`'te görünmez | ölümcül sinyalde persona süreci ve çocukları (systemd cgroup'u: nginx worker'ları) oturum boyunca ölü; `ps`, `pkill`, `killall`, `kill` görmez. Hata metinleri ref'ten (sinyal 0 ile güvenle ölçüldü). `kill -9 $$` / `kill -9 -1` oturumu `exit-signal` ile kapatır. **Fark:** `ss -tulpn` ve `systemctl` çıktıları statik (öldürülen servis hâlâ dinliyor/çalışıyor görünür); systemd'nin `Restart=on-failure` ile yeniden başlatması yok; desen regex değil düz metin (ReDoS) | ✅ (farklar kabul edildi) |
+| `kill`/`pkill`/`killall` | süreç ölür, `ps`'te görünmez | ölümcül sinyalde persona süreci ve çocukları (systemd cgroup'u: nginx worker'ları) oturum boyunca ölü; `ps`, `pkill`, `killall`, `kill` görmez. Hata metinleri ref'ten (sinyal 0 ile güvenle ölçüldü). `kill -9 $$` / `kill -9 -1` oturumu `exit-signal` ile kapatır. `ss -tulpn` ve `systemctl` öldürülen servisi `inactive`/`failed` gösterir (M2c). **Fark:** systemd'nin `Restart=on-failure` ile yeniden başlatması yok; desen regex değil düz metin (ReDoS) | ✅ (farklar kabul edildi) |
 | `/etc/skel` ve `~/.bashrc`, `~/.profile`, `~/.bash_logout` | var | ref'ten (skel = deploy'un dosyaları; root = base-files `dot.bashrc`/`dot.profile`); alias'lar testle eşitlenir | ✅ |
 | Dizin arama izni (`/root/x` normal kullanıcıyla) | `Permission denied` (uutils `ls`: `cannot open file`, `head`/`tail`: `cannot open '…' for reading`) | aynı (VFS yol yürüyüşünde x izni) | ✅ |
-| Normal kullanıcının umask'ı | `002` (yeni dosya `0664`) | `022` (`0644`); `umask` builtin'i yok | **Bilinen fark (yeni bulgu, düzeltilmedi)** |
-| `/usr/bin/kill` (procps) | var: `/usr/bin/kill: (1): Operation not permitted` | dosya yok | Bilinen eksik |
+| Normal kullanıcının umask'ı | `002` (yeni dosya `0664`) | aynı; `umask` builtin'i (M2c) | ✅ |
+| `/usr/bin/kill` (procps) | var: `/usr/bin/kill: (1): Operation not permitted` | aynı (procps-ng 4.0.4 metinleri, M2c) | ✅ |
 | `chmod -R`, `--reference` | çalışır | `pending` | Bilinen eksik |
 | Çekirdek iş parçacıkları (`[kworker/…]`) | ~70, boot'a göre değişir | sabit, yaklaşık bir liste | Yaklaşık |
 | `uptime`/`w` yük ortalaması | gerçek yük | dakikaya göre deterministik küçük değerler | Yaklaşık |
