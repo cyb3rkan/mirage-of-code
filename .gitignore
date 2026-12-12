@@ -23,3 +23,6 @@ config.yaml
 data/host_keys/
 data/logs/
 data/raw/
+
+# Agent instruction copies for other tools (CLAUDE.md is the source)
+AGENTS.md
