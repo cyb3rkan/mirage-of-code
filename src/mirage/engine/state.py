@@ -90,6 +90,10 @@ class Out:
             self._sent += 1
             await self.sink(fd, text)
 
+    def drop_unsent(self) -> None:
+        """Ctrl+C: what never reached the terminal is not part of the result."""
+        del self.chunks[self._sent :]
+
     def _mergeable(self, fd: int) -> bool:
         return len(self.chunks) > self._sent and self.chunks[-1][0] == fd
 

@@ -2,6 +2,7 @@
 (data/raw/ref3, 2026-12-12; a probe unit killed with TERM and KILL)."""
 
 import re
+from datetime import UTC, datetime
 
 import pytest
 
@@ -14,6 +15,9 @@ from tests.conftest import PERSONA_DIR
 NGINX = "nginx.service - A high performance web server and a reverse proxy server"
 LIST = "systemctl list-units --type=service --no-pager"
 RUNNING = "systemctl list-units --type=service --state=running --no-pager"
+ACTIVE = "     Active: active (running) "
+FAILED = "     Active: failed (Result: signal) "
+NOW = datetime(2026, 12, 12, 14, 0, tzinfo=UTC).timestamp()  # the tests' fixed clock
 
 
 @pytest.fixture(scope="module")
@@ -22,8 +26,13 @@ def persona():
 
 
 @pytest.fixture
-def engine(persona):
-    return Engine(persona)
+def clock():
+    return {"now": NOW}
+
+
+@pytest.fixture
+def engine(persona, clock):
+    return Engine(persona, clock=lambda: clock["now"])
 
 
 def shell(engine, user="root", mode="exec"):
@@ -107,8 +116,7 @@ async def test_status_of_a_running_service(engine):
     result = await shell(engine).run("systemctl status nginx")
     lines = result.stdout.splitlines()
     assert lines[0] == "● " + NGINX
-    assert lines[2].startswith("     Active: active (running) since Thu 2026-12-10 19:45:11 UTC; ")
-    assert lines[2].endswith(" ago")
+    assert lines[2] == ACTIVE + "since Thu 2026-12-10 19:45:11 UTC; 1 day 18h ago"
     cgroup = lines[lines.index("     CGroup: /system.slice/nginx.service") + 1 :]
     assert cgroup[0].startswith('             ├─1251 "nginx: master process')
     assert cgroup[4] == '             └─1255 "nginx: worker process"'
@@ -174,14 +182,15 @@ async def test_unmodelled_forms_go_to_the_fallback(engine, line):
 # --- killed services -----------------------------------------------------------------------
 
 
-async def test_kill_9_leaves_nginx_failed_everywhere(engine):
+async def test_kill_9_leaves_nginx_failed_everywhere(engine, clock):
     sh = shell(engine)
     await sh.run("kill -9 1251")
+    clock["now"] += 5
     status = await sh.run("systemctl status nginx")
     lines = status.stdout.splitlines()
     assert lines[0] == "× " + NGINX
-    assert lines[2].startswith("     Active: failed (Result: signal) since Sat 2026-12-12 ")
-    assert lines[3].startswith("   Duration: 1d 18h ")
+    assert lines[2] == FAILED + "since Sat 2026-12-12 14:00:00 UTC; 5s ago"
+    assert lines[3] == "   Duration: 1d 18h 14min 49s"
     assert "   Main PID: 1251 (code=killed, signal=KILL)" in lines
     assert "   Mem peak: 11.2M" in lines
     assert not any(line.startswith(("      Tasks:", "     CGroup:")) for line in lines)
@@ -264,3 +273,26 @@ async def test_ss_flag_orders(engine, line):
 async def test_states_belong_to_the_session(engine):
     await shell(engine).run("kill -9 1251")
     assert (await shell(engine).run("systemctl is-active nginx")).stdout == "active\n"
+
+
+@pytest.mark.parametrize("name", ["'a b'", "../../etc/passwd", "'nginx;id'", "''"])
+async def test_odd_unit_names_go_to_the_fallback(engine, name):
+    result = await shell(engine).run(f"systemctl status {name}")
+    assert (result.route, result.stderr) == (Route.PENDING, "")
+
+
+@pytest.mark.parametrize(
+    ("number", "name"),
+    [(9, "KILL"), (29, "IO"), (34, "RTMIN+0"), (40, "RTMIN+6"), (64, "RTMIN+30")],
+)
+def test_systemd_signal_names(number, name):
+    assert services.signal_name(number) == name
+
+
+async def test_realtime_signal_in_status(engine):
+    sh = shell(engine)
+    await sh.run("kill -40 1251")
+    assert (
+        "   Main PID: 1251 (code=killed, signal=RTMIN+6)"
+        in (await sh.run("systemctl status nginx -n0")).stdout.splitlines()
+    )

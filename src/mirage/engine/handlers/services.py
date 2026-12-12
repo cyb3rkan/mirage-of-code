@@ -173,6 +173,15 @@ def ss(state: ShellState, args: list[str], out: Out) -> int:
 # --- systemctl -------------------------------------------------------------------------------
 
 
+def signal_name(number: int) -> str:
+    """systemd signal_to_string(): bash's names up to 31, "RTMIN+n" for real-time ones."""
+    if 1 <= number <= len(procs.SIGNAL_NAMES):
+        return procs.SIGNAL_NAMES[number - 1]
+    if 34 <= number <= 64:
+        return f"RTMIN+{number - 34}"
+    return str(number)
+
+
 def _timestamp(ts: float) -> str:
     return strftime(ts, "%a %Y-%m-%d %H:%M:%S") + " UTC"
 
@@ -272,7 +281,7 @@ def _journal(state: ShellState, service: ServiceFact, now: UnitState, title: str
     if now.active == "inactive":
         entries.append((now.since, f"{prefix} {unit}: Deactivated successfully."))
     elif now.active == "failed":
-        name = procs.signal_name(now.signal) or str(now.signal)
+        name = signal_name(now.signal)
         entries.append(
             (
                 now.since,
@@ -310,7 +319,7 @@ def status_text(state: ShellState, service: ServiceFact, lines: int | None) -> s
             how = (
                 "code=exited, status=0/SUCCESS"
                 if now.exited
-                else f"code=killed, signal={procs.signal_name(now.signal)}"
+                else f"code=killed, signal={signal_name(now.signal)}"
             )
             text.append(f"   Main PID: {service.pid} ({how})")
         elif label == "Memory":
@@ -334,7 +343,12 @@ _UNIT_SUFFIXES = (
 )  # fmt: skip
 
 
+_UNIT_NAME = re.compile(r"[A-Za-z0-9:_.@\-]{1,255}")  # systemd unit_name_is_valid()
+
+
 def _unit_name(name: str) -> str:
+    if not _UNIT_NAME.fullmatch(name):
+        raise Unhandled  # systemd escapes or maps it ("Invalid unit name ..."): not modelled
     if not name.endswith(_UNIT_SUFFIXES):
         return name + ".service"
     if not name.endswith(".service"):

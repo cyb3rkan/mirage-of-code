@@ -293,7 +293,16 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
     async def _execute(self, line: str, *, pasted: bool = False) -> bool:
         """Run one input line and write its output. Returns True if the shell ended."""
         start = time.monotonic()
-        result = await self.shell.run(line, sink=self._sink)  # output streams via _sink
+        try:
+            result = await self.shell.run(line, sink=self._sink)  # output streams via _sink
+        except asyncio.CancelledError:
+            # The client left during a pause: still log the line and what it did
+            # (a bot's last payload, its download URLs).
+            partial = self.shell.cancelled()
+            if partial is not None:
+                latency_ms = round((time.monotonic() - start) * 1000)
+                await self._log(line, partial, latency_ms=latency_ms, pasted=pasted)
+            raise
         latency_ms = round((time.monotonic() - start) * 1000)  # pauses (sleep) included
         self._continuation = result.continuation
         return await self._show(line, result, latency_ms=latency_ms, pasted=pasted, sent=True)
@@ -326,6 +335,21 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                 await self._sink(fd, text)
         if result.interrupted:  # Ctrl+C killed the running command and the rest of the line
             self._write_raw("^C\r\n")
+        await self._log(line, result, latency_ms=latency_ms, pasted=pasted)
+        if result.end_session and not result.interrupted:
+            if result.exit_signal is not None:
+                self._exit_signal(result.exit_signal)
+                return True
+            if self._pty:
+                self._write_raw("logout\r\n")
+            self._exit(result.exit_status)
+            return True
+        return False
+
+    async def _log(
+        self, line: str, result: CommandResult, *, latency_ms: int, pasted: bool
+    ) -> None:
+        """The events of one input line: the input, what it did, its output summary."""
         if line.strip():
             await self._server.emit(
                 EventId.COMMAND_INPUT,
@@ -344,17 +368,8 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                 output_len=len(result.text),
                 latency_ms=latency_ms,
                 route=str(result.route),
-                exit_status=self._last_status,
+                exit_status=result.exit_status,
             )
-        if result.end_session and not result.interrupted:
-            if result.exit_signal is not None:
-                self._exit_signal(result.exit_signal)
-                return True
-            if self._pty:
-                self._write_raw("logout\r\n")
-            self._exit(result.exit_status)
-            return True
-        return False
 
     async def _pause(self, seconds: float) -> bool:
         """Wait like a running command; False if Ctrl+C (PTY) interrupted it.

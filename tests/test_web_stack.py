@@ -119,3 +119,11 @@ async def test_alternatives_links(engine):
     assert "/usr/bin/php -> /etc/alternatives/php" in listing
     assert "/etc/alternatives/php -> /usr/bin/php8.5" in listing
     assert "!includedir /etc/mysql/conf.d/" in (await run(engine, "cat /etc/mysql/my.cnf")).stdout
+
+
+@pytest.mark.parametrize(
+    "line", ["php -h", "php --foo", "php -d x=1 -r 'system(1);'", "php8.5 -x", "/usr/bin/php -v"]
+)
+async def test_php_never_reaches_the_fallback(engine, line):
+    """Security rule 8: an interpreter's options stay blocked, never pending (LLM)."""
+    assert (await run(engine, line)).route == Route.BLOCKED

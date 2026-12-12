@@ -21,6 +21,10 @@ class Shell(Protocol):
         all of it for the log."""
         ...
 
+    def cancelled(self) -> CommandResult | None:
+        """What the last line did before a disconnect cancelled it (for the log)."""
+        ...
+
     def precmd(self) -> str:
         """Bytes bash prints before the prompt (PROMPT_COMMAND), e.g. OSC 3008."""
         ...
@@ -61,6 +65,9 @@ class EchoShell:
         if sink is not None:
             await sink(STDOUT, line + "\n")
         return CommandResult(((STDOUT, line + "\n"),), 0, Route.ECHO)
+
+    def cancelled(self) -> CommandResult | None:
+        return None
 
     def precmd(self) -> str:
         return ""

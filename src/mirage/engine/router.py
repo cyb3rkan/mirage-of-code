@@ -11,6 +11,7 @@ depth limit, and every command line has a command budget.
 
 from __future__ import annotations
 
+import asyncio
 import contextlib
 import errno
 import inspect
@@ -243,6 +244,7 @@ class EngineShell:
             pid=8000 + secrets.randbelow(30000),
         )
         self._pending: list[str] = []  # lines of an incomplete command (PS2)
+        self._cancelled: CommandResult | None = None
         self._pending_start = 1
         self._routes: list[Route] = []
         self._sub_status: int | None = None  # status of the last $(...) of a command
@@ -297,6 +299,7 @@ class EngineShell:
         end_status: int | None = None
         end_signal: str | None = None
         interrupted = False
+        self._cancelled = None
         try:
             if state.mode == "exec":
                 state.exec_command = text
@@ -310,6 +313,11 @@ class EngineShell:
             interrupted = True
             self._pending.clear()
             state.last_status = 130
+        except asyncio.CancelledError:  # the client went away during a pause
+            self._pending.clear()
+            out.drop_unsent()
+            self._cancelled = self._result(out, None, interrupted=True)
+            raise
         except builtins.ExitShell as exc:
             end_status = exc.status
             self._pending.clear()
@@ -332,7 +340,14 @@ class EngineShell:
             except Interrupted:
                 interrupted = True
                 state.last_status = 130
+        if interrupted:
+            out.drop_unsent()  # buffered output after the pause was never shown
         return self._result(out, end_status, end_signal, interrupted=interrupted)
+
+    def cancelled(self) -> CommandResult | None:
+        """The part of the last line that ran before its task was cancelled (a
+        disconnect during a pause): its events and output, for the log."""
+        return self._cancelled
 
     def _reset_nesting(self) -> None:
         """Back to the login shell (subshell context managers restore this too)."""
@@ -752,7 +767,8 @@ class EngineShell:
             if inspect.isawaitable(status):
                 status = await status
         except Unhandled:
-            self._routes.append(Route.PENDING)  # options not modelled: LLM in M3
+            # options not modelled: LLM in M3, but never for an interpreter (rule 8)
+            self._routes.append(Route.BLOCKED if route == Route.BLOCKED else Route.PENDING)
             return 0
         except (builtins.ExitShell, procs.ShellKilled, _Budget, Interrupted):
             raise
@@ -760,7 +776,7 @@ class EngineShell:
             # Never let one program end the attacker's session: the line is still logged.
             # The traceback goes through render.SafeFormatter (attacker text is escaped).
             _log.exception("program failed, routed as pending")
-            self._routes.append(Route.PENDING)
+            self._routes.append(Route.BLOCKED if route == Route.BLOCKED else Route.PENDING)
             return 0
         self._routes.append(route)
         return status
