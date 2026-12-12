@@ -19,6 +19,7 @@ from tests.conftest import PERSONA_DIR, read_events, wait_for_event
 
 PROMPT = "root@web-prod-02:~# "
 LIMITS = LogLimits(raw_bytes=1_000_000, session_bytes=5_000_000, critical_bytes=10_000_000)
+HANG_GUARD_SECONDS = 300  # fails a deadlocked test; far above any runner's slowness
 
 
 @pytest.fixture(scope="session")
@@ -211,10 +212,14 @@ class _Guesser(asyncssh.SSHClient):
 
 
 async def test_max_auth_tries_disconnects_like_openssh(make_honeypot):
-    hp, log = await make_honeypot()
+    # No wall-clock budget: the server's delays are zero and the test waits on events,
+    # so a slow CI runner (CPU-bound post-quantum key exchange) cannot make it fail.
+    hp, log = await make_honeypot(
+        auth={"fail_delay_seconds": 0, "max_tries_disconnect_delay_seconds": 0}
+    )
     with pytest.raises(asyncssh.Error) as info:
-        await asyncio.wait_for(
-            asyncssh.connect(
+        async with asyncio.timeout(HANG_GUARD_SECONDS):  # only a hang, never slowness
+            await asyncssh.connect(
                 "127.0.0.1",
                 hp.port,
                 username="admin",
@@ -223,12 +228,15 @@ async def test_max_auth_tries_disconnects_like_openssh(make_honeypot):
                 client_keys=None,
                 agent_path=None,
                 config=None,
-            ),
-            10,
-        )
+            )
+    assert isinstance(info.value, asyncssh.DisconnectError)
     assert "Too many authentication failures" in str(info.value)
-    await wait_for_event(log, "cowrie.session.closed")
-    assert len(events_of(log, "cowrie.login.failed")) == 6
+    # stop() returns once every connection has finished(): session.closed is written
+    # after the last login.failed, so the log is complete without polling it.
+    await hp.stop()
+    eventids = [e["eventid"] for e in read_events(log)]
+    assert eventids.count("cowrie.login.failed") == 6
+    assert eventids[-1] == "cowrie.session.closed"
 
 
 async def test_public_key_attempt_logged_and_rejected(make_honeypot):
