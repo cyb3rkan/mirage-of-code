@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import math
 import shlex
 import time
 from collections import deque
@@ -20,6 +21,7 @@ from mirage.models import (
     DELAY,
     RAW,
     STDERR,
+    WATCH,
     CommandResult,
     EventId,
     Interrupted,
@@ -312,6 +314,9 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         """The engine's output, command by command, in order (Interrupted = Ctrl+C)."""
         if fd == DELAY:  # sleep: the next command starts after the pause
             if not await self._pause(float(text)):
+                raise Interrupted
+        elif fd == WATCH:  # a slow command (the LLM): wait for Ctrl+C until it is cancelled
+            if not await self._pause(math.inf):
                 raise Interrupted
         elif fd == RAW:
             self._write_raw(text)

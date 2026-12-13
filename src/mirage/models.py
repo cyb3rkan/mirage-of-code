@@ -69,10 +69,14 @@ STDERR = 2
 DELAY = -1
 # Not a stream either: terminal bytes written as they are (bash's PS0 before a command).
 RAW = -2
+# Not a chunk: sent straight to the sink while a command waits on something slow (the
+# LLM). The sink watches the terminal and raises Interrupted on Ctrl+C; the caller
+# cancels the call when the wait is over. A sink may also just return (no watching).
+WATCH = -3
 
 # Where the output of an input line goes while it runs: (fd, text) chunks in order,
 # STDOUT/STDERR, DELAY (the sink waits; raising Interrupted stops the rest of the
-# line) and RAW. The SSH session is the sink of the engine (docs/SPEC.md §5.3).
+# line), RAW and WATCH. The SSH session is the sink of the engine (docs/SPEC.md §5.3).
 Sink = Callable[[int, str], Awaitable[None]]
 
 

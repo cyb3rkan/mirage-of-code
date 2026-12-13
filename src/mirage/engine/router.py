@@ -346,6 +346,7 @@ class EngineShell:
         self._routes = []
         self._ps0_sent = False
         out = Out(tty=state.mode == "interactive", sink=sink)
+        state.terminal = sink
         text = line[: self.engine.max_input_length]
         pattern = injection.suspected(text)
         if pattern is not None:  # a classifier signal (docs/SPEC.md §5.4): only logged

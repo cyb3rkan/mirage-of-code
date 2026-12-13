@@ -55,8 +55,10 @@ def reads_like_text(text: str) -> bool:
 
 
 def plain_command(text: str) -> bool:
-    """A command line that may go into the prompt: one line, no control characters."""
-    return _CONTROL.search(text) is None
+    """A command line that may go into the prompt: one line of ASCII, no control
+    characters. Non-ASCII text could hide sentence words from the checks (Cyrillic
+    letters that look Latin, zero-width characters), so it never reaches the model."""
+    return text.isascii() and _CONTROL.search(text) is None
 
 
 def safe_path(path: str) -> bool:

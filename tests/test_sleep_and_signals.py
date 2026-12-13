@@ -11,7 +11,8 @@ import time
 import asyncssh
 import pytest
 
-from mirage.config import MirageConfig
+from mirage.config import LLMConfig, MirageConfig
+from mirage.engine.llm import LLMService
 from mirage.engine.router import Engine
 from mirage.engine.state import MAX_DELAY
 from mirage.models import DELAY, ShellContext
@@ -19,6 +20,7 @@ from mirage.persona.loader import load_persona
 from mirage.ssh.server import Honeypot
 from mirage.storage.events import EventLog, LogLimits
 from tests.conftest import PERSONA_DIR
+from tests.fakes import FakeLLM
 
 NOW = 1_797_150_300.0  # 2026-12-13 08:25:00 UTC
 NGINX_PIDS = {1251, 1252, 1253, 1254, 1255}
@@ -461,7 +463,7 @@ def host_key_dir(tmp_path_factory):
 async def make_honeypot(tmp_path, host_key_dir):
     started = []
 
-    async def factory(**overrides):
+    async def factory(llm=None, **overrides):
         data = {
             "server": {"host": "127.0.0.1", "port": 0, "host_key_dir": str(host_key_dir)},
             "auth": {
@@ -479,7 +481,13 @@ async def make_honeypot(tmp_path, host_key_dir):
         events = EventLog(config.logging.event_log, sensor="test", limits=LIMITS)
         await events.open()
         persona = load_persona(PERSONA_DIR)
-        hp = Honeypot(config, persona, events, Engine.from_config(persona, config.limits))
+        service = None
+        if llm is not None:
+            llm_config = LLMConfig.model_validate(
+                {"model": llm.model, "canary": "zq7-CANARY-x81bVt2", "timeout_seconds": 30}
+            )
+            service = LLMService(llm, llm_config, persona)
+        hp = Honeypot(config, persona, events, Engine.from_config(persona, config.limits, service))
         try:
             await hp.start()
         except Exception:
@@ -545,6 +553,32 @@ async def test_ssh_ctrl_c_interrupts_sleep(make_honeypot):
         assert time.monotonic() - start < 2
         assert PROMPT in out
         assert out.index("^C\r\n") < out.index(PROMPT)
+        proc.stdin.write("echo $?\r")
+        out = await read_until(proc.stdout, PROMPT)
+        assert "130" in out
+        proc.stdin.write("exit\r")
+        await asyncio.wait_for(proc.wait_closed(), 5)
+
+
+async def test_ssh_ctrl_c_stops_an_llm_answer(make_honeypot):
+    """Ctrl+C while the LLM streams: the stream closes at once, ^C, $? = 130."""
+    gate = asyncio.Event()  # never set: the model "thinks" until the call is cancelled
+    fake = FakeLLM({"apt list --upgradable": "Listing... Done\n"}, gate=gate)
+    hp = await make_honeypot(llm=fake)
+    async with await connect(hp.port) as conn:
+        proc = await conn.create_process(term_type="xterm-256color")
+        await read_until(proc.stdout, PROMPT)
+        proc.stdin.write("apt list --upgradable; echo after\r")
+        await read_until(proc.stdout, "echo after\r\n")
+        await asyncio.sleep(0.3)
+        assert fake.active == 1
+        start = time.monotonic()
+        proc.stdin.write("\x03")
+        out = await read_until(proc.stdout, PROMPT, within=3)
+        assert time.monotonic() - start < 2  # not the 30 s LLM timeout
+        assert out.index("^C\r\n") < out.index(PROMPT)
+        assert "after" not in out
+        assert (fake.active, fake.closed) == (0, 1)  # the stream was closed
         proc.stdin.write("echo $?\r")
         out = await read_until(proc.stdout, PROMPT)
         assert "130" in out

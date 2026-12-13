@@ -15,15 +15,15 @@ import asyncio
 import logging
 import time
 from collections import deque
-from collections.abc import AsyncIterator, Callable, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Coroutine, Mapping, Sequence
 from contextlib import aclosing
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Protocol
+from typing import TYPE_CHECKING, Any, Protocol
 
 from mirage.engine import prompts
 from mirage.engine.llmfilter import Blocked, LineFilter
 from mirage.engine.state import Out
-from mirage.models import STDERR, STDOUT, EventId
+from mirage.models import STDERR, STDOUT, WATCH, EventId, Interrupted, Sink
 
 if TYPE_CHECKING:
     from mirage.config import LLMConfig
@@ -75,6 +75,34 @@ class LLMBackend(Protocol):
 
 _log = logging.getLogger(__name__)
 TOKEN_CHARS = 4  # rough characters per token, for calls whose usage never arrived
+
+
+async def until_interrupted(work: Coroutine[Any, Any, None], terminal: Sink | None) -> None:
+    """Run ``work`` while the terminal watches for Ctrl+C (models.WATCH).
+
+    On Ctrl+C the work is cancelled (an open stream closes through its ``aclosing``)
+    and :class:`Interrupted` is raised once it has stopped. A watch that ends without
+    Ctrl+C (no PTY, a sink that does not watch) leaves the work running to its end.
+    """
+    if terminal is None:
+        await work
+        return
+    task = asyncio.ensure_future(work)
+    watch = asyncio.ensure_future(terminal(WATCH, ""))
+    try:
+        await asyncio.wait((task, watch), return_when=asyncio.FIRST_COMPLETED)
+        if not task.done() and watch.exception() is None:
+            await task
+    finally:
+        task.cancel()
+        watch.cancel()
+        await asyncio.wait((task, watch))  # the stream is closed before anything goes on
+    error = None if watch.cancelled() else watch.exception()
+    if error is not None:
+        if not task.cancelled():
+            task.exception()  # retrieved: an error of the stopped work no longer matters
+        raise error
+    task.result()
 
 
 @dataclass(frozen=True, slots=True)
@@ -257,7 +285,9 @@ class LLMService:
                 await out.flush()
 
         messages = [*self.prefix, *prompts.history_messages(session.history), last]
-        try:
+
+        async def generate() -> None:
+            nonlocal acquired, first, received
             async with asyncio.timeout(cfg.timeout_seconds):
                 async with self._semaphore:
                     acquired = self._monotonic()
@@ -274,6 +304,15 @@ class LLMService:
                     if usage.done_reason == "length":
                         line_filter.discard()  # cut by num_predict: no half last line
                     await show(line_filter.finish())
+
+        try:
+            await until_interrupted(generate(), state.terminal)
+        except Interrupted:
+            # Ctrl+C: the stream is closed (aclosing) and the semaphore released. What
+            # was shown stays on the screen, but a killed command is not an answer:
+            # nothing is cached or kept in the prompt history.
+            self._record(state, session, usage, received, "interrupted", start, acquired, first)
+            raise
         except TimeoutError:
             outcome = "timeout"
         except Blocked as exc:

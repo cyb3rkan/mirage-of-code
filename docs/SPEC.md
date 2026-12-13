@@ -558,7 +558,8 @@ Persona `outputs/index.yaml` + `files/` + handler'lar + şablon alanları. Exit 
   `service X start|stop`, `journalctl --vacuum-*`, aygıtlı `mount`, `-l`'siz `fdisk`) LLM'e gitmez:
   `unmodelled`. `STATE` cevabı önbellekte anlık görüntü metniyle anahtarlanır: durum değişince yeniden sorulur.
 - **Prompt'a giren saldırgan metni (M3b incelemesi):** komut satırı (satır sonu/kontrol karakteri, 200+
-  karakter, 4+ kelimelik argüman, argümanlar boyunca cümle sözcükleri veya injection kalıbı → `unmodelled`),
+  karakter, ASCII dışı karakter (homoglif, sıfır genişlikli boşluk), 4+ kelimelik argüman, argümanlar
+  boyunca cümle sözcükleri veya injection kalıbı → `unmodelled`),
   cwd (düz değilse en yakın düz üst dizin) ve değişen yollar (en çok 4 bileşen × 32 karakter, cümle değil).
   Model prompt'unu geri yazarsa (`Command: …`, başlıklar, prompt satırları) `prompt_echo` ile reddedilir.
 - Bütçe ve önbellek **SSH bağlantısı** başınadır (bir bağlantının kanalları paylaşır).
@@ -575,6 +576,11 @@ Persona `outputs/index.yaml` + `files/` + handler'lar + şablon alanları. Exit 
 - Timeout akış ortasında gelirse: yazılmış kısım kalır, yeni satır + prompt; gösterilen kısım önbelleğe
   girer (aynı komut aynı cevabı verir).
 - Model `num_predict` sınırında durursa (`done_reason: length`) yarım son satır gösterilmez.
+- **Ctrl+C (M3b eki):** LLM beklenirken motor sink'e `WATCH` gönderir; SSH katmanı (PTY'de) `sleep`'teki
+  gibi Ctrl+C dinler, yazılan tuşları tty gibi yankılar. Ctrl+C'de akış iptal edilir (`aclosing` isteği
+  kapatır, semafor bırakılır), `^C` basılır, `$?` 130, satırın kalanı çalışmaz; gösterilen kısım ekranda
+  kalır ama önbelleğe ve prompt geçmişine girmez (`outcome: interrupted`, üretilen kısım bütçeye yazılır).
+  Boru hattı ve `$(...)` içindeki LLM çağrısı da kesilir.
 - Satır `<program>: ` ile başlıyorsa stderr'e gider; ilk satır stderr ise exit status 1.
 - Filtre (`engine/llmfilter.py`) ayrıca kontrol karakterlerini (ESC dahil) atar, baştaki boş satırları ve
   komutun yankısını düşürür, dejenere tekrarı (`0 0 0 …`, aynı satır 4 kez) reddeder.
@@ -665,7 +671,7 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 | `mirage.ioc.decoded` | `encoding` (`base64`), `decoded` (kısaltılmış), `sha256` |
 | `mirage.syntax.unsupported` | `input` (en çok 1024 karakter), `construct` (ör. `keyword for`, `here-document`) |
 | `mirage.transfer.rejected` | `kind: scp/sftp`, `detail` |
-| `mirage.llm.call` | `model`, `prompt_tokens`, `cached_prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms` (semafor alındıktan sonra), `wait_ms` (semafor), `cached` (bağlantı önbelleği), `outcome` (`ok`/`cache`/`timeout`/`blocked`/`error`/`cancelled`) |
+| `mirage.llm.call` | `model`, `prompt_tokens`, `cached_prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms` (semafor alındıktan sonra), `wait_ms` (semafor), `cached` (bağlantı önbelleği), `outcome` (`ok`/`cache`/`timeout`/`blocked`/`error`/`cancelled`/`interrupted`) |
 | `mirage.llm.blocked` | `reason` (`refusal`, `markdown`, `thinking`, `canary`, `repetition`, `prompt_echo`, `contradiction:<tür>`, `budget_calls`, `budget_tokens`) |
 | `mirage.injection.suspected` | `input`, `pattern` |
 | `mirage.log.truncated` | `tier` (`raw`/`normal`/`critical`), `limit_bytes` |

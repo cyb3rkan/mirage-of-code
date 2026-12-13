@@ -7,6 +7,33 @@ Faz 1 dikey dilimi önce biter: **M3b** (LLM istemcisi, prompt, guardrail'ler) �
 **Kural:** M4'e kadar her milestone'un kapsamı dar tutulur. Kapsam dışına taşan bir fikir uygulanmadan önce
 buraya yazılır. Ölçülen farkların ayrıntısı: `docs/fingerprint.md`.
 
+## İnternete açmadan önce şart
+Bunlar gerçekçilik değil, **güvenlik/kaynak** işleri: honeypot localhost dışına açılmadan (Faz 2 VPS) önce
+yapılır. Diğer bölümlerdeki maddeler gerçek veriye göre önceliklendirilir; bunlar beklemez.
+- **Kaynak IP başına LLM bütçesi:** bütçe bugün SSH bağlantısı başına (20 çağrı / 8000 token). Yeniden
+  bağlanan saldırgan bütçeyi sıfırlar; bir IP'nin kayan pencerede (ör. saatlik) toplam çağrı/token sınırı
+  olmalı. Aynı mekanizmayla kaynak IP başına kuyruk sınırı (aşağıdaki adalet maddesi).
+- **`| sh` ile LLM çıktısının yeniden çalıştırılması:** `apt list | sh`, `$(komut)` veya `eval` LLM'in ürettiği
+  metni kabuğa girdi yapar; o metindeki komutlar yeniden LLM'e gidebilir (LLM → kabuk → LLM). Genel iç içe
+  sınır (derinlik 8, satır başına 1000 komut) var ama LLM'e özgü değil: LLM kaynaklı metinden doğan
+  komutlar için **iç içe LLM çağrı derinliği 1** (ikinci seviye `unmodelled`), satır başına LLM çağrı sınırı
+  ve LLM kaynaklı stdin'in işaretlenmesi (modelin uydurduğu `wget` URL'si `cowrie.session.file_download`
+  IOC'si olarak loglanmamalı ya da `source: llm` ile ayrılmalı). Eski BACKLOG maddesi L5.
+- **Adalet / kuyruk sınırı (L6):** eşzamanlılık=1 iken yeniden bağlanan tek saldırgan kuyruğu doldurabilir;
+  diğer oturumlar 20 sn bekleyip boş çıktı alır. Bekleyen çağrı sayısına üst sınır (doluysa hemen boş çıktı)
+  ve kaynak IP başına en çok 1 bekleyen çağrı. Açılıştaki ısıtma semaforu ~120 sn'ye kadar tutabilir:
+  ısıtma bitmeden bağlantı kabul edilmemeli ya da ısıtma semaforsuz yapılmalı.
+- **Oturumlar arası LLM önbelleği ve ön üretim:** bugün önbellek bağlantı başına; internette aynı bot
+  komutu binlerce kez gelir. Ön üretim (`pregen`) ve kalıcı önbellek CPU yükünü ve gecikme izini düşürür.
+- **Log döndürme ve saklama:** `data/logs/mirage.json` tek dosya, döndürme yok; disk dolması riski.
+  Saklama süresi ve IP anonimleştirme politikası (KVKK/GDPR, SPEC §8.10).
+- **Dağıtım sertleştirmesi (SPEC §8, §11):** root olmayan kullanıcı + 22 → 2222 nftables yönlendirmesi,
+  çıkış (egress) trafiğinin engellenmesi (Ollama yalnız localhost), Docker, `0.0.0.0` yalnız bilinçli config.
+- **Persona ağ hikâyesi** VPS sağlayıcısına göre kesinleşmeli (IP aralığı, MAC OUI, arayüz adı): bugünkü
+  `10.114.0.7/20`, `52:54:00`, `ens3` geçici; whois ile çelişki honeypot'u ele verir.
+- **Bağlantı sınırları kaynak IP başına:** `max_connections` (50) ve MaxStartups global; tek IP hepsini
+  doldurabilir. `PerSourcePenalties` taklidi (varsayılan kapalı) + IP başına eşzamanlı bağlantı sınırı.
+
 ## Durumdan türetilen programlar (handler)
 M3b'den beri: `ps`, `pidof`, `systemctl`, `service`, `journalctl`, `lsblk`, `blkid`, `findmnt`, `mount`,
 `fdisk` durum anlık görüntüsü + çelişki filtresiyle LLM'e gider (`engine/llmstate.py`); diğer `STATE`
@@ -53,15 +80,11 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **Hafif ön üretim** (SPEC 5.3.4, eski M3c): açık veri setinden (CyberLab) sık komutlar → offline LLM →
   Erkan gözden geçirir → persona `outputs/`'a `pregen` olarak dondurulur. M4 sonrası, gerçek `pending`/`llm`
   log'larıyla birlikte önceliklendirilir.
-- Ctrl+C LLM akışını kesmez: SSH katmanı yalnız `sleep` (DELAY) sırasında Ctrl+C dinler; LLM cevabı bitene
-  (en çok timeout) kadar tuşlar bekletilir (M3b incelemesi L1).
+- Ctrl+C LLM akışını keser (M3b eki); yalnız PTY'li kabukta. Exec/PTY'siz kanalın `signal` isteği
+  (`ssh -t` olmadan Ctrl+C) modellenmez.
 - LLM cevabının çıkış kodu/stderr'i kaba: yalnız `<program>: ` ile başlayan satır stderr + status 1;
   `apt-get` `E: …` satırları stdout + 0 (gerçekte 100). Program başına hata önekleri/kodları (L4).
-- `komut | sh`: LLM çıktısı kabuğa girdi olarak gider ve yeniden çalıştırılır; modelin uydurduğu `wget`
-  URL'leri `cowrie.session.file_download` IOC'si olarak loglanabilir. LLM kaynaklı stdin işaretlenmeli (L5).
-- Adalet: eşzamanlılık=1 iken yeniden bağlanan tek saldırgan kuyruğu doldurabilir (diğerleri 20 sn bekleyip
-  boş çıktı alır); açılıştaki ısıtma semaforu ~120 sn'ye kadar tutabilir. Bekleyen sayısına üst sınır ve
-  kaynak IP başına sınır (L6).
+- `komut | sh` (L5) ve adalet/kuyruk (L6): "İnternete açmadan önce şart" bölümüne taşındı.
 - `known_units` ref'in `systemctl list-unit-files` çıktısından beslenmeli; bugün yalnız `.service` adları
   denetleniyor (hedef/soket/zamanlayıcı her ad serbest).
 - LLM'in ürettiği yeni olgular (SPEC 5.3.1: gösterilen bir `backup.tar.gz` sonraki `ls`'te yok) yalnız prompt

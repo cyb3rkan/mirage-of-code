@@ -186,6 +186,10 @@ class ShellState:
     pipeline_index: int = 0
     dead_pids: set[int] = field(default_factory=set)  # killed persona processes
     kills: dict[int, tuple[int, float]] = field(default_factory=dict)  # pid: signal, time
+    # The sink of the input line being run (the terminal), also when the output of
+    # the current command is buffered (pipe, $(...)): a slow command watches it for
+    # Ctrl+C (models.WATCH).
+    terminal: Sink | None = None
 
     @property
     def interactive(self) -> bool:
