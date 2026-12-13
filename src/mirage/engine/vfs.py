@@ -239,6 +239,10 @@ class SessionFS:
         """The session created, wrote, moved or deleted the node at ``path``."""
         return path in self._over or self._shadowed(path)
 
+    def changes(self) -> list[tuple[str, bool]]:
+        """Paths the session changed, oldest first: (path, deleted)."""
+        return [(path, node is None) for path, node in self._over.items()]
+
     def get(self, path: str) -> Node | None:
         """The node stored at the exact (physical) path, without following links."""
         if path in self._over:

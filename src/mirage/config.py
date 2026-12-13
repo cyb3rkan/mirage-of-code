@@ -116,14 +116,18 @@ class LLMConfig(_Section):
     base_url: str = "http://localhost:11434"
     model: str | None = None  # None disables the LLM fallback
     canary: SecretStr | None = None
-    timeout_seconds: float = Field(default=30, gt=0, le=600)
+    # Whole call, waiting for the semaphore included. Measured (qwen2.5-coder:3b, CPU):
+    # a 150-token answer ~9-10 s, a STATE answer with a snapshot ~15 s (docs/bench).
+    timeout_seconds: float = Field(default=20, gt=0, le=600)
     num_ctx: int = Field(default=4096, ge=512, le=262_144)
     num_predict: int = Field(default=150, ge=1, le=4096)
     temperature: float = Field(default=0.2, ge=0, le=2)
     keep_alive: str = "30m"
     think: bool = False
     stream_flush_chars: int = Field(default=512, ge=64, le=8192)
-    max_concurrent_calls: int = Field(default=1, ge=1, le=8)
+    # CLAUDE.md security rule 9: one model call at a time (the semaphore is shared by
+    # all sessions); a local CPU model gains nothing from parallel calls.
+    max_concurrent_calls: int = Field(default=1, ge=1, le=1)
     session_call_budget: int = Field(default=20, ge=0)
     session_token_budget: int = Field(default=8000, ge=0)
     history_turns: int = Field(default=8, ge=0, le=100)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from pathlib import Path
 from typing import Annotated
@@ -11,6 +12,8 @@ import typer
 
 from mirage import __version__
 from mirage.config import ConfigError, MirageConfig, load_config
+from mirage.engine.llm import LLMService
+from mirage.engine.ollama import OllamaBackend
 from mirage.engine.router import Engine
 from mirage.persona.loader import PersonaError, load_persona
 from mirage.render import SafeFormatter
@@ -74,23 +77,41 @@ def _setup_logging(level: str) -> None:
     logging.basicConfig(level=level, handlers=[handler], force=True)
     # AsyncSSH is chatty at INFO (and logs usernames); keep it quiet unless debugging.
     logging.getLogger("asyncssh").setLevel(logging.DEBUG if level == "DEBUG" else logging.WARNING)
+    # httpx2 logs every Ollama request at INFO.
+    logging.getLogger("httpx2").setLevel(logging.DEBUG if level == "DEBUG" else logging.WARNING)
 
 
 async def _serve(cfg: MirageConfig) -> None:
     persona = load_persona(cfg.persona.path)
-    async with EventLog(
-        cfg.logging.event_log, sensor=cfg.server.sensor, limits=log_limits(cfg)
-    ) as events:
-        honeypot = Honeypot(cfg, persona, events, Engine.from_config(persona, cfg.limits))
-        await honeypot.start()
-        typer.echo(
-            f"mirage listening on {cfg.server.host}:{honeypot.port} "
-            f"(persona {persona.hostname}, events -> {cfg.logging.event_log})"
-        )
-        try:
-            await asyncio.Event().wait()
-        finally:
-            await honeypot.stop()
+    llm = None
+    if cfg.llm.enabled:
+        llm = LLMService(OllamaBackend.from_config(cfg.llm), cfg.llm, persona)
+    warmup: asyncio.Task[bool] | None = None
+    try:
+        async with EventLog(
+            cfg.logging.event_log, sensor=cfg.server.sensor, limits=log_limits(cfg)
+        ) as events:
+            engine = Engine.from_config(persona, cfg.limits, llm)
+            honeypot = Honeypot(cfg, persona, events, engine)
+            await honeypot.start()
+            typer.echo(
+                f"mirage listening on {cfg.server.host}:{honeypot.port} "
+                f"(persona {persona.hostname}, events -> {cfg.logging.event_log})"
+            )
+            if llm is not None:
+                # Load the model and its fixed prompt now, not while an attacker waits.
+                warmup = asyncio.create_task(llm.warmup())
+            try:
+                await asyncio.Event().wait()
+            finally:
+                await honeypot.stop()
+    finally:
+        if warmup is not None:
+            warmup.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await warmup
+        if llm is not None:
+            await llm.backend.aclose()
 
 
 @app.command()

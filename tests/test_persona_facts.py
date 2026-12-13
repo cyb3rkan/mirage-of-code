@@ -11,6 +11,7 @@ import tarfile
 from pathlib import Path
 
 import pytest
+import yaml
 from scripts.sanitize_ref import main as sanitize_main
 
 from mirage.engine.router import Engine
@@ -389,7 +390,9 @@ async def test_generated_files_yield_to_persona_files(persona):
 def _copy_persona(tmp_path: Path, index: str) -> Path:
     target = tmp_path / "p"
     (target / "outputs").mkdir(parents=True)
-    (target / "persona.yaml").write_bytes((PERSONA_DIR / "persona.yaml").read_bytes())
+    data = yaml.safe_load((PERSONA_DIR / "persona.yaml").read_text(encoding="utf-8"))
+    data.pop("llm")  # its few-shot examples need the repo's outputs/
+    (target / "persona.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
     (target / "outputs" / "index.yaml").write_text(index, encoding="utf-8")
     (target / "outputs" / "ok.txt").write_text("hello {hostname}\n", encoding="utf-8")
     for status in (PERSONA_DIR / "outputs").glob("status_*.txt"):  # persona.yaml services

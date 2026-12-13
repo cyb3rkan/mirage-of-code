@@ -125,6 +125,8 @@ class ShellContext:
     term: str | None = None
     width: int = 80
     height: int = 24
+    # the SSH connection (SessionInfo.session): its channels share one LLM budget
+    connection: str | None = None
 
 
 def new_session_id() -> str:

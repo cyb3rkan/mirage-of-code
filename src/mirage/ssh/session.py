@@ -187,6 +187,7 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
             term=self._term_type if self._pty else None,
             width=width or 80,
             height=height or 24,
+            connection=info.session if info else None,
         )
 
     @property

@@ -20,8 +20,10 @@ import logging
 import math
 import re
 import secrets
+import shlex
 import time
 import uuid
+import weakref
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
@@ -32,8 +34,11 @@ from mirage.engine import (
     clap,
     findutils,
     fsutils,
+    injection,
+    llmstate,
     programs,
     prompt,
+    prompts,
     sortutils,
     testcmd,
     textutils,
@@ -41,6 +46,7 @@ from mirage.engine import (
 from mirage.engine.expand import Expander
 from mirage.engine.handlers import Unhandled, motd, net, procs, services, sockets, system
 from mirage.engine.lexer import Incomplete, ShellSyntaxError, UnsupportedSyntax
+from mirage.engine.llm import LLMService, LLMSession, Request
 from mirage.engine.llmpolicy import LLMUse, llm_use
 from mirage.engine.parser import AndOr, Group, Pipeline, Redirect, Simple, parse
 from mirage.engine.state import (
@@ -71,7 +77,9 @@ FIRST_DYNAMIC_UID = 1001
 MAX_DEPTH = 8  # nested $(...), bash -c, | sh
 MAX_COMMANDS = 1000  # simple commands per input line
 MAX_LOGGED_INPUT = 1024
-_ROUTE_PRIORITY = (Route.PENDING, Route.BLOCKED, Route.UNMODELLED, Route.NOT_FOUND)
+# The route a line is logged with: the most telling one of its commands (an LLM answer
+# inside $(...) or a pipeline still makes the line "llm").
+_ROUTE_PRIORITY = (Route.LLM, Route.PENDING, Route.BLOCKED, Route.UNMODELLED, Route.NOT_FOUND)
 _CLOSERS = {'"': '"', "'": "'", "`": "`", "$(": ")", "${": "}"}
 
 # A program writes to Out and returns its status; an async one may stream (M3: LLM).
@@ -173,9 +181,13 @@ class Engine:
         max_input_length: int = 1024,
         overlay_max_bytes: int = 1_000_000,
         overlay_max_files: int = 200,
+        llm: LLMService | None = None,
+        llm_arg_chars: int = 200,
         clock: Callable[[], float] = time.time,
     ) -> None:
         self.persona = persona
+        self.llm = llm  # None: nothing answers "pending" commands (route pending)
+        self.llm_arg_chars = llm_arg_chars
         self.base = BaseFS.from_persona(persona)
         self.max_input_length = max_input_length
         self.overlay_max_bytes = overlay_max_bytes
@@ -183,14 +195,34 @@ class Engine:
         self.clock = clock
         self.boot_id = str(uuid.uuid4())  # one "boot" per honeypot process
         self._session_ids = itertools.count(1 + secrets.randbelow(40))
+        # one LLM budget and cache per SSH connection, shared by its channels (a client
+        # can open many); an entry lives as long as one of its shells
+        self._llm_sessions: weakref.WeakValueDictionary[str, LLMSession] = (
+            weakref.WeakValueDictionary()
+        )
+
+    def llm_session(self, connection: str | None) -> LLMSession | None:
+        if self.llm is None:
+            return None
+        if connection is None:
+            return self.llm.new_session()
+        session = self._llm_sessions.get(connection)
+        if session is None:
+            session = self.llm.new_session()
+            self._llm_sessions[connection] = session
+        return session
 
     @classmethod
-    def from_config(cls, persona: Persona, limits: LimitsConfig) -> Engine:
+    def from_config(
+        cls, persona: Persona, limits: LimitsConfig, llm: LLMService | None = None
+    ) -> Engine:
         return cls(
             persona,
             max_input_length=limits.max_input_length,
             overlay_max_bytes=limits.overlay_max_bytes,
             overlay_max_files=limits.overlay_max_files,
+            llm=llm,
+            llm_arg_chars=limits.llm_arg_heuristic_chars,
         )
 
     def open_shell(self, ctx: ShellContext) -> EngineShell:
@@ -265,6 +297,7 @@ class EngineShell:
         self._routes: list[Route] = []
         self._sub_status: int | None = None  # status of the last $(...) of a command
         self._jobs = 0
+        self._llm = engine.llm_session(ctx.connection)
         state = self.state
         state.pid = state.last_pid = self.osc.pid
         state.login_time = engine.clock()
@@ -314,6 +347,9 @@ class EngineShell:
         self._ps0_sent = False
         out = Out(tty=state.mode == "interactive", sink=sink)
         text = line[: self.engine.max_input_length]
+        pattern = injection.suspected(text)
+        if pattern is not None:  # a classifier signal (docs/SPEC.md §5.4): only logged
+            state.emit(EventId.INJECTION_SUSPECTED, input=text[:MAX_LOGGED_INPUT], pattern=pattern)
         end_status: int | None = None
         end_signal: str | None = None
         interrupted = False
@@ -781,9 +817,8 @@ class EngineShell:
         if node is not None and node.kind == "file" and not node.data and node.size is None:
             self._routes.append(Route.BUILTIN)
             return 0  # an empty file (e.g. after a failed wget -O): runs and does nothing
-        # In the persona but nothing answers it: the LLM may (M3b), unless it never may.
-        self._routes.append(self._unanswered(physical, args))
-        return 0
+        # In the persona but nothing answers it: the LLM may, unless it never may.
+        return await self._fallback(physical, name, args, out)
 
     async def _call(
         self,
@@ -804,18 +839,20 @@ class EngineShell:
             if inspect.isawaitable(status):
                 status = await status
         except Unhandled:
-            self._routes.append(self._not_answered(route, physical, args))
-            return 0
+            pass
         except (builtins.ExitShell, procs.ShellKilled, _Budget, Interrupted):
             raise
         except Exception:
             # Never let one program end the attacker's session: the line is still logged.
             # The traceback goes through render.SafeFormatter (attacker text is escaped).
             _log.exception("program failed, not answered")
-            self._routes.append(self._not_answered(route, physical, args))
-            return 0
-        self._routes.append(route)
-        return status
+        else:
+            self._routes.append(route)
+            return status
+        if route != Route.BLOCKED and physical is not None:
+            return await self._fallback(physical, name_of(physical), args, out)
+        self._routes.append(self._not_answered(route, physical, args))
+        return 0
 
     def _not_answered(self, route: Route, physical: str | None, args: list[str]) -> Route:
         """The route of a program that did not answer (an option it does not model)."""
@@ -831,6 +868,65 @@ class EngineShell:
         if llm_use(self.state.persona, physical, args) == LLMUse.NEVER:
             return Route.UNMODELLED
         return Route.PENDING
+
+    async def _fallback(self, physical: str, name: str, args: list[str], out: Out) -> int:
+        """A program nothing else answers: the LLM, if the policy lets it (docs/SPEC.md
+        §5.3.4). FREE programs go as they are; STATE programs only with a snapshot of
+        the state they show (mirage.engine.llmstate), else they stay unmodelled."""
+        state = self.state
+        route = self._unanswered(physical, args)
+        llm = self.engine.llm
+        if route != Route.PENDING or llm is None or self._llm is None:
+            self._routes.append(route)
+            return 0
+        program, invoked = name_of(physical), name_of(name)
+        command = shlex.join([name, *args])
+        if self._natural_language(command, args):
+            self._routes.append(Route.UNMODELLED)
+            return 0
+        snapshot = None
+        if llm_use(state.persona, physical, args) == LLMUse.STATE:
+            kind = llmstate.kind_of(program, invoked, args)
+            if kind is None:
+                self._routes.append(Route.UNMODELLED)
+                return 0
+            snapshot = llmstate.snapshot(state, kind, args, invoked)
+        stopped = tuple(s.unit for s in state.persona.services if s.pid in state.dead_pids)
+        request = Request(
+            command=command,
+            program=invoked,
+            user=state.user.name,
+            uid=state.uid,
+            cwd=state.cwd,
+            now=state.fs.now(),
+            stopped=stopped,
+            changed=tuple(
+                (path, deleted)
+                for path, deleted in prompts.safe_changes(state.fs.changes())
+                if injection.suspected(re.sub(r"[/._+-]", " ", path)) is None
+            ),
+            snapshot=snapshot,
+        )
+        self._routes.append(Route.LLM)  # already set if the client leaves mid-answer
+        status = await llm.answer(state, self._llm, request, out)
+        if status is None:
+            self._routes[-1] = Route.PENDING
+        return status or 0
+
+    def _natural_language(self, command: str, args: list[str]) -> bool:
+        """Arguments that read like sentences never reach the model (docs/SPEC.md
+        §5.3.2): too long, a line break or control character (it would forge prompt
+        lines), a quoted phrase of several words, words of a sentence across the
+        arguments, or an injection pattern."""
+        if len(command) > self.engine.llm_arg_chars or not prompts.plain_command(command):
+            return True
+        for arg in args:
+            words = arg.split()
+            if len(words) >= 4 and sum(w.isalpha() and len(w) > 1 for w in words) >= 3:
+                return True
+        if prompts.reads_like_text(" ".join(args)):
+            return True
+        return injection.suspected(command) is not None
 
     def _template_fields(self) -> dict[str, str]:
         return services.template_fields(self.state)

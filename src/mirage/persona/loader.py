@@ -393,6 +393,17 @@ class Filesystem(_Model):
     entries: tuple[FsEntry, ...] = ()
 
 
+class LLMPrompt(_Model):
+    """What the LLM fallback's fixed prompt adds to the facts (docs/SPEC.md §5.3.4)."""
+
+    # Few-shot examples: prepared outputs (keys of outputs/index.yaml, measured on ref)
+    # shown as earlier commands, so the model sees real layouts.
+    examples: tuple[str, ...] = Field(default=(), max_length=6)
+    # Extra lines for the system prompt (the story); hardware, versions, users and
+    # services come from the facts and must not be repeated here.
+    notes: tuple[str, ...] = Field(default=(), max_length=20)
+
+
 class Persona(_Model):
     hostname: str
     motd: str = ""
@@ -425,6 +436,7 @@ class Persona(_Model):
     files: dict[str, bytes] = Field(default_factory=dict)
     # Debian package of each installed program, by path (programs.tsv; "-": none).
     packages: dict[str, str] = Field(default_factory=dict)
+    llm: LLMPrompt = Field(default_factory=LLMPrompt)
 
     @field_validator("hostname")
     @classmethod
@@ -466,6 +478,12 @@ class Persona(_Model):
                 raise ValueError(f"{entry.path}: unknown owner {entry.owner!r}")
             if entry.group not in group_names:
                 raise ValueError(f"{entry.path}: unknown group {entry.group!r}")
+        for command in self.llm.examples:
+            example = self.outputs.get(command)
+            if example is None or example.template or example.derive is not None:
+                raise ValueError(
+                    f"llm.examples: {command!r} must be a plain prepared output (outputs/)"
+                )
         return self
 
     def user(self, name: str) -> User | None:

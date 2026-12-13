@@ -526,6 +526,16 @@ filesystem:
 # Printed after a successful interactive login (PTY). Filled from ref-ubuntu in M2.
 motd: ""
 
+# The LLM fallback's fixed prompt (docs/SPEC.md §5.3.4). Facts (OS, kernel, hardware,
+# network, users, services, versions) are added from the sections above.
+llm:
+  examples: ["nginx -v", "mysql --version", lsblk]   # few-shot: ref outputs (outputs/)
+  notes:
+    - "The company website runs from /var/www/html (nginx + php8.5-fpm) with a local MySQL database."
+    - "Not installed: docker, podman, apache2, postgresql, redis-server, nodejs, fail2ban."
+    - "APT uses the Ubuntu 26.04 archive: suites resolute, resolute-updates and resolute-security."
+    - "51 package updates are pending (the login banner says so; engine/handlers/motd.py)."
+
 ssh:
   # Measured on ref-ubuntu 2026-12-10 (data/raw/ref-ssh-kexinit.json).
   # Without the "SSH-2.0-" prefix; the server adds it.

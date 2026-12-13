@@ -59,7 +59,16 @@ def write_persona(tmp_path, data):
 
 
 def base():
-    return yaml.safe_load((PERSONA_DIR / "persona.yaml").read_text(encoding="utf-8"))
+    data = yaml.safe_load((PERSONA_DIR / "persona.yaml").read_text(encoding="utf-8"))
+    data.pop("llm")  # its few-shot examples are prepared outputs (outputs/), not copied here
+    return data
+
+
+def test_llm_examples_must_be_plain_prepared_outputs(tmp_path):
+    data = base()
+    data["llm"] = {"examples": ["lsblk"]}  # no outputs/ here
+    with pytest.raises(PersonaError, match=r"llm.examples"):
+        load_persona(write_persona(tmp_path, data))
 
 
 @pytest.mark.parametrize(

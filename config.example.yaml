@@ -39,13 +39,15 @@ persona:
 
 llm:
   base_url: http://localhost:11434   # Ollama native API
-  # Model selected in M3 from the M0 benchmark. Leave null to disable the LLM fallback.
-  model: null                        # e.g. qwen3:4b or qwen2.5-coder:3b
+  # Leave null to disable the LLM fallback. M3b choice: qwen2.5-coder:3b (docs/bench,
+  # STATUS.md): ~19 tok/s on CPU, terminal-like answers; qwen3:4b thinks aloud even with
+  # think: false, qwen3:4b-instruct is slower and repeats itself.
+  model: null                        # e.g. qwen2.5-coder:3b
   # Random per-installation string embedded in the system prompt; if it ever appears
   # in model output, the output is discarded. Required when model is set.
   # Generate one: uv run python -c "import secrets; print(secrets.token_urlsafe(24))"
   canary: CHANGE-ME
-  timeout_seconds: 30
+  timeout_seconds: 20          # whole call incl. waiting for another session's call
   num_ctx: 4096
   num_predict: 150
   temperature: 0.2

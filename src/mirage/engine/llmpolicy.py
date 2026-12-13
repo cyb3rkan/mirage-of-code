@@ -61,13 +61,18 @@ _NEVER_PACKAGES = frozenset({
     # a VMware guest's tools on a KVM server would only fail
     "open-vm-tools",
     # files: their output is the VFS's content (binary/text dumps, encryption, viewers)
-    "binutils", "libglib2.0-bin", "ntfs-3g", "openssl", "python3-pygments",
+    "binutils", "binutils-x86-64-linux-gnu", "libglib2.0-bin", "ntfs-3g", "openssl",
+    "python3-babel", "python3-chardet", "python3-jsonpatch", "python3-jsonpointer",
+    "python3-jsonschema", "python3-markdown-it", "python3-pygments",
+    "debconf", "mysql-server-core",  # debconf databases, MySQL data files, interactive setup
+    # network clients and servers, terminals (M3b review)
+    "cloud-guest-utils", "crash", "linux-tools-common", "python3-serial", "python3-twisted",
     # programs that run a command line or a script
     "bpftrace", "eatmydata", "libcap2-bin", "time",
 })  # fmt: skip
 
 _STATE_PACKAGES = frozenset({
-    "apparmor", "bpfcc-tools", "btrfs-progs", "chrony", "cloud-init-base",
+    "apparmor", "bpfcc-tools", "btrfs-progs", "chrony", "cloud-init-base", "landscape-common",
     "cron", "dbus-bin", "dmidecode", "dmsetup", "e2fsprogs", "ethtool", "fdisk", "gdisk",
     "hdparm", "hostname", "init-system-helpers", "iproute2", "iptables", "kmod", "lshw",
     "lsof", "lvm2", "mdadm", "mount", "multipath-tools", "netplan.io", "nftables",
