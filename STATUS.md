@@ -1,6 +1,6 @@
 # Proje durumu — mirage-of-code
 
-Son güncelleme: 2026-12-12. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
+Son güncelleme: 2026-12-13. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
 
 ## Milestone'lar
 
@@ -12,7 +12,9 @@ Son güncelleme: 2026-12-12. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen f
 | M2b (persona, bot payload sözdizimi) | ✅ | inceleme düzeltmeleri `9f2efdb` |
 | M2c (web yığını, artımlı çalıştırma, builtin'ler, servis modeli) | ✅ Erkan onayladı | aşağıda |
 | M3 öncesi düzeltmeler | ✅ commit'lendi, push ve CI kontrolü Erkan'da | aşağıda |
-| M3 (LLM yedeği, guardrail'ler, ön üretim) | ⏳ başlamadı (yeni oturumda) | |
+| M3a (soket modeli, tam program listesi, LLM sınıfları, VFS programları) | ✅ commit'lendi, Erkan'ın onayında | aşağıda |
+| M3b (LLM istemcisi, prompt, çıktı filtresi, guardrail'ler) | ⏳ | M3a'dan kalan `systemctl`/`ps`/`service`/`top` biçimleri önce |
+| M3c (ön üretim, kabul testleri) | ⏳ | |
 | M4 (rapor + sınıflandırıcı) | ⏳ | |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
@@ -29,7 +31,25 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
 | `003f836` | Bağımsız inceleme bulguları (aşağıda) |
 | `b784ad2` | `docs/fingerprint.md` M2c bölümü + bu dosya |
 
-## M3 öncesi düzeltmeler (push edilmedi)
+## M3a (push edilmedi)
+
+- **Program listesi:** `programs.tsv`: ref'teki 1860 `/usr/bin`, `/usr/sbin`, `/etc/alternatives` girdisi
+  (tür, mod, sahip, boyut, mtime, link hedefi, Debian paketi; `scripts/import_programs.py`). coreutils'in
+  115 programının hepsi; GNU ikizleri (`/usr/bin/rm` → `gnurm`, `true` → `gnutrue`) GNU `--version` metniyle.
+- **LLM sınıfları (`engine/llmpolicy.py`):** pakete göre `NEVER`/`STATE`/`FREE`. Karşılanmayan `NEVER`
+  programı yeni **`unmodelled`** rotasına düşer: boş çıktı, LLM'e asla gitmez (ör. `chmod -R`, `df --total`).
+- **`ss` (`handlers/sockets.py`):** `sockets.tsv` (ref'te root ile `ss -an`/`-anp`, persona süreçlerine
+  eşlenmiş; `scripts/import_sockets.py`) + oturum durumu. iproute2 6.19'un sütun algoritması; ref çıktılarıyla
+  bayt bayt doğrulandı (`docs/fingerprint.md` "ss (M3a)"). Hazır `ss -tulpn` çıktısı ve `ProcessFact.listen`
+  bu modelle değiştirildi. `ps` comm adları ref'teki gibi (`php-fpm8.5`, `networkd-dispat`, `chronyd-starter`).
+- **VFS programları (alt ajan):** `find` (GNU findutils 4.10), `sort`/`uniq`/`cut`/`tr` (uutils), ref'te
+  ölçülen hata metinleriyle; desteklenmeyen seçenek `unmodelled`.
+- **Ölçüm:** `qwen3:4b-instruct` bench'e eklendi (`docs/bench/`): 13.8 tok/s, tekrar ve kod çiti → elendi;
+  varsayılan model `qwen2.5-coder:3b` kalır. Timeout / `num_predict` gerekçesi M3b'de.
+- **Toplama:** `collect_ref_root.sh` (root, salt okunur; arşiv `mktemp -d` dizininde, eski arşiv önce
+  silinir, `tar` hatasında çıkış kodu 1).
+
+## M3 öncesi düzeltmeler (push edildi)
 
 | Commit | İçerik |
 |---|---|
@@ -57,7 +77,8 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
   geldikçe `out.out(satır)` + `await out.flush()` yapacak; Ctrl+C sink'te `Interrupted` olarak yükselir ve
   satırın kalanı durur.
 - Yönlendirme, boru hattı ve `$(...)` içindeki çıktı tamponlanır (bash'te de dosyaya/boruya gider).
-- `Route.PENDING`: bugün LLM'e gidecek komutların işareti (ör. `systemctl status cron`, `ss -s`, `ps auxf`).
+- `Route.PENDING`: bugün LLM'e gidecek komutların işareti (ör. `systemctl status cron`, `ps auxf`);
+  `Route.UNMODELLED` asla LLM'e gitmez (M3a).
 - **M3 tasarım kuralı (SPEC 5.3.4):** `ss`, `systemctl`, `ps`, `ip`, `df`, `free`… gibi durumdan türetilen
   programlar LLM'e serbest metin için gitmez; `ss` için en az `-tln`, `-tlnp`, `-an`, `-s` handler'da
   karşılanacak. Bugün `pending` olan bu düzenler M3'te ilk iş handler'a alınmalı.

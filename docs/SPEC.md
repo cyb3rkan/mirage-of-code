@@ -364,6 +364,10 @@ sunucusu: nginx ve MySQL (php-fpm yok: 26.04'te `php` paketi ref'te kurulu deği
 data/personas/web-prod-02/
 ├── persona.yaml      # hostname, os, kernel, ip/mac, kullanıcılar, PATH programları, ssh banner + algoritmalar,
 │                     # motd, uptime tabanı, cpu/ram, auth politikası ipuçları, hata mesajı şablonları
+├── programs.tsv      # ref'teki tüm /usr/bin, /usr/sbin, /etc/alternatives girdileri: tür, mod, sahip,
+│                     # boyut, mtime, link hedefi, Debian paketi (scripts/import_programs.py, M3a)
+├── sockets.tsv       # ref'te root ile `ss -an`/`-anp`: persona süreçlerine eşlenmiş soketler ve
+│                     # sahipleri pid:fd (scripts/import_sockets.py, M3a)
 ├── files/            # sanal dosya sistemi: gerçek yol yapısında içerikler
 │   ├── etc/passwd
 │   ├── etc/os-release
@@ -384,7 +388,14 @@ data/personas/web-prod-02/
   bağımsız GNU `strftime`). Persona olgularından çıktı üretir; bayrak kombinasyonlarını (`uname -a` ≡
   `uname -snrvmpio`, `uname -an`...) doğru işler. Modellenmemiş bir seçenek `Unhandled` fırlatır →
   `pending` rotası (M3'te LLM); yarım çıktı basılmaz. `ifconfig`, `netstat`, `last` ref'te kurulu değil →
-  `command not found`. Hazır çıktı ile handler aynı persona olgusundan beslenir.
+  `command not found`. Hazır çıktı ile handler aynı persona olgusundan beslenir. M3a: `sockets.py` (`ss`,
+  `sockets.tsv` + oturum durumu), `findutils.py` (`find`), `sortutils.py` (`sort`, `uniq`, `cut`, `tr`).
+- **Programların LLM sınıfı (M3a, `engine/llmpolicy.py`):** her program `programs.tsv`'deki Debian paketine
+  göre sınıflanır. `NEVER`: çıktısı VFS'e/stdin'e bağlı (coreutils, findutils, grep, sed, arşivler), etkileşimli
+  (editör, pager), yorumlayıcı, ağ istemcisi veya kimlik bilgisi işleyen programlar; `STATE`: durumdan türetilen
+  (procps, iproute2, systemd, util-linux'un sistem araçları...); `FREE`: geri kalanı. Handler'ı olmayan veya
+  `Unhandled` fırlatan bir `NEVER` programı **`unmodelled`** rotasına düşer: boş çıktı, LLM'e asla gitmez.
+  `STATE`/`FREE` `pending` kalır (M3b'de LLM kararı, `STATE` yalnız durum anlık görüntüsüyle).
 - **Dinamik alanlar:** `uptime`, `date`, `w`, `ps`, `last` gibi zamana bağlı çıktılar şablonlanır
   (uptime = taban + geçen süre); statik dosyada sabit saat kalmaz.
 - **Hata mesajı şablonları:** Ubuntu 26.04'te coreutils ve sudo'nun Rust sürümleri (`uutils`, `sudo-rs`)
@@ -523,9 +534,10 @@ Persona `outputs/index.yaml` + `files/` + handler'lar + şablon alanları. Exit 
   ortam) **türetilen** programlar (`ss`, `systemctl`, `ps`, `ip`, `df`, `free`, `uptime`, `w`, `who`,
   `hostnamectl`, `uname`, `id` …) **serbest metin üretimi için LLM'e gitmez**: LLM bu durumu bilmez ve
   saldırganın az önce öldürdüğü bir süreci "çalışıyor" gösterebilir.
-- Yaygın seçenekler handler'da karşılanır. `ss` için en az: `-tln`, `-tlnp`, `-an`, `-s` (ve mevcut
-  `-tulpn`); diğer programlar için gerçek bot/saldırgan verisinde (CyberLab, M3 ön üretim listesi) sık görülen
-  düzenler.
+- Yaygın seçenekler handler'da karşılanır. `ss` (M3a): `-t -u -w -x -0 -l -a -n -p -s -4 -6 -H -V` ve uzun
+  biçimleri, her kombinasyonda; sütun düzeni iproute2 6.19'un `render_calc_width` algoritmasıyla (terminal
+  genişliği / `$COLUMNS` / kompakt), ref'in root çıktısıyla bayt bayt doğrulandı. Diğer programlar için gerçek
+  bot/saldırgan verisinde (CyberLab, M3 ön üretim listesi) sık görülen düzenler.
 - Karşılanmayan bir seçenek LLM'e giderse prompt'a ilgili **durum anlık görüntüsü** eklenir (ör. `ss` için
   canlı dinleyen soketler ve sahibi süreçler, `systemctl` için birim durumları, `ps` için süreç tablosu) —
   prompt düzenine uygun olarak en sona, yeni olgular bölümüne. Çıktı bu durumla **çelişmemeli**; çıktı
@@ -619,7 +631,7 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 | `cowrie.client.var` | `name`, `value` (env isteği; reddedildi) |
 | `cowrie.direct-tcpip.request` | `dest_host`, `dest_port`, `orig_host`, `orig_port` (reddedildi). Cowrie `dst_ip`/`dst_port` kullanır; bunlar bizde ortak alan (honeypot adresi) olduğu için çakışmamak adına farklı ad seçildi |
 | `mirage.request.rejected` | `kind` (`tcpip-forward`/`agent`/`x11`/...), `detail` |
-| `cowrie.command.input` | `input`, `route` (`builtin`/`static`/`vfs`/`handler`/`pregen`/`llm`/`not_found`/`blocked`; M1'de geçici `echo`), `pasted` |
+| `cowrie.command.input` | `input`, `route` (`builtin`/`static`/`vfs`/`handler`/`pregen`/`llm`/`pending`/`unmodelled`/`not_found`/`blocked`; M1'de geçici `echo`), `pasted` |
 | `mirage.command.output` | `input`, `output_len`, `latency_ms`, `route`, `exit_status` |
 | `mirage.input.raw` | `len`, `backspaces`, `tabs`, `arrows`, `controls`, `paste`, `ts_delta_ms` (içerik yok) |
 | `cowrie.session.file_download` | `url`, `outfile` (indirilmez) |
@@ -807,6 +819,11 @@ Her milestone sonunda Türkçe özet + commit (push yok), Erkan'ın onayı bekle
   - Persona tutarlılık testi ve Hyper-V izi testi yeşil.
 
 ### M3 — LLM yedeği + guardrail'ler + ön üretim
+Üç parçada (Erkan'ın kararı, 2026-12-13): **M3a** durumdan türetilen handler'lar (`ss` soket modeli), ref'in
+tam program listesi (`programs.tsv`) ve LLM sınıfları (`unmodelled` rotası), VFS programları (`find`, `sort`,
+`uniq`, `cut`, `tr`); **M3b** LLM istemcisi, prompt (tarih/saat sonda, persona sürümleri, ref'ten few-shot),
+çıktı filtresi, guardrail'ler; **M3c** ön üretim ve kabul testleri. Kalan `systemctl`/`ps`/`service`/`top`
+biçimleri M3b'den önce ele alınır.
 - `LLMBackend` Protocol (stream), Ollama native uygulaması (`httpx2`), `FakeLLM`; prompt düzeni; oturum içi önbellek.
 - Satır tamponlu streaming (512 karakter sınırı, canary penceresi, ilk satır tutma).
 - Semaphore, timeout, bütçeler, `num_predict`, çıktı filtresi, canary, injection tespiti loglama.

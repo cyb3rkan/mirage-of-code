@@ -198,9 +198,58 @@ ref'e nginx 1.28.3, mysql-server 8.4.13 ve php8.5-fpm kuruldu; `scripts/collect_
 - Günlük satırları yalnızca root ve `adm` üyelerine görünür (ref'te `ubuntu` adm'de). sshd ve cron kendi
   satırlarını günlüğe yazdığından onların `status`'u yalnızca `-n 0` ile cevaplanır, aksi `pending`.
 - Ölen nginx worker'ı yeniden doğmaz (gerçek nginx master yenisini başlatır); birim `active` kalır.
-- `ss` yalnızca `-tulpn` harfleriyle (her sıra/gruplama) cevaplanır; `-tlnp`, `-s` gibi düzenler terminal
-  genişliğine göre farklı sütun aralığı kullandığından `pending`.
+- (M3a'da kaldırıldı: `ss` artık soket modelinden; aşağıdaki "ss (M3a)" bölümü.)
 - `debian.cnf` parolası, boş nginx/mysql log'ları ve `index.php` etkin varsayılan site kurgusal.
+
+## ss (M3a; ref-ubuntu iproute2 6.19, 2026-12-13)
+
+**Ölçüm:** `scripts/collect_ref.sh` (normal kullanıcı, `COLUMNS=80`) ve `scripts/collect_ref_root.sh` (root,
+`COLUMNS` yok → kompakt) çıktıları. Düzen kodu iproute2'nin `misc/ss.c`'sinden (`render_calc_width`,
+`render`) okundu; bir karalama aracı ref'in kendi root soket tablosunu mirage'ın `listing()`'ine verip ref
+çıktılarıyla karşılaştırdı: root'un tüm `-p` biçimleri (`-tlnp -tulpn -lntp -antp -tunap -ulnp -xlp`) kompakt
+ve 80 sütunda, normal kullanıcının 25 biçimi 80 sütunda **bayt bayt aynı**. Kalan farklar iki toplama
+arasında yeniden başlayan kullanıcı oturumunun inode'ları (veri, düzen değil). Testler: `tests/test_sockets.py`.
+
+| Davranış | ref | mirage |
+|---|---|---|
+| Sütun genişliği | terminal → `ws_col`; değilse `$COLUMNS` (export'lu); yoksa kompakt (her sütun en uzun içeriği kadar, son sütun dahil dolgulu) | aynı (`state.tty`/`width`, `env["COLUMNS"]`) |
+| Boşluk dağıtımı | ekran genişliğinden kalan, sütun sayısına bölünür; artan en sağdan başlayarak | aynı |
+| `-H` | başlık genişliğe sayılmaz; ama kuyruklar `%-6d` ile basılır (en az 6) | aynı |
+| Netid / State sütunu | tek tablo seçiliyse Netid, tek durum biti varsa State yok (`-un`, `-uw`) | aynı |
+| Varsayılan filtre | bağlı durumlar (LISTEN/UNCONN/TIME-WAIT/SYN-RECV hariç); udp/raw ESTAB; `-l` = LISTEN+UNCONN; raw icmp6 her filtrede | aynı |
+| Sıra | nl, p_raw, unix, icmp6, udp, tcp; aile içinde v4 dinleyen, v4 bağlı, v6 | aynı; saldırganın bağlantısı tcp v4 dinleyenlerinden sonra |
+| `-p` | root: `users:(("comm",pid=N,fd=N),...)`, pid azalan; normal kullanıcı: boş (kendi sshd-session'ı bile dumpable değil) | aynı; ölen süreç sahiplerden düşer, sahipsiz kalan soket kaybolur |
+| Sayısal olmayan adlar | `/etc/services`, `/etc/protocols`; nl `rtnl:kernel`, `uevent:comm/pid`; p_raw `LLDP` | aynı; oturumun VFS'indeki dosyalardan (saldırgan değiştirirse değişir) |
+| ss'in kendi soketi | `tcpdiag:ss/<pid>`, Recv-Q 4352 | aynı, pid süreç sayacından |
+| `ss -s` | `Total` = `/proc/net/sockstat` "used" | `ss -an` satır sayısı − 26 (ref'te ölçülen fark) |
+| `RTNETLINK answers: Invalid argument` | tablo seçilmeden (`-a`, `-l`, `ss`) stderr'de | aynı |
+| unix inode / otomatik netlink portid | boot'a göre | honeypot süreci (boot) başına rastgele kaydırma; kurulumlar arası parmak izi olmasın |
+| `-V` | `ss utility, iproute2-6.19.0` | aynı (persona `versions.ss`) |
+
+**Varsayımlar ve farklar:**
+- Persona'da yalnız persona süreçlerinin soketleri var (`import_sockets.py`): ref'in ikinci NIC'i (eth1),
+  toplayıcının SSH oturumu ve **oturum açan kullanıcının `systemd --user` soketleri** (`/run/user/<uid>/…`,
+  `ss -x`'te görünür) yok. Gerçek bir root girişi `/run/user/0/…` soketleri açar: bilinen fark (M3b öncesi
+  değerlendirilecek).
+- Filtre ifadeleri (`state established`, `dst …`, `sport = :22`), `-e -o -i -m -K -A -f`, `-s` ile liste
+  birlikte → `pending`.
+- nl soket sırası ref'te hash'e göre değişir (iki toplamada ss'in kendi soketi farklı yerde); mirage sabit.
+- Saf IPv6 istemci (`2001:db8::7`): persona'nın IPv6 adresi yok, ESTAB satırının yerel adresi kurgusal
+  kalır. `::ffff:a.b.c.d` IPv4 olarak gösterilir. Honeypot varsayılanı IPv4'te dinler.
+
+## VFS programları ve sınırlar (M3a)
+
+- `find`: bir girdi satırındaki toplam iş (ziyaret edilen düğüm × ifade uzunluğu) 25 000 ile sınırlı
+  (`MAX_LINE_WORK`; persona ağacı ~2 200 düğüm, ~10 düz tarama); aşılınca yürüyüş çıktı kesilmiş gibi durur.
+  128 argümandan uzun ifade `unmodelled`. Ölçüm: 200 başlangıç noktası + 60 test ~0,3 s (önce dakikalar).
+- `tr [c*N]`: N, 131 072 ile kırpılır (yalnız set1 uzunluğu kadarı anlamlı); `08` gibi geçersiz sayı
+  `unmodelled` (uutils metni ölçülmedi). `cut` aralıkları satır başına birleştirilir; `uniq -f` döngüyle.
+- **Farklar:** `find` dizin sırası VFS'in sıralı düzeni (gerçek ext4 hash sırası); `-ls` inode'u sabit sahte;
+  `/proc`, `/sys`, `/var/cache`, `/var/backups` ve `/root` VFS'te ince: `find /proc -maxdepth 1` PID
+  göstermez (bilinen fark; M3b öncesi tohumlanabilir). `sort -o` yazma hatası, `cut -f1 /dev/stdin`,
+  `sort /dev/urandom` gerçek davranışı vermez (`unmodelled` / boş).
+- LLM politikası **kapalı başarısız** olur: paketi bilinmeyen yol, oturumun değiştirdiği dosya ve komut
+  çalıştıran programlar (`strace`, `systemd-run`, `capsh`, `watch`...) asla LLM'e gitmez.
 
 ## Bilinen, henüz taklit edilmeyen davranışlar
 
@@ -220,7 +269,7 @@ ref'e nginx 1.28.3, mysql-server 8.4.13 ve php8.5-fpm kuruldu; `scripts/collect_
 | `cat` / `bash` stdin'den okuma (PTY) | klavyeyi bekler | boş girdiyle hemen biter | Bilinen eksik |
 | `ps` ağaç görünümü (`ps auxf`, `--forest`), `-o` biçimleri | çalışır | `pending` (M3'te LLM) | Bilinen eksik |
 | `lscpu` PTY'de | terminal genişliğine göre sütunlar | her zaman düz (pipe) düzeni | Bilinen fark |
-| `ss -tulpn` root ile | `Process` sütunu (`users:(("sshd",pid=…))`) | sütun yok (normal kullanıcı görünümü) | Bilinen fark |
+| `ss -tulpn` root ile | `Process` sütunu (`users:(("sshd",pid=…))`) | aynı (M3a soket modeli) | ✅ |
 | `hostname YENI` root ile | adı değiştirir | `pending` | Bilinen eksik |
 | `lsblk` | snap `loop` aygıtları da listelenir | yalnız `vda` (snap'siz kurulum hikâyesi) | Kasıtlı |
 | `kill`/`pkill`/`killall` | süreç ölür, `ps`'te görünmez | ölümcül sinyalde persona süreci ve çocukları (systemd cgroup'u: nginx worker'ları) oturum boyunca ölü; `ps`, `pkill`, `killall`, `kill` görmez. Hata metinleri ref'ten (sinyal 0 ile güvenle ölçüldü). `kill -9 $$` / `kill -9 -1` oturumu `exit-signal` ile kapatır. `ss -tulpn` ve `systemctl` öldürülen servisi `inactive`/`failed` gösterir (M2c). **Fark:** systemd'nin `Restart=on-failure` ile yeniden başlatması yok; desen regex değil düz metin (ReDoS) | ✅ (farklar kabul edildi) |
@@ -228,6 +277,6 @@ ref'e nginx 1.28.3, mysql-server 8.4.13 ve php8.5-fpm kuruldu; `scripts/collect_
 | Dizin arama izni (`/root/x` normal kullanıcıyla) | `Permission denied` (uutils `ls`: `cannot open file`, `head`/`tail`: `cannot open '…' for reading`) | aynı (VFS yol yürüyüşünde x izni) | ✅ |
 | Normal kullanıcının umask'ı | `002` (yeni dosya `0664`) | aynı; `umask` builtin'i (M2c) | ✅ |
 | `/usr/bin/kill` (procps) | var: `/usr/bin/kill: (1): Operation not permitted` | aynı (procps-ng 4.0.4 metinleri, M2c) | ✅ |
-| `chmod -R`, `--reference` | çalışır | `pending` | Bilinen eksik |
+| `chmod -R`, `--reference` | çalışır | `unmodelled` (VFS programı: LLM'e gitmez, boş çıktı) | Bilinen eksik |
 | Çekirdek iş parçacıkları (`[kworker/…]`) | ~70, boot'a göre değişir | sabit, yaklaşık bir liste | Yaklaşık |
 | `uptime`/`w` yük ortalaması | gerçek yük | dakikaya göre deterministik küçük değerler | Yaklaşık |
