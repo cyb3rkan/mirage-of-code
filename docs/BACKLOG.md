@@ -8,8 +8,12 @@ Faz 1 dikey dilimi önce biter: **M3b** (LLM istemcisi, prompt, guardrail'ler) �
 buraya yazılır. Ölçülen farkların ayrıntısı: `docs/fingerprint.md`.
 
 ## Durumdan türetilen programlar (handler)
-Bugün `pending`; M3b'de SPEC 5.3.4'e göre durum anlık görüntüsü + çelişki filtresiyle LLM'e, yapılamıyorsa
-`unmodelled`. Ref çıktıları hazır: `data/raw/ref4/ref-collect/cmd/*_forms.out`, `data/raw/ref4root/ref-root/`.
+M3b'den beri: `ps`, `pidof`, `systemctl`, `service`, `journalctl`, `lsblk`, `blkid`, `findmnt`, `mount`,
+`fdisk` durum anlık görüntüsü + çelişki filtresiyle LLM'e gider (`engine/llmstate.py`); diğer `STATE`
+programları (`top`, `pstree`, `ufw`, `timedatectl`, `lsof`, `vmstat`…) `unmodelled`. LLM cevabı 150 token'da
+kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler olmalı. Ref çıktıları hazır:
+`data/raw/ref4/ref-collect/cmd/*_forms.out`, `data/raw/ref4root/ref-root/`.
+- `pidof` (procps süreç tablosundan önemsiz bir handler; bugün LLM + `pidof` kontrolü).
 - `systemctl`: argümansız, `status` (genel), `status cron`/`ssh` günlük satırları, `list-units --all`,
   `list-unit-files`, `is-enabled`, `list-timers`, `list-sockets`, `--state=failed`, `start`/`stop`/`restart`.
 - `service`: `--status-all`, `service X status`.
@@ -44,3 +48,29 @@ Bugün `pending`; M3b'de SPEC 5.3.4'e göre durum anlık görüntüsü + çeliş
 ## Diğer `pending` biçimler
 - Normal kullanıcıyla PTY'de `sudo` şifre istemi.
 - `hostname YENI` (root).
+
+## LLM yedeği (M3b'den kalanlar)
+- **Hafif ön üretim** (SPEC 5.3.4, eski M3c): açık veri setinden (CyberLab) sık komutlar → offline LLM →
+  Erkan gözden geçirir → persona `outputs/`'a `pregen` olarak dondurulur. M4 sonrası, gerçek `pending`/`llm`
+  log'larıyla birlikte önceliklendirilir.
+- Ctrl+C LLM akışını kesmez: SSH katmanı yalnız `sleep` (DELAY) sırasında Ctrl+C dinler; LLM cevabı bitene
+  (en çok timeout) kadar tuşlar bekletilir (M3b incelemesi L1).
+- LLM cevabının çıkış kodu/stderr'i kaba: yalnız `<program>: ` ile başlayan satır stderr + status 1;
+  `apt-get` `E: …` satırları stdout + 0 (gerçekte 100). Program başına hata önekleri/kodları (L4).
+- `komut | sh`: LLM çıktısı kabuğa girdi olarak gider ve yeniden çalıştırılır; modelin uydurduğu `wget`
+  URL'leri `cowrie.session.file_download` IOC'si olarak loglanabilir. LLM kaynaklı stdin işaretlenmeli (L5).
+- Adalet: eşzamanlılık=1 iken yeniden bağlanan tek saldırgan kuyruğu doldurabilir (diğerleri 20 sn bekleyip
+  boş çıktı alır); açılıştaki ısıtma semaforu ~120 sn'ye kadar tutabilir. Bekleyen sayısına üst sınır ve
+  kaynak IP başına sınır (L6).
+- `known_units` ref'in `systemctl list-unit-files` çıktısından beslenmeli; bugün yalnız `.service` adları
+  denetleniyor (hedef/soket/zamanlayıcı her ad serbest).
+- LLM'in ürettiği yeni olgular (SPEC 5.3.1: gösterilen bir `backup.tar.gz` sonraki `ls`'te yok) yalnız prompt
+  geçmişiyle taşınıyor; VFS'e işlenmiyor.
+- FREE cevaplarının biçimi: `dpkg -l` başlık satırları, `apt list` için `Listing... Done` çoğu zaman eksik;
+  sürüm/paket adları uydurulabiliyor (`nginx-full`). Ön üretim ve gerçek veriye göre few-shot çözümü.
+- `/etc/apt/sources.list.d/ubuntu.sources` VFS'te yok (prompt notu `resolute` suite'lerini söylüyor).
+- MOTD'daki "51 updates" sayısı `engine/handlers/motd.py`'de sabit; persona olgusu olmalı (prompt notu
+  bugün elle aynı sayıyı söylüyor).
+- Önbellek oturum başına; oturumlar arası kalıcı LLM önbelleği Faz 2 (SPEC 11).
+- Çelişki filtresi satır bazlı sezgisel: `ps` PID sütunu iki düzende (aux, top/-o) tanınır; birim adları ve
+  `active (running)` satırı; blok aygıt adları. Port/soket çelişkisi (`lsof -i`, `netstat`) yok.

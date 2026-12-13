@@ -521,11 +521,17 @@ Persona `outputs/index.yaml` + `files/` + handler'lar + şablon alanları. Exit 
   - `options.num_ctx` (system prompt'un sessizce kesilmemesi için yeterli; ör. 4096),
   - `options.num_predict` (varsayılan **150**),
   - `options.temperature` (düşük; tutarlılık).
-- `LLMBackend` Protocol: `async def stream(messages, *, max_tokens, timeout) -> AsyncIterator[str]`
-  ve kolaylık için `complete(...) -> str`. `FakeLLM` aynı Protocol'ü uygular.
-- **Prompt düzeni (KV-cache dostu):** 1) sabit system prompt (rol + kurallar + persona olguları + hata
-  şablonları + canary) → 2) oturum geçmişi (son N komut/çıktı) → 3) **en sona** bu oturumdaki yeni olgular +
-  yeni komut. Sabit kısım her çağrıda birebir aynı kalmalı ki Ollama prefix'i önbellekten kullansın.
+- `LLMBackend` Protocol (M3b, `engine/llm.py`): `stream(messages, *, max_tokens, usage=None) ->
+  AsyncIterator[str]` + `aclose()`. Timeout istemcide değil, servistedir (`asyncio.timeout`, semafor beklemesi
+  dahil); `usage` akış bitince token sayılarıyla (`prompt_eval_count`, `prompt_eval_cached_count`,
+  `eval_count`, `done_reason`) doldurulur. Ollama uygulaması `engine/ollama.py`, `FakeLLM` `tests/fakes.py`.
+- **Prompt düzeni (KV-cache dostu, `engine/prompts.py`):** 1) sabit önek: system prompt (rol + kurallar +
+  persona olguları + persona `llm.notes` + canary) ve persona `llm.examples`'taki ref çıktılarıyla few-shot
+  turları → 2) oturum geçmişi: yalnız bu oturumda **LLM'in cevapladığı** son N komut/çıktı (saldırganın
+  dosyaya yazdığı veya `echo`'ladığı metin modele gitmez) → 3) **en sona** tarih/saat, kullanıcı/cwd,
+  durdurulan servisler, değişen dosya yolları (kısa ve düz olanlar), `STATE` için durum anlık görüntüsü ve
+  komut. Sabit kısım her çağrıda birebir aynı kalır; `mirage serve` açılışta öneki bir kez ısıtır (CPU'da ilk
+  prefill ~12 sn).
 - System prompt kuralları: yalnızca terminal çıktısı üret; açıklama, markdown, kod bloğu yok; persona
   olgularıyla çelişme; bilmediğin şeyi gerçekçi hata ile cevapla.
 
@@ -543,6 +549,19 @@ Persona `outputs/index.yaml` + `files/` + handler'lar + şablon alanları. Exit 
   prompt düzenine uygun olarak en sona, yeni olgular bölümüne. Çıktı bu durumla **çelişmemeli**; çıktı
   filtresi olabildiğince denetler (ör. anlık görüntüde olmayan PID/port/birim adı geçen satır → ret,
   `mirage.llm.blocked`) ve test edilir.
+- **M3b uygulaması (`engine/llmstate.py`):** anlık görüntü türleri `processes` (`ps`, `pidof`), `units`
+  (`systemctl`, `service`, `journalctl`), `disks` (`lsblk`, `blkid`, `findmnt`, `mount`, `fdisk`). Türü olmayan
+  `STATE` programı `unmodelled`. Kontroller: öldürülmüş/var olmayan PID (yeni süreçler için en büyük bilinen
+  PID'in üstü serbest), öldürülmüş daemon adı, `pidof`'ta adı tutmayan PID, bilinmeyen birim adı, durdurulmuş
+  birim için `active (running)` veya `[ + ]`, bilinmeyen `.service` birimi (hedef/soket/zamanlayıcı serbest),
+  bilinmeyen blok aygıtı. Durumu değiştiren biçimler (`systemctl start|stop|restart|enable|disable|mask…`,
+  `service X start|stop`, `journalctl --vacuum-*`, aygıtlı `mount`, `-l`'siz `fdisk`) LLM'e gitmez:
+  `unmodelled`. `STATE` cevabı önbellekte anlık görüntü metniyle anahtarlanır: durum değişince yeniden sorulur.
+- **Prompt'a giren saldırgan metni (M3b incelemesi):** komut satırı (satır sonu/kontrol karakteri, 200+
+  karakter, 4+ kelimelik argüman, argümanlar boyunca cümle sözcükleri veya injection kalıbı → `unmodelled`),
+  cwd (düz değilse en yakın düz üst dizin) ve değişen yollar (en çok 4 bileşen × 32 karakter, cümle değil).
+  Model prompt'unu geri yazarsa (`Command: …`, başlıklar, prompt satırları) `prompt_echo` ile reddedilir.
+- Bütçe ve önbellek **SSH bağlantısı** başınadır (bir bağlantının kanalları paylaşır).
 
 **Satır tamponlu streaming**
 - Token'lar tampona alınır; **tam satır** oluştuğunda satır çıktı filtresinden geçer ve kanala yazılır.
@@ -553,7 +572,12 @@ Persona `outputs/index.yaml` + `files/` + handler'lar + şablon alanları. Exit 
   kadar hiçbir şey yazılmaz.
 - Filtre bir satırı reddederse: akış kesilir, o ana kadar yazılmamış her şey atılır, satır sonu + gerçekçi
   hata/boş çıktı döner, `mirage.llm.blocked` loglanır. Reddedilen cevap önbelleğe girmez.
-- Timeout akış ortasında gelirse: yazılmış kısım kalır, yeni satır + prompt.
+- Timeout akış ortasında gelirse: yazılmış kısım kalır, yeni satır + prompt; gösterilen kısım önbelleğe
+  girer (aynı komut aynı cevabı verir).
+- Model `num_predict` sınırında durursa (`done_reason: length`) yarım son satır gösterilmez.
+- Satır `<program>: ` ile başlıyorsa stderr'e gider; ilk satır stderr ise exit status 1.
+- Filtre (`engine/llmfilter.py`) ayrıca kontrol karakterlerini (ESC dahil) atar, baştaki boş satırları ve
+  komutun yankısını düşürür, dejenere tekrarı (`0 0 0 …`, aynı satır 4 kez) reddeder.
 
 **Hafif ön üretim (M3)** — `scripts/pregen.py`:
 1. Açık veri setinden (CyberLab) en sık N komut çıkarılır.
@@ -565,6 +589,7 @@ Persona `outputs/index.yaml` + `files/` + handler'lar + şablon alanları. Exit 
 - Ollama tarafında modelin bellekte kalması istek başına `keep_alive` ile sağlanır; Windows'ta global ayar için
   `OLLAMA_KEEP_ALIVE` / `OLLAMA_CONTEXT_LENGTH` kullanıcı ortam değişkenleri — README'de anlatılır.
 - Model **M0'da ölçülür, M3'te seçilir** (aday: `qwen3:4b`, `qwen2.5-coder:3b`). Seçim config'de, kodda sabit değil.
+  **M3b kararı: `qwen2.5-coder:3b`** (gerekçe `STATUS.md` M3b bölümünde).
 
 #### 5.3.5 Model ölçümü (`scripts/bench_llm.py`, M0)
 - Bağımsız script (uygulama koduna bağlı değil), `httpx2` + native `/api/chat`.
@@ -585,9 +610,11 @@ Katmanlı savunma:
    `echo` içeriği ve saldırganın yazdığı dosyalar statik işlenir, modele gitmez.
 2. **Kaynak sınırları** (hepsi config'den):
    - `asyncio.Semaphore` ile aynı anda en fazla **1** LLM çağrısı (kuyrukta bekleyen oturum da timeout'a tabi),
-   - çağrı başına timeout (varsayılan 30 sn); aşılırsa komut türüne uygun gerçekçi çıktı (çoğu zaman boş),
-   - oturum başına LLM çağrı bütçesi (varsayılan 20) ve token bütçesi (varsayılan 8000); bütçe bitince o oturum
-     statik + `command not found`/genel hatalara düşer,
+   - çağrı başına timeout (varsayılan 20 sn, semafor beklemesi dahil; M3b ölçümü: 150 token'lık cevap ~9–10 sn,
+     anlık görüntülü `STATE` cevabı ~15 sn); aşılırsa komut türüne uygun gerçekçi çıktı (çoğu zaman boş),
+   - oturum başına LLM çağrı bütçesi (varsayılan 20) ve token bütçesi (varsayılan 8000; üretilen + önbellekten
+     gelmeyen prompt token'ları); bütçe bitince o oturumda LLM'e gidecek komutlar boş çıktı verir (route
+     `pending`, bir kez `mirage.llm.blocked` `budget_calls`/`budget_tokens`); önbellekteki cevaplar kalır,
    - `num_predict` (varsayılan 150), girdi uzunluk sınırı.
 3. **Çıktı filtresi** (satır bazında, 5.3.4): "As an AI", "I cannot", "I'm sorry", "language model", markdown
    çitleri (```), `<think>` vb. kalıplar veya **canary dizesi** → reddet, gerçekçi hata, `mirage.llm.blocked`.
@@ -638,8 +665,8 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 | `mirage.ioc.decoded` | `encoding` (`base64`), `decoded` (kısaltılmış), `sha256` |
 | `mirage.syntax.unsupported` | `input` (en çok 1024 karakter), `construct` (ör. `keyword for`, `here-document`) |
 | `mirage.transfer.rejected` | `kind: scp/sftp`, `detail` |
-| `mirage.llm.call` | `model`, `prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms`, `cached` |
-| `mirage.llm.blocked` | `reason` |
+| `mirage.llm.call` | `model`, `prompt_tokens`, `cached_prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms` (semafor alındıktan sonra), `wait_ms` (semafor), `cached` (bağlantı önbelleği), `outcome` (`ok`/`cache`/`timeout`/`blocked`/`error`/`cancelled`) |
+| `mirage.llm.blocked` | `reason` (`refusal`, `markdown`, `thinking`, `canary`, `repetition`, `prompt_echo`, `contradiction:<tür>`, `budget_calls`, `budget_tokens`) |
 | `mirage.injection.suspected` | `input`, `pattern` |
 | `mirage.log.truncated` | `tier` (`raw`/`normal`/`critical`), `limit_bytes` |
 | `mirage.connection.dropped` | oturumsuz özet: `counts` (`max_startups`/`max_connections` → sayı), `src_ips` (en çok 20), `interval_seconds` |
@@ -822,7 +849,8 @@ Her milestone sonunda Türkçe özet + commit (push yok), Erkan'ın onayı bekle
 Üç parçada (Erkan'ın kararı, 2026-12-13): **M3a** durumdan türetilen handler'lar (`ss` soket modeli), ref'in
 tam program listesi (`programs.tsv`) ve LLM sınıfları (`unmodelled` rotası), VFS programları (`find`, `sort`,
 `uniq`, `cut`, `tr`); **M3b** LLM istemcisi, prompt (tarih/saat sonda, persona sürümleri, ref'ten few-shot),
-çıktı filtresi, guardrail'ler; **M3c** ön üretim ve kabul testleri. M3b'de `STATE` sınıfında `pending` kalan
+çıktı filtresi, guardrail'ler; **M3c** ön üretim ve kabul testleri. (2026-12-13 kararı: ön üretim
+`docs/BACKLOG.md`'ye taşındı; M3b'den sonra M4. M3b kabul testleri M3b'de yapıldı.) M3b'de `STATE` sınıfında `pending` kalan
 komutlar 5.3.4'e göre (durum anlık görüntüsü + çelişki filtresi) LLM'e gider; yapılamıyorsa `unmodelled`.
 Kalan gerçekçilik işleri (`systemctl`/`ps`/`service`/`top` biçimleri vb.) `docs/BACKLOG.md`'de: M4'ten sonra,
 gerçek saldırgan verisine göre. M4'e kadar milestone'ların kapsamı dar; kapsam dışı fikir önce BACKLOG'a.
@@ -947,7 +975,7 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 | LLM istemcisi `httpx2` + Ollama native `/api/chat`; `openai` paketi yok | `num_ctx`, `keep_alive`, `think` istek başına kontrol; `httpx2` decompression açığı düzeltilmiş fork |
 | Persona: kötü yapılandırılmış KVM VPS (virtio, `52:54:00`, Xeon/EPYC, şifreyle root) | Tutarlı sanallaştırma hikâyesi; ref-ubuntu Hyper-V izleri maskelenir |
 | LLM çıktısı Faz 1'de satır tamponlu stream; 512 karakter sınırı | Gecikmeyi gizler, filtre yine çalışır |
-| Hafif ön üretim M3'te; `num_predict` ~150 | Çalışma anında LLM'e nadiren gitmek |
+| Hafif ön üretim M3'te; `num_predict` ~150 | Çalışma anında LLM'e nadiren gitmek (M3b: ön üretim BACKLOG'a, M4'ten sonra) |
 | Durumdan türetilen programlar (`ss`, `systemctl`, `ps`, `ip`, `df`, `free`…) LLM'e serbest metin için gitmez | LLM oturum durumunu bilmez; öldürülen süreci canlı gösteren çıktı tutarlılığı bozar |
 | Ayrıştırma hedefi bot payload kalıpları; elle yazılmış tokenizer (bashlex GPLv3, eklenmedi) | Kapsamı dar tutmak; MIT lisansını korumak |
 | Proje lisansı MIT | GPL bağımlılık eklenmez (dağıtılan imaj GPL'e tabi olurdu) |

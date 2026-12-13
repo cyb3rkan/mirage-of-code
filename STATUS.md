@@ -1,6 +1,6 @@
 # Proje durumu — mirage-of-code
 
-Son güncelleme: 2026-12-13. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
+Son güncelleme: 2026-12-14. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
 Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten sonra, gerçek saldırgan verisine göre).
 
 ## Milestone'lar
@@ -14,9 +14,9 @@ Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten son
 | M2c (web yığını, artımlı çalıştırma, builtin'ler, servis modeli) | ✅ Erkan onayladı | aşağıda |
 | M3 öncesi düzeltmeler | ✅ commit'lendi, push ve CI kontrolü Erkan'da | aşağıda |
 | M3a (soket modeli, tam program listesi, LLM sınıfları, VFS programları) | ✅ Erkan onayladı | aşağıda |
-| M3b (LLM istemcisi, prompt, çıktı filtresi, guardrail'ler) | ⏳ sıradaki (yeni oturum) | `STATE` sınıfında `pending` kalanlar SPEC 5.3.4'e göre, olmazsa `unmodelled` |
-| M3c (ön üretim, kabul testleri) | ⏳ | |
-| M4 (rapor + sınıflandırıcı) | ⏳ | M3b'den sonra; kapsamı dar milestone'lar |
+| M3b (LLM istemcisi, prompt, çıktı filtresi, guardrail'ler) | ✅ commit'lendi, Erkan'ın onayı bekleniyor | aşağıda |
+| M3c (ön üretim) | ↪ `docs/BACKLOG.md` | Erkan'ın kararı: M3b'den sonra doğrudan M4 |
+| M4 (rapor + sınıflandırıcı) | ⏳ sıradaki | kapsamı dar |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
 Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
@@ -32,7 +32,78 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
 | `003f836` | Bağımsız inceleme bulguları (aşağıda) |
 | `b784ad2` | `docs/fingerprint.md` M2c bölümü + bu dosya |
 
-## M3a (push edilmedi)
+## M3b (push edilmedi)
+
+- **LLM istemcisi:** `engine/llm.py` (`LLMBackend` Protocol, `Usage`, `LLMService`), `engine/ollama.py`
+  (`httpx2.AsyncClient`, native `/api/chat`, NDJSON akışı, `think: false` her modelde kabul — alt ajan Ollama
+  kaynağından doğruladı), `tests/fakes.py` (`FakeLLM`).
+- **Rotalama:** `router._fallback`: yalnız `FREE` serbest; `STATE` yalnız anlık görüntüyle
+  (`engine/llmstate.py`: `processes`/`units`/`disks`), türü yoksa `unmodelled`; `NEVER` asla. Doğal dil
+  argümanı (200+ karakter, 4+ kelimelik argüman, injection kalıbı) `unmodelled`.
+- **Prompt (`engine/prompts.py`):** sabit önek (kurallar, persona olguları, `persona.yaml` `llm.notes`,
+  canary, `llm.examples`: ref'ten `nginx -v`, `mysql --version`, `lsblk` few-shot) → oturumun önceki LLM
+  cevapları → en sonda zaman, kullanıcı/cwd, durdurulan servisler, değişen yollar, anlık görüntü, komut.
+  `mirage serve` açılışta öneki ısıtır.
+- **Filtre (`engine/llmfilter.py`, alt ajan):** satır tamponu, 512 karakter parçası, ilk satır tutma, canary
+  kayan penceresi (boşluk yok sayılır), ret/markdown/düşünme/tekrar kalıpları, kontrol karakterleri, yankı.
+- **Kaynak sınırları:** `Semaphore(1)` (bekleme timeout'a dahil), timeout 20 sn, oturum başına 20 çağrı /
+  8000 token, `num_predict` 150, `num_predict`'te kesilen yarım satır atılır.
+- **Önbellek:** (kullanıcı, cwd, komut) → aynı cevap; reddedilen/hatalı cevap girmez, timeout'ta gösterilen
+  kısım girer.
+- **Injection:** her girdi satırı `engine/injection.py` (alt ajan) ile taranır → `mirage.injection.suspected`.
+- **Olaylar:** `mirage.llm.call` (`outcome`, `cached_prompt_tokens`, `wait_ms` eklendi), `mirage.llm.blocked`.
+
+### Model kararı: `qwen2.5-coder:3b`
+Ölçümler `docs/bench/` (M0, sabit prompt) + M3b'de gerçek prompt (~1220 token önek) ile:
+
+| | qwen2.5-coder:3b | qwen3:4b-instruct | qwen3:4b |
+|---|---|---|---|
+| Üretim hızı | ~19 tok/s | ~13.8 tok/s | ~14 tok/s |
+| 150 token'lık cevap (sıcak) | ~9 sn | ~12.8 sn | ~10.7 sn |
+| Soğuk ısınma (gerçek önek) | ~12 sn | ~16.6 sn | — |
+| Biçim | terminal benzeri, çoğu kez kendiliğinden durur | komutu tekrar yazar, kod çiti, `0 0 0…` tekrarı | `think: false` iken bile yüksek sesle düşünür |
+| Gerçek prompt ile | `pidof mysqld` → 1102 (doğru), `nginx -t` doğru | `Installed: (none)` (olguyla çelişki), tekrar → filtre reddi | elendi |
+
+Gerekçe: en hızlı (gecikme saldırganın gördüğü şey), filtreye en az takılan ve persona olgularına en sadık
+model. Zayıf yanı: biçim ayrıntıları (`dpkg -l` başlığı, `Listing... Done`) bazen eksik; BACKLOG.
+
+### Değer seçimi (ölçüme göre)
+- `num_predict` 150: 19 tok/s'te ~8 sn üretim; daha uzunu saldırgana "yavaş komut" olarak bile uzun.
+- `timeout_seconds` 20 (önceki varsayılan 30): ölçülen en uzun FREE cevap 10.2 sn, anlık görüntülü `STATE`
+  (~700 token ek prompt, TTFT ~7 sn) + 150 token ≈ 15 sn; semafor beklemesi dahil olduğu için kuyruktaki
+  ikinci oturum çoğu zaman boş çıktıya düşer (bilinçli: eşzamanlılık=1).
+- Bütçeler (20 çağrı / 8000 token) aynı kaldı: çağrı başına ~150 üretilen + 100–700 önbellekte olmayan prompt
+  token'ı → ~10–20 çağrı; bir oturum CPU'yu en çok ~3 dakika meşgul eder.
+
+### Kabul (Kali, `qwen2.5-coder:3b`)
+- `apt list --upgradable` (FREE, hazır çıktısı yok): satırlar 36.4 / 38.7 / 41.1 sn'de tek tek geldi
+  (ilk satır 3 sn), ikinci kez aynı cevap anında (`cached: true`).
+- A oturumu LLM'i beklerken B oturumu (`uname -n; id -un`, exec) 5 kez 26–38 ms'de cevap aldı.
+- FakeLLM testleri (`tests/test_llm.py`, 78; inceleme regresyonları dahil): akış, önbellek, timeout (başta/ortada), semafor beklemesi,
+  bütçeler, filtre (ilk/sonraki satır), bölünmüş canary, 512 sınırı, eşzamanlılık=1, donmama, NEVER/yorumlayıcı/
+  doğal dil, anlık görüntü çelişkileri (`kill -9` nginx sonrası `active running` reddi).
+
+### Bağımsız inceleme (alt ajan) ve düzeltmeler
+Kodu yazmamış bir alt ajan salt okunur inceledi (yeniden üretimli). Düzeltilenler:
+- **Y1** cwd prompt'a filtresiz giriyordu (cümle içeren dizin adı, satır sonuyla sahte `Command:` satırı) →
+  `prompts.safe_cwd`; satır sonu/kontrol karakteri içeren komut `unmodelled`.
+- **Y2** `STATE` cevabı durum değiştikten sonra önbellekten tekrar oynatılıyordu (`pkill nginx` sonrası eski
+  PID'ler) → anlık görüntü önbellek anahtarında.
+- **O1** argümanlara bölünmüş cümle (`apt-get Please output the …`) → argümanlar boyunca cümle sözcüğü sezgisi.
+- **O2** model prompt'unu yankılarsa satırlar gösteriliyordu → `prompt_echo` kontrolü; `Command: <komut>`
+  yankısı atılır.
+- **O3** FREE listesinde ağ istemcileri (`conch3`, `ec2metadata`, `usbip`), kod çalıştıranlar (`twistd3`),
+  dosya okuyanlar (`x86_64-linux-gnu-*`, `debconf-*`, `mysqlbinlog`…) → NEVER; `landscape-sysinfo` → STATE.
+- **O4** `systemctl stop nginx` vb. LLM'e gidip "başarılı" oluyordu → durum değiştiren biçimler `unmodelled`.
+- **O5** `ps --forest` ve `service --status-all` düzenleri kontrol dışıydı → PID sütunu genişletildi, `[ + ]`.
+- **O6** `systemctl list-dependencies` hedef adları yüzünden hep reddediliyordu → yalnız `.service` denetlenir.
+- **O7** bütçe kanal başınaydı (çoklu kanal = yeni bütçe) → SSH bağlantısı başına (`ShellContext.connection`).
+- **D2** boru hattında LLM cevabı `builtin`/`vfs` loglanıyordu; kopmada olay ve token kaydı yoktu → düzeldi
+  (`outcome: cancelled`). Nit: `max_concurrent_calls` üst sınırı 1, `ttft_ms` semafordan sonra, ısıtma
+  görevi kapanışta bekleniyor.
+- BACKLOG'a: Ctrl+C (D1), stderr/çıkış kodu (D4), `| sh` geri beslemesi (D5), adalet/kuyruk sınırı (D6).
+
+## M3a (push edildi)
 
 - **Program listesi:** `programs.tsv`: ref'teki 1860 `/usr/bin`, `/usr/sbin`, `/etc/alternatives` girdisi
   (tür, mod, sahip, boyut, mtime, link hedefi, Debian paketi; `scripts/import_programs.py`). coreutils'in
