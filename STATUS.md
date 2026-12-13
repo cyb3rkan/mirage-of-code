@@ -87,12 +87,11 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
   `Route.UNMODELLED` asla LLM'e gitmez (M3a).
 - **M3 tasarım kuralı (SPEC 5.3.4):** `ss`, `systemctl`, `ps`, `ip`, `df`, `free`… gibi durumdan türetilen
   programlar LLM'e serbest metin için gitmez; `ss` için en az `-tln`, `-tlnp`, `-an`, `-s` handler'da
-  karşılanacak. Bugün `pending` olan bu düzenler M3'te ilk iş handler'a alınmalı.
+  karşılanacak. (Güncel karar: `ss` M3a'da handler'a alındı; kalan `STATE` `pending`'leri M3b'de 5.3.4'e
+  göre ele alınır, biçim handler'ları `docs/BACKLOG.md`'de.)
 
 ## Açık konular
 - systemd `Restart=` modellenmez; ölen nginx worker'ı yeniden doğmaz.
-- `ss` yalnızca `-tulpn` harfleriyle; diğer düzenler `pending` (M3'te handler, yukarıda).
-- `/usr/lib/modules/<sürüm>/` ve `/boot/grub/` içleri boş (yalnızca dizinler ref'ten).
 - Diğer SSH entegrasyon testleri hâlâ `wait_for_event` (5 sn) ve `connect` (10 sn) duvar saati bütçeleri
   kullanıyor; yük altında 120 tekrarda sorun görülmedi, CI'da kırılırsa aynı yöntemle (`hp.stop()`)
   düzeltilir.

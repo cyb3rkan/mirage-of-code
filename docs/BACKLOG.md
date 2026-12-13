@@ -28,6 +28,7 @@ Bugün `pending`; M3b'de SPEC 5.3.4'e göre durum anlık görüntüsü + çeliş
 ## Sanal dosya sistemi
 - `/proc` ve `/sys` ince: `find /proc -maxdepth 1` PID göstermez, `/sys` boş.
 - `/var/cache`, `/var/backups`, `/var/lib/mysql` boş; `/root`'ta `.ssh`, `.cache` yok.
+- `/usr/lib/modules/<sürüm>/` ve `/boot/grub/` içleri boş (yalnızca dizinler ref'ten).
 - `find`: dizin sırası VFS'in sıralı düzeni (gerçek ext4 hash sırası); `-ls` inode'u sabit sahte.
 
 ## VFS programları
