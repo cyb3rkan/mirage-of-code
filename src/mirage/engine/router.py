@@ -782,7 +782,7 @@ class EngineShell:
             self._routes.append(Route.BUILTIN)
             return 0  # an empty file (e.g. after a failed wget -O): runs and does nothing
         # In the persona but nothing answers it: the LLM may (M3b), unless it never may.
-        self._routes.append(self._unanswered(physical))
+        self._routes.append(self._unanswered(physical, args))
         return 0
 
     async def _call(
@@ -804,7 +804,7 @@ class EngineShell:
             if inspect.isawaitable(status):
                 status = await status
         except Unhandled:
-            self._routes.append(self._not_answered(route, physical))
+            self._routes.append(self._not_answered(route, physical, args))
             return 0
         except (builtins.ExitShell, procs.ShellKilled, _Budget, Interrupted):
             raise
@@ -812,23 +812,23 @@ class EngineShell:
             # Never let one program end the attacker's session: the line is still logged.
             # The traceback goes through render.SafeFormatter (attacker text is escaped).
             _log.exception("program failed, not answered")
-            self._routes.append(self._not_answered(route, physical))
+            self._routes.append(self._not_answered(route, physical, args))
             return 0
         self._routes.append(route)
         return status
 
-    def _not_answered(self, route: Route, physical: str | None) -> Route:
+    def _not_answered(self, route: Route, physical: str | None, args: list[str]) -> Route:
         """The route of a program that did not answer (an option it does not model)."""
         if route == Route.BLOCKED:
             return Route.BLOCKED  # an interpreter: never the LLM (rule 8)
         if physical is None:  # builtins and the engine's own wrappers
             return Route.UNMODELLED if route in (Route.BUILTIN, Route.VFS) else Route.PENDING
-        return self._unanswered(physical)
+        return self._unanswered(physical, args)
 
-    def _unanswered(self, physical: str) -> Route:
+    def _unanswered(self, physical: str, args: list[str]) -> Route:
         if self.state.fs.changed(physical):
             return Route.UNMODELLED  # the attacker's own file (or a replaced program)
-        if llm_use(self.state.persona, physical) == LLMUse.NEVER:
+        if llm_use(self.state.persona, physical, args) == LLMUse.NEVER:
             return Route.UNMODELLED
         return Route.PENDING
 

@@ -24,8 +24,9 @@ from mirage.engine.handlers import Unhandled
 from mirage.engine.state import Out, ShellState
 from mirage.engine.vfs import FSError, SessionFS, normalize
 
-# tr: a [c*n] count is clamped to this (see _parse_set)
+# tr: a [c*n] count is clamped to this (see _parse_set); a set may not be longer
 MAX_REPEAT = 1 << 17
+MAX_SET_VALUES = 1 << 17
 _FOOTER = "For more information, try '--help'.\n"
 
 
@@ -958,7 +959,18 @@ def _tr_parse(text: str, first: bool, warnings: list[str]) -> list[_Element]:
 
 
 def _flatten(elements: list[_Element]) -> list[int]:
-    return [v for e in elements for v in e.values * (e.count or 1)]
+    """The values of a set in order (set1, or set2 as a delete/squeeze set)."""
+    values: list[int] = []
+    for e in elements:
+        values.extend(e.values * (e.count or 1))
+        if len(values) > MAX_SET_VALUES:
+            raise Unhandled  # a set this long is not a command anyone types
+    return values
+
+
+def _distinct(elements: list[_Element]) -> set[int]:
+    """The byte values of a set (repeat counts do not matter): at most 256."""
+    return {v for e in elements for v in e.values}
 
 
 def tr(state: ShellState, args: list[str], out: Out) -> int:
@@ -1036,7 +1048,7 @@ def _tr_tables(
         present = set(values1)
         values1 = [b for b in range(256) if b not in present]
     if delete:
-        squeezed = set(_flatten(set2)) if (squeeze and set2 is not None) else set()
+        squeezed = _distinct(set2) if (squeeze and set2 is not None) else set()
         return identity, set(values1), squeezed
     if set2 is None:  # -s SET1
         return identity, set(), set(values1)
@@ -1045,11 +1057,14 @@ def _tr_tables(
         len(e.values) * (e.count or 1) for e in set2 if not (e.kind == "repeat" and e.count is None)
     )
     values2: list[int] = []
+    needed = len(values1)  # values of set2 past set1's length are never used
     for element in set2:
+        if len(values2) >= needed:
+            break
         if element.kind == "repeat" and element.count is None:
             values2.extend(element.values * max(0, len(values1) - fixed))
         elif element.kind == "repeat":
-            values2.extend(element.values * (element.count or 1))
+            values2.extend(element.values * min(element.count or 1, needed - len(values2)))
         else:
             values2.extend(element.values)
     if truncate:
@@ -1063,7 +1078,7 @@ def _tr_tables(
     for source, target in zip(values1, values2, strict=False):
         mapping[source] = target
     table = bytes(mapping) if mapping != list(identity) else identity
-    return table, set(), set(values2) if squeeze else set()
+    return table, set(), _distinct(set2) if squeeze else set()
 
 
 def _check_classes(set1: list[_Element], set2: list[_Element]) -> None:

@@ -665,15 +665,24 @@ def load_persona(directory: Path) -> Persona:
 
 
 def _with_programs(data: dict, programs: list[dict[str, object]]) -> dict:
-    """programs.tsv rows go before the persona.yaml entries, which override them."""
+    """programs.tsv rows go before the persona.yaml entries.
+
+    programs.tsv is the only source of the programs it lists: persona.yaml may not
+    define the same path again (two sources would drift apart).
+    """
     filesystem = data.get("filesystem")
     if not isinstance(filesystem, dict):
         return data  # the model reports the missing/invalid section
     entries = filesystem.get("entries") or []
     if not isinstance(entries, list):
         return data
-    explicit = {e.get("path") for e in entries if isinstance(e, dict)}
-    merged = [row for row in programs if row["path"] not in explicit] + entries
+    listed = {row["path"] for row in programs}
+    twice = sorted(
+        str(e.get("path")) for e in entries if isinstance(e, dict) and e.get("path") in listed
+    )
+    if twice:
+        raise PersonaError(f"defined in {PROGRAMS_FILE} and persona.yaml: {', '.join(twice[:5])}")
+    merged = programs + entries
     return {**data, "filesystem": {**filesystem, "entries": merged}}
 
 

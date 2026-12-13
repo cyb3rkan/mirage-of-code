@@ -190,3 +190,49 @@ async def test_ipv4_mapped_clients_are_ipv4(persona):
     sh = engine.open_shell(ShellContext("root", "exec", "::ffff:198.51.100.7", 40000, "127.0.0.1"))
     row = (await sh.run("ss -tn")).stdout.splitlines()[1].split()
     assert row[-2:] == [f"{persona.network.address}:22", "198.51.100.7:40000"]
+
+
+# Every program of the persona that runs a command line given in its arguments.
+COMMAND_RUNNERS = (
+    "chroot", "choom", "chrt", "dbus-run-session", "env", "flock", "i386", "ionice", "linux32",
+    "linux64", "logsave", "ltrace", "nice", "nohup", "nsenter", "numactl", "perf", "pkexec",
+    "prlimit", "run-parts", "run0", "runuser", "script", "setarch", "setpriv", "setsid",
+    "start-stop-daemon", "stdbuf", "strace", "su", "sudo", "systemd-cat", "systemd-inhibit",
+    "systemd-run", "systemd-socket-activate", "taskset", "time", "timeout", "trace-cmd",
+    "uclampset", "unshare", "watch", "x86_64", "xargs",
+)  # fmt: skip
+
+
+def test_command_runners_never_reach_the_llm(persona):
+    runners = [p for p in persona.packages if p.rsplit("/", 1)[1] in COMMAND_RUNNERS]
+    assert len(runners) > 30
+    assert [p for p in runners if llm_use(persona, p) != LLMUse.NEVER] == []
+    assert llm_use(persona, "/usr/bin/ip", ["netns", "exec", "x", "id"]) == LLMUse.NEVER
+    assert llm_use(persona, "/usr/bin/ip", ["-j", "a"]) == LLMUse.STATE
+
+
+def test_find_patterns_cannot_backtrack(engine):
+    from mirage.engine.findutils import glob_regex
+
+    began = time.perf_counter()
+    assert not glob_regex("*a" * 30 + "*b").match("a" * 4000)
+    assert time.perf_counter() - began < 1  # a regex: hours
+
+
+async def test_tr_set2_expansion_is_bounded(engine):
+    began = time.perf_counter()
+    line = "echo aabbcc | tr -s a-c '[x*100000][y*100000][z*100000]'"
+    assert (await shell(engine).run(line)).stdout == "x\n"
+    assert (await shell(engine).run("echo aabbcc | tr -ds a '[b*1000000000]'")).stdout == "bcc\n"
+    assert time.perf_counter() - began < 2
+
+
+def test_programs_tsv_is_the_only_source_of_its_paths():
+    from mirage.persona.loader import _with_programs
+
+    programs = [{"path": "/usr/bin/ss", "type": "file"}]
+    data = {"filesystem": {"entries": [{"path": "/usr/bin/ss", "type": "file"}]}}
+    with pytest.raises(PersonaError, match="/usr/bin/ss"):
+        _with_programs(data, programs)
+    merged = _with_programs({"filesystem": {"entries": [{"path": "/opt/x"}]}}, programs)
+    assert [e["path"] for e in merged["filesystem"]["entries"]] == ["/usr/bin/ss", "/opt/x"]

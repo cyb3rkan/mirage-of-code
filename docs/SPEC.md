@@ -822,8 +822,10 @@ Her milestone sonunda Türkçe özet + commit (push yok), Erkan'ın onayı bekle
 Üç parçada (Erkan'ın kararı, 2026-12-13): **M3a** durumdan türetilen handler'lar (`ss` soket modeli), ref'in
 tam program listesi (`programs.tsv`) ve LLM sınıfları (`unmodelled` rotası), VFS programları (`find`, `sort`,
 `uniq`, `cut`, `tr`); **M3b** LLM istemcisi, prompt (tarih/saat sonda, persona sürümleri, ref'ten few-shot),
-çıktı filtresi, guardrail'ler; **M3c** ön üretim ve kabul testleri. Kalan `systemctl`/`ps`/`service`/`top`
-biçimleri M3b'den önce ele alınır.
+çıktı filtresi, guardrail'ler; **M3c** ön üretim ve kabul testleri. M3b'de `STATE` sınıfında `pending` kalan
+komutlar 5.3.4'e göre (durum anlık görüntüsü + çelişki filtresi) LLM'e gider; yapılamıyorsa `unmodelled`.
+Kalan gerçekçilik işleri (`systemctl`/`ps`/`service`/`top` biçimleri vb.) `docs/BACKLOG.md`'de: M4'ten sonra,
+gerçek saldırgan verisine göre. M4'e kadar milestone'ların kapsamı dar; kapsam dışı fikir önce BACKLOG'a.
 - `LLMBackend` Protocol (stream), Ollama native uygulaması (`httpx2`), `FakeLLM`; prompt düzeni; oturum içi önbellek.
 - Satır tamponlu streaming (512 karakter sınırı, canary penceresi, ilk satır tutma).
 - Semaphore, timeout, bütçeler, `num_predict`, çıktı filtresi, canary, injection tespiti loglama.

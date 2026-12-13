@@ -1,6 +1,7 @@
 # Proje durumu — mirage-of-code
 
 Son güncelleme: 2026-12-13. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
+Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten sonra, gerçek saldırgan verisine göre).
 
 ## Milestone'lar
 
@@ -12,10 +13,10 @@ Son güncelleme: 2026-12-13. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen f
 | M2b (persona, bot payload sözdizimi) | ✅ | inceleme düzeltmeleri `9f2efdb` |
 | M2c (web yığını, artımlı çalıştırma, builtin'ler, servis modeli) | ✅ Erkan onayladı | aşağıda |
 | M3 öncesi düzeltmeler | ✅ commit'lendi, push ve CI kontrolü Erkan'da | aşağıda |
-| M3a (soket modeli, tam program listesi, LLM sınıfları, VFS programları) | ✅ commit'lendi, Erkan'ın onayında | aşağıda |
-| M3b (LLM istemcisi, prompt, çıktı filtresi, guardrail'ler) | ⏳ | M3a'dan kalan `systemctl`/`ps`/`service`/`top` biçimleri önce |
+| M3a (soket modeli, tam program listesi, LLM sınıfları, VFS programları) | ✅ Erkan onayladı | aşağıda |
+| M3b (LLM istemcisi, prompt, çıktı filtresi, guardrail'ler) | ⏳ sıradaki (yeni oturum) | `STATE` sınıfında `pending` kalanlar SPEC 5.3.4'e göre, olmazsa `unmodelled` |
 | M3c (ön üretim, kabul testleri) | ⏳ | |
-| M4 (rapor + sınıflandırıcı) | ⏳ | |
+| M4 (rapor + sınıflandırıcı) | ⏳ | M3b'den sonra; kapsamı dar milestone'lar |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
 Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
@@ -48,6 +49,11 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
   varsayılan model `qwen2.5-coder:3b` kalır. Timeout / `num_predict` gerekçesi M3b'de.
 - **Toplama:** `collect_ref_root.sh` (root, salt okunur; arşiv `mktemp -d` dizininde, eski arşiv önce
   silinir, `tar` hatasında çıkış kodu 1).
+- **Commit'ler:** `ffaf97d` (kod, veri, testler), `0dc06b1` (dokümanlar), son commit: otomatik güvenlik
+  incelemesi düzeltmeleri (`find` glob'u doğrusal eşleyici: `*a*a…*b` regex'le saatler sürüyordu; `tr` set2
+  açılımı set1 uzunluğuyla sınırlı; komut çalıştıran programlar ve `ip netns/vrf exec` `NEVER`),
+  `outputs/ss_tulpn.txt` silindi, `persona.yaml`'daki 86 fazlalık program girdisi kaldırıldı (yükleyici artık
+  `programs.tsv`'deki bir yolu yaml'da reddeder), `docs/BACKLOG.md`.
 
 ## M3 öncesi düzeltmeler (push edildi)
 

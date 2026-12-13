@@ -23,6 +23,7 @@ every file the session changed as ``NEVER`` (an attacker can replace /usr/bin/ss
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from enum import StrEnum
 
 from mirage.engine.vfs import name_of
@@ -90,24 +91,34 @@ _PROGRAMS: dict[str, LLMUse] = {
     # they run the command line in their arguments (an interpreter's code, maybe)
     **dict.fromkeys(
         (
-            "chrt", "dbus-run-session", "ionice", "logsave", "ltrace", "numactl", "perf",
-            "pkexec", "prlimit", "run-parts", "setpriv", "start-stop-daemon", "strace",
-            "systemd-cat", "systemd-inhibit", "systemd-run", "taskset", "watch",
+            "choom", "chrt", "dbus-run-session", "i386", "ionice", "linux32", "linux64",
+            "logsave", "ltrace", "numactl", "perf", "pkexec", "prlimit", "run-parts", "run0",
+            "setarch", "setpriv", "start-stop-daemon", "strace", "systemd-cat",
+            "systemd-inhibit", "systemd-run", "systemd-socket-activate", "taskset",
+            "trace-cmd", "uclampset", "watch", "x86_64",
         ),
         LLMUse.NEVER,
     ),
 }  # fmt: skip
 
 
-def llm_use(persona: Persona, physical: str) -> LLMUse:
-    """How the LLM may answer the program at ``physical`` (a resolved path)."""
-    program = _PROGRAMS.get(name_of(physical))
+# Programs that run a command line in some subcommand: "ip netns exec NS CMD...".
+_EXEC_WORDS = {"ip": frozenset({"exec"})}
+
+
+def llm_use(persona: Persona, physical: str, args: Sequence[str] = ()) -> LLMUse:
+    """How the LLM may answer the program at ``physical`` (a resolved path) run with
+    ``args``."""
+    name = name_of(physical)
+    if _EXEC_WORDS.get(name, frozenset()) & set(args):
+        return LLMUse.NEVER
+    program = _PROGRAMS.get(name)
     if program is not None:
         return program
     if physical.startswith(persona.coreutils.directory + "/"):
         return LLMUse.NEVER
     package = persona.packages.get(physical)
-    if package is None or package in _NEVER_PACKAGES:  # unknown: fail closed
+    if package in (None, "-") or package in _NEVER_PACKAGES:  # unknown: fail closed
         return LLMUse.NEVER
     if package in _STATE_PACKAGES:
         return LLMUse.STATE

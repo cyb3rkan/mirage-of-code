@@ -229,8 +229,8 @@ arasında yeniden başlayan kullanıcı oturumunun inode'ları (veri, düzen de�
 **Varsayımlar ve farklar:**
 - Persona'da yalnız persona süreçlerinin soketleri var (`import_sockets.py`): ref'in ikinci NIC'i (eth1),
   toplayıcının SSH oturumu ve **oturum açan kullanıcının `systemd --user` soketleri** (`/run/user/<uid>/…`,
-  `ss -x`'te görünür) yok. Gerçek bir root girişi `/run/user/0/…` soketleri açar: bilinen fark (M3b öncesi
-  değerlendirilecek).
+  `ss -x`'te görünür) yok. Gerçek bir root girişi `/run/user/0/…` soketleri açar: bilinen fark
+  (`docs/BACKLOG.md`).
 - Filtre ifadeleri (`state established`, `dst …`, `sport = :22`), `-e -o -i -m -K -A -f`, `-s` ile liste
   birlikte → `pending`.
 - nl soket sırası ref'te hash'e göre değişir (iki toplamada ss'in kendi soketi farklı yerde); mirage sabit.
@@ -246,7 +246,7 @@ arasında yeniden başlayan kullanıcı oturumunun inode'ları (veri, düzen de�
   `unmodelled` (uutils metni ölçülmedi). `cut` aralıkları satır başına birleştirilir; `uniq -f` döngüyle.
 - **Farklar:** `find` dizin sırası VFS'in sıralı düzeni (gerçek ext4 hash sırası); `-ls` inode'u sabit sahte;
   `/proc`, `/sys`, `/var/cache`, `/var/backups` ve `/root` VFS'te ince: `find /proc -maxdepth 1` PID
-  göstermez (bilinen fark; M3b öncesi tohumlanabilir). `sort -o` yazma hatası, `cut -f1 /dev/stdin`,
+  göstermez (bilinen fark; `docs/BACKLOG.md`). `sort -o` yazma hatası, `cut -f1 /dev/stdin`,
   `sort /dev/urandom` gerçek davranışı vermez (`unmodelled` / boş).
 - LLM politikası **kapalı başarısız** olur: paketi bilinmeyen yol, oturumun değiştirdiği dosya ve komut
   çalıştıran programlar (`strace`, `systemd-run`, `capsh`, `watch`...) asla LLM'e gitmez.

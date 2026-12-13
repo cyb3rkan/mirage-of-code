@@ -166,34 +166,85 @@ def _bracket(pattern: str, start: int) -> tuple[str, int] | None:
     return "[" + ("^" if negate else "") + "".join(parts) + "]", j + 1
 
 
-def glob_regex(pattern: str, *, icase: bool = False) -> re.Pattern[str]:
-    """fnmatch(3) without FNM_PATHNAME/FNM_PERIOD: ``*`` matches ``/`` and dot files."""
-    out: list[str] = []
-    i, n = 0, len(pattern)
-    while i < n:
-        c = pattern[i]
-        i += 1
-        if c == "*":
-            out.append(".*")
-        elif c == "?":
-            out.append(".")
-        elif c == "\\" and i < n:
-            out.append(re.escape(pattern[i]))
+_STAR, _ANY = object(), object()  # glob tokens (a literal '*' or '?' is a str)
+
+
+class Glob:
+    """fnmatch(3) without FNM_PATHNAME/FNM_PERIOD: ``*`` matches ``/`` and dot files.
+
+    Matched with the two-pointer wildcard algorithm (back to the last ``*`` only):
+    O(pattern x text) for any pattern. A regex with one ``.*`` per ``*`` backtracks
+    exponentially on attacker patterns like ``*a*a*a*a*b``.
+    """
+
+    def __init__(self, pattern: str, *, icase: bool = False) -> None:
+        flags = re.DOTALL | (re.IGNORECASE if icase else 0)
+        # tokens: _STAR, _ANY, a compiled one-character class, or a literal character
+        self.tokens: list[object] = []
+        self.icase = icase
+        i, n = 0, len(pattern)
+        while i < n:
+            c = pattern[i]
             i += 1
-        elif c == "[":
-            bracket = _bracket(pattern, i)
-            if bracket is None:
-                out.append(re.escape(c))
-                continue
-            regex_class, i = bracket
-            out.append(regex_class)
-        else:
-            out.append(re.escape(c))
-    flags = re.DOTALL | (re.IGNORECASE if icase else 0)
-    try:
-        return re.compile("".join(out) + r"\Z", flags)
-    except re.error:
-        return re.compile(re.escape(pattern) + r"\Z", flags)
+            if c == "*":
+                if not self.tokens or self.tokens[-1] is not _STAR:  # "**" is "*"
+                    self.tokens.append(_STAR)
+            elif c == "?":
+                self.tokens.append(_ANY)
+            elif c == "\\" and i < n:
+                self.tokens.append(self._literal(pattern[i]))
+                i += 1
+            elif c == "[":
+                bracket = _bracket(pattern, i)
+                compiled = None
+                if bracket is not None:
+                    try:
+                        compiled = re.compile(bracket[0], flags)
+                    except re.error:
+                        compiled = None
+                if bracket is None or compiled is None:
+                    self.tokens.append(self._literal(c))  # a lone "[" is literal
+                    continue
+                self.tokens.append(compiled)
+                i = bracket[1]
+            else:
+                self.tokens.append(self._literal(c))
+
+    def _literal(self, c: str) -> str:
+        return c.casefold() if self.icase else c
+
+    def _one(self, token: object, c: str) -> bool:
+        if token is _ANY:
+            return True
+        if isinstance(token, re.Pattern):
+            return token.fullmatch(c) is not None
+        return token == (c.casefold() if self.icase else c)
+
+    def match(self, text: str) -> bool:
+        tokens = self.tokens
+        t = k = 0
+        star_k, star_t = -1, 0
+        while t < len(text):
+            if k < len(tokens) and tokens[k] is not _STAR and self._one(tokens[k], text[t]):
+                t += 1
+                k += 1
+            elif k < len(tokens) and tokens[k] is _STAR:
+                star_k, star_t = k, t
+                k += 1
+            elif star_k != -1:
+                star_t += 1
+                t = star_t
+                k = star_k + 1
+            else:
+                return False
+        while k < len(tokens) and tokens[k] is _STAR:
+            k += 1
+        return k == len(tokens)
+
+
+def glob_regex(pattern: str, *, icase: bool = False) -> Glob:
+    """The matcher of a find -name/-path pattern (``.match(text)``)."""
+    return Glob(pattern, icase=icase)
 
 
 # --- argument parsers -------------------------------------------------------------------
