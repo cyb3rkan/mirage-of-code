@@ -548,9 +548,9 @@ async def test_chmod_modes_match_ref(engine, mode, status, err, result):
 
 
 @pytest.mark.parametrize("command", ["chmod -R 755 /tmp", "chmod --reference=a f"])
-async def test_chmod_unmodelled_is_pending(engine, command):
+async def test_chmod_unmodelled_never_goes_to_the_llm(engine, command):
     result = await run(shell(engine, mode="exec"), command)
-    assert (result.route, result.stdout, result.stderr) == (Route.PENDING, "", "")
+    assert (result.route, result.stdout, result.stderr) == (Route.UNMODELLED, "", "")
 
 
 async def test_bot_dropper_chain(engine):
@@ -624,7 +624,7 @@ async def test_a_failing_program_does_not_end_the_session(engine, monkeypatch, c
     monkeypatch.setitem(router.COREUTILS_HANDLERS, "uname", broken)
     sh = shell(engine, mode="exec")
     result = await run(sh, "uname -a; echo still here")
-    assert result.route == Route.PENDING
+    assert result.route == Route.UNMODELLED  # coreutils: never the LLM
     assert result.stdout == "still here\n"
     assert "program failed" in caplog.text
 

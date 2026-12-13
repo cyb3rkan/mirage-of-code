@@ -87,7 +87,7 @@ async def test_uutils_test_program(engine, line, text):
 
 
 async def test_uutils_test_unmeasured_error_goes_to_the_fallback(engine):
-    assert (await run(engine, "/usr/bin/test a -eq")).route == Route.PENDING
+    assert (await run(engine, "/usr/bin/test a -eq")).route == Route.UNMODELLED
 
 
 # --- umask ---------------------------------------------------------------------------------

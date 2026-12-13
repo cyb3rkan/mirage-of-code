@@ -1,10 +1,10 @@
-"""systemctl and ss derived from the process table (persona.services, ProcessFact.listen).
+"""systemctl derived from the process table (persona.services); ss: handlers/sockets.py.
 
 A unit whose main process was killed shows what systemd leaves behind (ref, a probe
 unit killed with TERM and KILL): a clean end (SIGHUP, SIGINT, SIGPIPE, SIGTERM, or a
 signal the daemon answers by exiting 0) leaves it "inactive (dead)", any other signal
 "failed (Result: signal)". Restart= is not modelled: a dead unit stays dead for the
-session (docs/fingerprint.md). ss drops the sockets of dead processes.
+session (docs/fingerprint.md).
 
 The list layouts are the persona's prepared outputs (outputs/index.yaml, ``derive``);
 this module re-renders their rows. Anything not measured raises ``Unhandled``.
@@ -23,7 +23,6 @@ from mirage.persona.loader import ServiceFact
 
 LIST_KEY = "systemctl list-units --type=service --no-pager"
 RUNNING_KEY = "systemctl list-units --type=service --state=running --no-pager"
-SS_KEY = "ss -tulpn"
 # systemd: a main process ended by one of these exited cleanly (unit "inactive")
 _CLEAN_SIGNALS = frozenset({1, 2, 13, 15})
 _LEGEND = (
@@ -137,37 +136,9 @@ def list_units(state: ShellState, text: str, mode: str) -> str:
 # --- ss -------------------------------------------------------------------------------------
 
 
-def ss_table(state: ShellState, text: str) -> str:
-    """The prepared "ss -tulpn" without the sockets of dead processes."""
-    gone = {
-        address
-        for process in state.persona.processes
-        if process.pid in state.dead_pids
-        for address in process.listen
-    }
-    lines = text.split("\n")
-    kept = [lines[0]] + [
-        line for line in lines[1:] if not (len(line.split()) > 4 and line.split()[4] in gone)
-    ]
-    return "\n".join(kept)
-
-
 def derive(kind: str, state: ShellState, text: str) -> str:
     """A prepared output (outputs/index.yaml ``derive``) as of the session's state."""
-    if kind == "ss":
-        return ss_table(state, text)
     return list_units(state, text, kind)
-
-
-def ss(state: ShellState, args: list[str], out: Out) -> int:
-    """ss with the letters of -tulpn in any order or grouping (other forms: fallback)."""
-    letters = "".join(a[1:] for a in args if a.startswith("-") and not a.startswith("--"))
-    if not args or any(not a.startswith("-") or a.startswith("--") for a in args):
-        raise Unhandled
-    if sorted(letters) != sorted("tulpn"):
-        raise Unhandled
-    out.out(ss_table(state, _prepared(state, SS_KEY)))
-    return 0
 
 
 # --- systemctl -------------------------------------------------------------------------------

@@ -27,10 +27,21 @@ from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
 from mirage.config import LimitsConfig
-from mirage.engine import builtins, clap, fsutils, programs, prompt, testcmd, textutils
+from mirage.engine import (
+    builtins,
+    clap,
+    findutils,
+    fsutils,
+    programs,
+    prompt,
+    sortutils,
+    testcmd,
+    textutils,
+)
 from mirage.engine.expand import Expander
-from mirage.engine.handlers import Unhandled, motd, net, procs, services, system
+from mirage.engine.handlers import Unhandled, motd, net, procs, services, sockets, system
 from mirage.engine.lexer import Incomplete, ShellSyntaxError, UnsupportedSyntax
+from mirage.engine.llmpolicy import LLMUse, llm_use
 from mirage.engine.parser import AndOr, Group, Pipeline, Redirect, Simple, parse
 from mirage.engine.state import (
     HISTSIZE,
@@ -60,7 +71,7 @@ FIRST_DYNAMIC_UID = 1001
 MAX_DEPTH = 8  # nested $(...), bash -c, | sh
 MAX_COMMANDS = 1000  # simple commands per input line
 MAX_LOGGED_INPUT = 1024
-_ROUTE_PRIORITY = (Route.PENDING, Route.BLOCKED, Route.NOT_FOUND)
+_ROUTE_PRIORITY = (Route.PENDING, Route.BLOCKED, Route.UNMODELLED, Route.NOT_FOUND)
 _CLOSERS = {'"': '"', "'": "'", "`": "`", "$(": ")", "${": "}"}
 
 # A program writes to Out and returns its status; an async one may stream (M3: LLM).
@@ -70,12 +81,16 @@ Program = Callable[[ShellState, list[str], Out], int | Awaitable[int]]
 COREUTILS: dict[str, Program] = {
     **fsutils.PROGRAMS,
     "base64": textutils.base64,
+    "cut": sortutils.cut,
     "echo": builtins.echo,
     "head": textutils.head,
     "pwd": builtins.pwd,
+    "sort": sortutils.sort,
     "tail": textutils.tail,
     "test": testcmd.uutils_test,
     "[": testcmd.uutils_bracket,
+    "tr": sortutils.tr,
+    "uniq": sortutils.uniq,
     "wc": textutils.wc,
 }
 # coreutils commands answered by persona handlers (docs/SPEC.md §5.2)
@@ -94,6 +109,7 @@ PROGRAMS: dict[str, tuple[Program, Route]] = {
     "chpasswd": (programs.chpasswd, Route.HANDLER),
     "crontab": (programs.crontab, Route.HANDLER),
     "curl": (programs.curl, Route.HANDLER),
+    "find": (findutils.find, Route.VFS),
     "gawk": (textutils.awk, Route.BLOCKED),
     "grep": (textutils.grep, Route.HANDLER),
     "killall": (programs.killall, Route.HANDLER),
@@ -115,7 +131,7 @@ PROGRAMS: dict[str, tuple[Program, Route]] = {
     "lsb_release": (system.lsb_release, Route.HANDLER),
     "lscpu": (system.lscpu, Route.HANDLER),
     "ps": (procs.ps, Route.HANDLER),
-    "ss": (services.ss, Route.HANDLER),
+    "ss": (sockets.ss, Route.HANDLER),
     "systemctl": (services.systemctl, Route.HANDLER),
     "systemd-detect-virt": (system.detect_virt, Route.HANDLER),
     "uptime": (procs.uptime, Route.HANDLER),
@@ -253,6 +269,7 @@ class EngineShell:
         state.pid = state.last_pid = self.osc.pid
         state.login_time = engine.clock()
         state.client_ip = ctx.src_ip
+        state.client_port = ctx.src_port
         state.tty_name = "pts/0" if ctx.term is not None else None
         state.boot_id = engine.boot_id
         fs.dynamic = self._dynamic_file
@@ -292,6 +309,7 @@ class EngineShell:
         state = self.state
         state.events.clear()
         state.commands_run = 0
+        state.work = 0
         self._routes = []
         self._ps0_sent = False
         out = Out(tty=state.mode == "interactive", sink=sink)
@@ -732,13 +750,17 @@ class EngineShell:
             function, route = PROGRAMS[program]
             handler = function if route == Route.HANDLER else None
         if handler is not None:
-            return await self._call(handler, args, out, Route.HANDLER)
+            return await self._call(handler, args, out, Route.HANDLER, physical)
         if in_coreutils and program in COREUTILS:
             if program in fsutils.PROGRAMS:
                 return await self._call(
-                    lambda s, a, o: fsutils.run_program(s, program, a, o), args, out, Route.VFS
+                    lambda s, a, o: fsutils.run_program(s, program, a, o),
+                    args,
+                    out,
+                    Route.VFS,
+                    physical,
                 )
-            return await self._call(COREUTILS[program], args, out, Route.VFS)
+            return await self._call(COREUTILS[program], args, out, Route.VFS, physical)
         wrapper = (
             self._wrapper(program)
             if in_coreutils or program in ("bash", "dash", "sudo", "busybox", "kill")
@@ -748,38 +770,67 @@ class EngineShell:
             return await wrapper(name, args, out)
         if not in_coreutils and program in PROGRAMS:
             function, route = PROGRAMS[program]
-            return await self._call(function, args, out, route)
+            return await self._call(function, args, out, route, physical)
+        twin = program[3:] if program.startswith("gnu") else ""
+        if twin in fsutils.GNU_TWINS and physical == join("/usr/bin", program):
+            # GNU coreutils next to uutils (ref: /usr/bin/rm -> gnurm): same program
+            return await self._call(
+                lambda s, a, o: fsutils.run_gnu(s, twin, a, o), args, out, Route.VFS, physical
+            )
         node = state.fs.get(physical)
         if node is not None and node.kind == "file" and not node.data and node.size is None:
             self._routes.append(Route.BUILTIN)
             return 0  # an empty file (e.g. after a failed wget -O): runs and does nothing
-        # In the persona but not modelled yet: persona handlers (M2b) / LLM (M3).
-        self._routes.append(Route.PENDING)
+        # In the persona but nothing answers it: the LLM may (M3b), unless it never may.
+        self._routes.append(self._unanswered(physical))
         return 0
 
-    async def _call(self, function: Program, args: list[str], out: Out, route: Route) -> int:
-        """Run a program; options it does not model (or a bug in it) -> pending route.
+    async def _call(
+        self,
+        function: Program,
+        args: list[str],
+        out: Out,
+        route: Route,
+        physical: str | None = None,
+    ) -> int:
+        """Run a program; options it does not model (or a bug in it) -> not answered.
 
         A program may be async (M3: the LLM handler streams with ``await out.flush()``).
+        ``physical`` (the resolved program file) decides whether the LLM may answer
+        what the program does not model (mirage.engine.llmpolicy).
         """
         try:
             status = function(self.state, args, out)
             if inspect.isawaitable(status):
                 status = await status
         except Unhandled:
-            # options not modelled: LLM in M3, but never for an interpreter (rule 8)
-            self._routes.append(Route.BLOCKED if route == Route.BLOCKED else Route.PENDING)
+            self._routes.append(self._not_answered(route, physical))
             return 0
         except (builtins.ExitShell, procs.ShellKilled, _Budget, Interrupted):
             raise
         except Exception:
             # Never let one program end the attacker's session: the line is still logged.
             # The traceback goes through render.SafeFormatter (attacker text is escaped).
-            _log.exception("program failed, routed as pending")
-            self._routes.append(Route.BLOCKED if route == Route.BLOCKED else Route.PENDING)
+            _log.exception("program failed, not answered")
+            self._routes.append(self._not_answered(route, physical))
             return 0
         self._routes.append(route)
         return status
+
+    def _not_answered(self, route: Route, physical: str | None) -> Route:
+        """The route of a program that did not answer (an option it does not model)."""
+        if route == Route.BLOCKED:
+            return Route.BLOCKED  # an interpreter: never the LLM (rule 8)
+        if physical is None:  # builtins and the engine's own wrappers
+            return Route.UNMODELLED if route in (Route.BUILTIN, Route.VFS) else Route.PENDING
+        return self._unanswered(physical)
+
+    def _unanswered(self, physical: str) -> Route:
+        if self.state.fs.changed(physical):
+            return Route.UNMODELLED  # the attacker's own file (or a replaced program)
+        if llm_use(self.state.persona, physical) == LLMUse.NEVER:
+            return Route.UNMODELLED
+        return Route.PENDING
 
     def _template_fields(self) -> dict[str, str]:
         return services.template_fields(self.state)

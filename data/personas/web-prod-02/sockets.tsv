@@ -1,0 +1,187 @@
+netid	state	recv_q	send_q	local	peer	holders
+nl	UNCONN	0	0	0:501	*	
+nl	UNCONN	0	0	0:0	*	
+nl	UNCONN	0	0	0:1	*	
+nl	UNCONN	0	0	0:501	*	
+nl	UNCONN	0	0	0:1	*	
+nl	UNCONN	960	0	4:0	*	
+nl	UNCONN	0	0	9:0	*	
+nl	UNCONN	0	0	9:1	*	
+nl	UNCONN	0	0	10:0	*	
+nl	UNCONN	0	0	11:0	*	
+nl	UNCONN	0	0	12:0	*	
+nl	UNCONN	0	0	12:741	*	
+nl	UNCONN	0	0	15:-1562322304	*	
+nl	UNCONN	0	0	15:741	*	
+nl	UNCONN	0	0	15:-2045747544	*	
+nl	UNCONN	0	0	15:961	*	
+nl	UNCONN	0	0	15:-616354119	*	
+nl	UNCONN	0	0	15:-1417779307	*	
+nl	UNCONN	0	0	15:0	*	
+nl	UNCONN	0	0	15:-1695044305	*	
+nl	UNCONN	0	0	15:-1522461666	*	
+nl	UNCONN	0	0	15:483	*	
+nl	UNCONN	0	0	15:-74154736	*	
+nl	UNCONN	0	0	15:1	*	
+nl	UNCONN	0	0	15:-1522461666	*	
+nl	UNCONN	0	0	15:-2045747544	*	
+nl	UNCONN	0	0	15:-1562322304	*	
+nl	UNCONN	0	0	15:-74154736	*	
+nl	UNCONN	0	0	15:-1695044305	*	
+nl	UNCONN	0	0	15:-616354119	*	
+nl	UNCONN	0	0	15:961	*	
+nl	UNCONN	0	0	15:741	*	
+nl	UNCONN	0	0	15:483	*	
+nl	UNCONN	0	0	15:1	*	
+nl	UNCONN	0	0	15:-1417779307	*	
+nl	UNCONN	0	0	16:0	*	
+nl	UNCONN	0	0	16:741	*	
+nl	UNCONN	0	0	16:741	*	
+nl	UNCONN	0	0	18:0	*	
+p_raw	UNCONN	0	0	[35020]:ens3	*	741:35
+u_dgr	ESTAB	0	0	* 11984	* 11985	741:16
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 14558	* 14095	442:27,1:111
+u_dgr	ESTAB	0	0	* 6166	* 6165	1:23
+u_str	ESTAB	0	0	* 13444	* 13445	940:8
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 39669	* 40244	442:36,1:160
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 13867	* 13865	940:53
+u_dgr	ESTAB	0	0	* 11986	* 11987	741:18
+u_seq	ESTAB	0	0	* 13585	* 13584	1041:8
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 12128	* 12653	442:21,1:156
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 13449	* 12095	940:11
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 13448	* 12604	940:10
+u_str	LISTEN	0	70	/var/run/mysqld/mysqlx.sock 14462	* 0	1102:22
+u_str	ESTAB	0	0	* 14408	* 14409	1036:9
+u_str	LISTEN	0	151	/var/run/mysqld/mysqld.sock 13963	* 0	1102:25
+u_dgr	ESTAB	0	0	* 13481	* 3666	961:4
+u_dgr	ESTAB	0	0	* 1859	* 1858	1:63
+u_dgr	ESTAB	0	0	/run/systemd/notify 1855	* 0	1:58
+u_str	LISTEN	0	4096	/run/systemd/userdb/io.systemd.DynamicUser 1863	* 0	1:66
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.ManagedOOM 1864	* 0	1:65
+u_dgr	ESTAB	0	0	* 13247	* 3665	1031:6
+u_str	ESTAB	0	0	/run/systemd/resolve.hook/io.systemd.Network 13604	* 13601	741:37
+u_str	ESTAB	0	0	* 9392	* 9397	741:2,741:1
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.Manager 1865	* 0	1:64
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 13715	* 13714	940:39
+u_dgr	ESTAB	0	0	* 1858	* 1859	1:62
+u_str	LISTEN	0	4096	/run/systemd/private 6167	* 0	1:24
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 6049	* 6441	442:22,1:89
+u_str	LISTEN	0	4096	/run/systemd/userdb/io.systemd.DynamicUser 6168	* 0	1:25
+u_dgr	ESTAB	0	0	/run/systemd/journal/dev-log 3665	* 0	442:5,1:79
+u_dgr	ESTAB	0	0	* 1856	* 1857	1:59
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.ManagedOOM 6169	* 0	1:26
+u_dgr	ESTAB	0	0	/run/systemd/journal/socket 3666	* 0	442:3,1:77
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.Manager 6170	* 0	1:27
+u_str	LISTEN	0	4096	/run/systemd/journal/stdout 3667	* 0	442:4,1:78
+u_str	ESTAB	0	0	* 6441	* 6049	483:2,483:1
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 12819	* 12818	442:24,1:170
+u_str	LISTEN	0	4096	/run/lvm/lvmpolld.socket 6175	* 0	1:41
+u_dgr	UNCONN	0	0	/run/systemd/journal/syslog 6176	* 0	1031:3,1:42
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.AskPassword 6177	* 0	1:43
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.Credentials 6178	* 0	1:44
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.FactoryReset 6179	* 0	1:45
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.MuteConsole 6180	* 0	1:46
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 12764	* 12212	442:25,1:165
+u_str	ESTAB	0	0	* 7187	* 7189	505:2,505:1
+u_str	LISTEN	0	4096	/run/systemd/netif/io.systemd.Network 6181	* 0	741:4,1:47
+u_str	LISTEN	0	4096	/run/systemd/resolve/io.systemd.Resolve.Monitor 6183	* 0	501:3,1:49
+u_str	LISTEN	0	4096	/run/systemd/resolve/io.systemd.Resolve 6184	* 0	501:4,1:50
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 83014	* 82378	940:57
+u_str	ESTAB	0	0	* 13851	* 13850	953:6
+u_seq	LISTEN	0	4096	/run/udev/control 6185	* 0	505:3,1:51
+u_str	LISTEN	0	4096	/run/udev/io.systemd.Udev 6186	* 0	505:5,1:52
+u_str	ESTAB	0	0	* 13850	* 13851	953:5
+u_dgr	ESTAB	0	0	* 11987	* 11986	741:19
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 39668	* 40227	940:62
+u_str	LISTEN	0	4096	/var/snap/hwctl/common/hwctl.varlink 12100	* 0	1:97
+u_str	LISTEN	0	4096	/run/systemd/resolve.hook/io.systemd.Network 8886	* 0	741:5,1:82
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 13559	* 13154	442:37,1:116
+u_str	ESTAB	0	0	* 13430	* 13429	1255:10,1251:10
+u_str	LISTEN	0	4096	/run/systemd/journal/io.systemd.journal 5985	* 0	442:9
+u_dgr	ESTAB	0	0	* 6165	* 6166	1:22
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 12902	* 12901	442:30,1:139
+u_dgr	ESTAB	0	768	* 12211	* 12210	1:134
+u_dgr	ESTAB	0	0	* 1857	* 1856	1:61
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 9397	* 9392	442:23,1:87
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 14412	* 14411	940:49
+u_dgr	ESTAB	0	0	* 11985	* 11984	741:17
+u_str	LISTEN	0	10	/run/multipathd.socket 6469	* 0	483:6
+u_str	ESTAB	0	0	* 12212	* 12764	953:2,953:1
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 13676	* 13675	442:35,1:135
+u_str	ESTAB	0	0	* 13620	* 13621	1095:6
+u_str	ESTAB	0	0	* 13445	* 13444	940:9
+u_str	ESTAB	0	0	* 13429	* 13430	1254:7,1251:9
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 13450	* 13431	940:12
+u_dgr	ESTAB	0	0	* 12699	* 3665	939:4
+u_str	LISTEN	0	4096	/run/dbus/system_bus_socket 12090	* 0	940:3,1:83
+u_str	LISTEN	0	4096	/run/lxd-installer.socket 12098	* 0	1:90
+u_str	ESTAB	0	0	* 13387	* 12922	940:2,940:1
+u_str	LISTEN	0	4096	/run/polkit/agent-helper.socket 12099	* 0	1:94
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 39665	* 40201	442:20,1:122
+u_str	LISTEN	0	4096	/run/snapd.socket 12101	* 0	1:98
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 13539	* 13526	940:29
+u_str	LISTEN	0	4096	/run/snapd-snap.socket 12102	* 0	1:99
+u_str	LISTEN	0	4096	/run/ssh-unix-local/socket 12611	* 0	1:102
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 14400	* 13771	940:44
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.Hostname 12612	* 0	1:105
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.Login 12613	* 0	961:3,1:106
+u_str	LISTEN	0	4096	/run/uuidd/request 12614	* 0	1:108
+u_dgr	ESTAB	0	0	* 6335	* 3666	1:54
+u_seq	ESTAB	0	0	* 13584	* 13585	1024:7
+u_dgr	ESTAB	0	0	* 12411	* 3666	741:6
+u_str	ESTAB	0	0	* 14095	* 14558	1236:2,1236:1
+u_str	ESTAB	0	0	* 14409	* 14408	1036:10
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 82994	* 82323	442:28,1:127
+u_dgr	ESTAB	0	0	* 6534	* 3666	501:5
+u_str	ESTAB	0	0	* 12864	* 12865	961:2,961:1
+u_str	ESTAB	0	0	* 12248	* 12812	1181:4,1180:4,1095:4
+u_str	ESTAB	0	0	* 6129	* 7181	501:2,501:1
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 12865	* 12864	442:31,1:171
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 12812	* 12248	442:26,1:166
+u_str	ESTAB	0	0	* 13428	* 13427	1254:8,1251:8
+u_str	LISTEN	0	4096	/run/systemd/io.systemd.sysext 8615	* 0	1:80
+u_dgr	ESTAB	0	0	* 5987	* 1855	442:14
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 7189	* 7187	442:19,1:60
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 7181	* 6129	442:18,1:74
+u_str	ESTAB	0	0	* 13427	* 13428	1255:7,1251:7
+u_str	ESTAB	0	0	* 14411	* 14412	953:3
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 13451	* 13447	940:13
+u_str	ESTAB	0	0	* 12901	* 12902	1041:2,1041:1,1024:2,1024:1,938:2,938:1
+u_str	ESTAB	0	0	* 13154	* 13559	1036:2,1036:1
+u_str	ESTAB	0	0	* 13213	* 13671	1031:2
+u_str	ESTAB	0	0	* 13621	* 13620	1095:7
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 12922	* 13387	442:33,1:119
+u_str	ESTAB	0	0	* 12653	* 12128	939:2,939:1
+u_str	ESTAB	0	0	* 13771	* 14400	1036:4
+u_dgr	ESTAB	0	0	/run/chrony/chronyd.sock 13583	* 0	1024:6
+u_str	LISTEN	0	4096	/run/php/php8.5-fpm.sock 13622	* 0	1181:10,1180:10,1095:8
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 13671	* 13213	442:29,1:129
+u_dgr	ESTAB	0	0	* 13568	* 3665	1024:3
+u_dgr	ESTAB	0	0	* 13443	* 3665	940:6
+u_str	ESTAB	0	0	/run/dbus/system_bus_socket 39674	* 40254	940:67
+u_str	ESTAB	0	0	/run/systemd/journal/stdout 12871	* 12870	442:32,1:172
+u_dgr	ESTAB	0	0	* 12210	* 12211	1:132
+u_dgr	ESTAB	0	0	* 7199	* 3666	505:8
+u_str	ESTAB	0	0	* 13601	* 13604	501:22
+u_dgr	ESTAB	0	0	* 14383	* 1855	1102:5
+u_str	ESTAB	0	0	@c36653ed44ca7981/bus/systemd-resolve/bus-api-resolve 12095	* 13449	501:13
+u_str	LISTEN	0	10	@/org/kernel/linux/storage/multipathd 6468	* 0	483:5
+u_str	ESTAB	0	0	@d1b9fd1f0b514549/bus/systemd-logind/system 13526	* 13539	961:15
+u_str	ESTAB	0	0	@91bd5731d7742f5b/bus/systemd-network/bus-api-network 12604	* 13448	741:31
+u_str	ESTAB	0	0	@7e7ff6d860391a28/bus/systemd/bus-api-system 13447	* 13451	1:146
+u_str	LISTEN	0	4096	@ISCSIADM_ABSTRACT_NAMESPACE 12097	* 0	1:85
+u_dgr	UNCONN	0	0	@6556297762639919195 7203	* 0	505:7
+icmp6	UNCONN	0	0	*%ens3:58	*:*	741:33
+udp	UNCONN	0	0	127.0.0.54:53	0.0.0.0:*	501:18
+udp	UNCONN	0	0	127.0.0.53%lo:53	0.0.0.0:*	501:16
+udp	UNCONN	0	0	10.114.0.7%ens3:68	0.0.0.0:*	741:38
+udp	UNCONN	0	0	127.0.0.1:323	0.0.0.0:*	1024:4
+udp	UNCONN	0	0	[::1]:323	[::]:*	1024:5
+tcp	LISTEN	0	4096	127.0.0.53%lo:53	0.0.0.0:*	501:17
+tcp	LISTEN	0	4096	0.0.0.0:22	0.0.0.0:*	1236:3,1:103
+tcp	LISTEN	0	511	0.0.0.0:80	0.0.0.0:*	1255:5,1254:5,1253:5,1252:5,1251:5
+tcp	LISTEN	0	70	127.0.0.1:33060	0.0.0.0:*	1102:21
+tcp	LISTEN	0	4096	127.0.0.54:53	0.0.0.0:*	501:19
+tcp	LISTEN	0	151	127.0.0.1:3306	0.0.0.0:*	1102:23
+tcp	LISTEN	0	4096	[::]:22	[::]:*	1236:4,1:104
+tcp	LISTEN	0	511	[::]:80	[::]:*	1255:6,1254:6,1253:6,1252:6,1251:6

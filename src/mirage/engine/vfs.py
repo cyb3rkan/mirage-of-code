@@ -161,6 +161,8 @@ class BaseFS:
                 size=cu.binary_size,
                 nlink=cu.nlink,
             )
+            if command in cu.unlinked:
+                continue
             link = join("/usr/bin", command)
             ensure_dirs(link)
             nodes[link] = Node(
@@ -229,7 +231,13 @@ class SessionFS:
 
     def _shadowed(self, path: str) -> bool:
         """True if an ancestor was removed (and maybe recreated): its base subtree is hidden."""
+        if not self._opaque:
+            return False
         return any(str(p) in self._opaque for p in PurePosixPath(path).parents)
+
+    def changed(self, path: str) -> bool:
+        """The session created, wrote, moved or deleted the node at ``path``."""
+        return path in self._over or self._shadowed(path)
 
     def get(self, path: str) -> Node | None:
         """The node stored at the exact (physical) path, without following links."""

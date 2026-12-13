@@ -23,10 +23,21 @@ coreutils:
   nlink: 116
   mtime: 2026-09-03T08:01:00Z
   link_mtime: 2026-03-30T00:00:00Z
-  # Commands mirage implements or bots probe first (ref: /usr/bin/<cmd> -> coreutils/<cmd>).
-  # cp, mv and df are GNU on ref (/usr/bin/gnucp ...), see filesystem entries below.
-  commands: [base64, cat, chmod, date, du, echo, env, groups, head, id, ln, ls, mkdir, nohup, nproc,
-             pwd, rm, rmdir, sleep, tail, test, "[", timeout, touch, uname, wc, who, whoami]
+  # Every binary of the directory (ref 2026-12-12), each linked from /usr/bin/<cmd> except
+  # `unlinked`. cp, df, mv, rm and true are GNU on ref (/usr/bin/cp -> gnucp ...): their
+  # /usr/bin links come from programs.tsv / the filesystem entries below.
+  commands: ["[", arch, b2sum, b3sum, base32, base64, basename, basenc, cat, chcon, chgrp,
+             chmod, chown, chroot, cksum, comm, cp, csplit, cut, date, dd, df, dir, dircolors,
+             dirname, du, echo, env, expand, expr, factor, "false", fmt, fold, groups, hashsum,
+             head, hostid, id, install, join, link, ln, logname, ls, md5sum, mkdir, mkfifo,
+             mknod, mktemp, mv, nice, nl, nohup, nproc, numfmt, od, paste, pathchk, pinky, pr,
+             printenv, printf, ptx, pwd, readlink, realpath, relpath, rm, rmdir, runcon, seq,
+             sha1sum, sha224sum, sha256sum, sha3-224sum, sha3-256sum, sha3-384sum, sha3-512sum,
+             sha384sum, sha3sum, sha512sum, shake128sum, shake256sum, shred, shuf, sleep, sort,
+             split, stat, stdbuf, stty, sum, sync, tac, tail, tee, test, timeout, touch, tr,
+             "true", truncate, tsort, tty, uname, unexpand, uniq, unlink, users, vdir, wc, who,
+             whoami, "yes"]
+  unlinked: [b3sum, relpath]
 
 timezone: UTC   # a cloud VPS image keeps UTC
 
@@ -92,11 +103,9 @@ processes:
   - {pid: 1, user: root, command: /usr/lib/systemd/systemd --switched-root --system --deserialize=54, vsz: 25312, rss: 16540, cpu_time: "0:07"}
   - {pid: 442, user: root, command: /usr/lib/systemd/systemd-journald, vsz: 50780, rss: 22080, stat: S<s, cpu_time: "0:02"}
   - {pid: 483, user: root, command: /usr/sbin/multipathd -d -s, vsz: 279492, rss: 9644, stat: SLsl, cpu_time: "0:04"}
-  - {pid: 501, user: systemd-resolve, command: /usr/lib/systemd/systemd-resolved, vsz: 23028, rss: 15096,
-      listen: ["127.0.0.54:53", "127.0.0.53%lo:53"]}
+  - {pid: 501, user: systemd-resolve, command: /usr/lib/systemd/systemd-resolved, vsz: 23028, rss: 15096}
   - {pid: 505, user: root, command: /usr/lib/systemd/systemd-udevd, vsz: 39988, rss: 14128, cpu_time: "0:01"}
-  - {pid: 741, user: systemd-network, command: /usr/lib/systemd/systemd-networkd, vsz: 21432, rss: 12484,
-      listen: ["10.114.0.7%ens3:68"]}
+  - {pid: 741, user: systemd-network, command: /usr/lib/systemd/systemd-networkd, vsz: 21432, rss: 12484}
   - {pid: 938, user: root, command: /bin/sh /usr/lib/systemd/scripts/chronyd-starter.sh -n -F 1, vsz: 2888, rss: 2008}
   - {pid: 939, user: root, command: /usr/sbin/cron -f -P, vsz: 7060, rss: 3404}
   - {pid: 940, user: messagebus, command: "@dbus-daemon --system --address=systemd: --nofork --nopidfile --systemd-activation --syslog-only", vsz: 9136, rss: 6044}
@@ -104,21 +113,17 @@ processes:
   - {pid: 955, user: polkitd, command: /usr/lib/polkit-1/polkitd --no-debug --log-level=notice, vsz: 308288, rss: 10156, stat: Ssl}
   - {pid: 959, user: root, command: /usr/lib/snapd/snapd, vsz: 1854856, rss: 43072, stat: Ssl, cpu_time: "0:11"}
   - {pid: 961, user: root, command: /usr/lib/systemd/systemd-logind, vsz: 18752, rss: 9964}
-  - {pid: 1024, user: _chrony, command: /usr/sbin/chronyd -n -F 1, vsz: 20424, rss: 7832, stat: S,
-      listen: ["127.0.0.1:323", "[::1]:323"]}
+  - {pid: 1024, user: _chrony, command: /usr/sbin/chronyd -n -F 1, vsz: 20424, rss: 7832, stat: S}
   - {pid: 1031, user: syslog, command: /usr/sbin/rsyslogd -n -iNONE, vsz: 220548, rss: 6416, stat: Ssl}
   - {pid: 1036, user: root, command: /usr/bin/python3 /usr/share/unattended-upgrades/unattended-upgrade-shutdown --wait-for-signal, vsz: 126116, rss: 32964, stat: Ssl}
   - {pid: 1041, user: _chrony, command: /usr/sbin/chronyd -n -F 1, vsz: 12096, rss: 2404, stat: S}
   - {pid: 1088, user: root, command: /usr/sbin/qemu-ga, vsz: 162968, rss: 3980, stat: Ssl}
-  - {pid: 1095, user: root, command: "php-fpm: master process (/etc/php/8.5/fpm/php-fpm.conf)", vsz: 178404, rss: 22620, cpu_time: "0:04"}
-  - {pid: 1102, user: mysql, command: /usr/sbin/mysqld, vsz: 967212, rss: 526116, stat: Ssl, cpu_time: "3:41",
-      listen: ["127.0.0.1:3306", "127.0.0.1:33060"]}
-  - {pid: 1180, ppid: 1095, user: www-data, command: "php-fpm: pool www", vsz: 179064, rss: 9112, stat: S}
-  - {pid: 1181, ppid: 1095, user: www-data, command: "php-fpm: pool www", vsz: 179064, rss: 9112, stat: S}
-  - {pid: 1236, user: root, command: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", vsz: 10744, rss: 7840,
-      listen: ["0.0.0.0:22", "[::]:22"]}
-  - {pid: 1251, user: root, command: "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;", vsz: 14872, rss: 2316,
-      listen: ["0.0.0.0:80", "[::]:80"]}
+  - {pid: 1095, user: root, command: "php-fpm: master process (/etc/php/8.5/fpm/php-fpm.conf)", comm: php-fpm8.5, vsz: 178404, rss: 22620, cpu_time: "0:04"}
+  - {pid: 1102, user: mysql, command: /usr/sbin/mysqld, vsz: 967212, rss: 526116, stat: Ssl, cpu_time: "3:41"}
+  - {pid: 1180, ppid: 1095, user: www-data, command: "php-fpm: pool www", comm: php-fpm8.5, vsz: 179064, rss: 9112, stat: S}
+  - {pid: 1181, ppid: 1095, user: www-data, command: "php-fpm: pool www", comm: php-fpm8.5, vsz: 179064, rss: 9112, stat: S}
+  - {pid: 1236, user: root, command: "sshd: /usr/sbin/sshd -D [listener] 0 of 10-100 startups", vsz: 10744, rss: 7840}
+  - {pid: 1251, user: root, command: "nginx: master process /usr/sbin/nginx -g daemon on; master_process on;", vsz: 14872, rss: 2316}
   - {pid: 1252, ppid: 1251, user: www-data, command: "nginx: worker process", vsz: 16920, rss: 5312, stat: S, cpu_time: "0:12"}
   - {pid: 1253, ppid: 1251, user: www-data, command: "nginx: worker process", vsz: 16920, rss: 5176, stat: S, cpu_time: "0:09"}
   - {pid: 1254, ppid: 1251, user: www-data, command: "nginx: worker process", vsz: 16920, rss: 5056, stat: S, cpu_time: "0:08"}
@@ -132,6 +137,8 @@ versions:   # ref (package versions in docs/fingerprint.md)
   wget: "GNU Wget 1.25.0 built on linux-gnu."
   curl: "curl 8.18.0 (x86_64-pc-linux-gnu) libcurl/8.18.0 OpenSSL/3.5.5 zlib/1.3.1 brotli/1.2.0 zstd/1.5.7 libidn2/2.3.8 libpsl/0.21.2 libssh2/1.11.1 nghttp2/1.68.0 librtmp/2.3 mit-krb5/1.22.1 OpenLDAP/2.6.10"
   busybox: "BusyBox v1.37.0 (Ubuntu 1:1.37.0-7ubuntu1) multi-call binary."
+  gnu-coreutils: "9.7-3ubuntu2.1"   # Ubuntu package version (/usr/bin/gnu*, rm, cp, mv)
+  ss: "ss utility, iproute2-6.19.0"
   php: |-
     PHP 8.5.4 (cli) (built: Dec  6 2026 23:31:12) (NTS)
     Copyright (c) The PHP Group
@@ -248,7 +255,7 @@ groups:
 # File system skeleton. Contents come from files/; directories of files/ paths are
 # created implicitly (0755 root:root). Times are UTC.
 # systemd units and their main process (M2c). systemctl derives each unit's state from it
-# and ss drops the sockets (listen:) of dead processes: killed by HUP/INT/PIPE/TERM, or by
+# and ss drops the sockets (sockets.tsv) of dead processes: killed by HUP/INT/PIPE/TERM, or by
 # a signal in clean_exit (the daemon exits 0), a unit is "inactive (dead)", otherwise
 # "failed (Result: signal)" (ref: a probe unit killed with TERM and KILL). Restart= is not
 # modelled. status: the "systemctl status" body measured on ref (data/raw/ref3), its PIDs
@@ -375,6 +382,8 @@ filesystem:
     - {path: /usr/bin/kill, type: file, mode: "0755", size: 22992, mtime: 2025-12-01T19:50:23Z}
     - {path: /usr/bin/killall, type: file, mode: "0755", size: 31632, mtime: 2026-02-02T20:37:00Z}
     - {path: /usr/lib/cargo/bin/sudo, type: file, mode: "4755", size: 1090848, mtime: 2026-08-27T08:15:00Z}
+    - {path: /usr/lib/cargo/bin/su, type: file, mode: "4755", size: 619808, mtime: 2026-08-27T08:15:00Z}
+    - {path: /usr/lib/cargo/bin/visudo, type: file, mode: "0755", size: 795936, mtime: 2026-08-27T08:15:00Z}  # sudo-rs (ref)
     - {path: /etc/alternatives/sudo, type: link, target: /usr/lib/cargo/bin/sudo, mtime: 2026-11-28T00:13:00Z}
     - {path: /usr/bin/sudo, type: link, target: /etc/alternatives/sudo, mtime: 2026-03-13T11:02:00Z}
     - {path: /usr/bin/gnucp, type: file, mode: "0755", size: 137840, mtime: 2026-08-25T15:07:00Z}
@@ -449,6 +458,8 @@ filesystem:
     - {path: /var/lib/mysql, mode: "0700", owner: mysql, group: mysql, mtime: 2026-12-12T13:30:00Z}
     - {path: /etc/shadow, type: file, mode: "0640", group: shadow, mtime: 2026-11-28T00:15:00Z}
     - {path: /etc/gshadow, type: file, mode: "0640", group: shadow, mtime: 2026-11-28T00:15:00Z}
+    - {path: /etc/services, type: file, mtime: 2025-03-15T22:55:22Z}    # ref (netbase); ss names
+    - {path: /etc/protocols, type: file, mtime: 2022-10-17T22:19:05Z}
     # Web stack (ref-ubuntu 2026-12-12: nginx 1.28.3, MySQL 8.4.13, PHP 8.5.4 FPM): stock
     # files, modes and package mtimes from ref; install times moved to provisioning.
     - {path: /etc/nginx, mtime: 2026-11-28T00:12:34Z}

@@ -15,6 +15,7 @@ MAX_VARS = 256
 MAX_ALIASES = 128
 HISTSIZE = 1000  # Ubuntu's bashrc
 MAX_OUTPUT_CHARS = 1_000_000  # per command line, everything a command prints
+MERGE_CHARS = 8192  # see Out.write
 MAX_DELAY = 86_400.0  # per command line; the SSH layer also stops at the session timeout
 
 # Aliases defined by Ubuntu's /root/.bashrc (= /usr/share/base-files/dot.bashrc on
@@ -105,7 +106,9 @@ class Out:
             return
         text = text[: MAX_OUTPUT_CHARS - self._size]
         self._size += len(text)
-        if self._mergeable(fd):
+        # merged into the previous chunk up to MERGE_CHARS: many small writes (find, a
+        # loop of echo) would otherwise copy the whole output each time (quadratic)
+        if self._mergeable(fd) and len(self.chunks[-1][1]) < MERGE_CHARS:
             self.chunks[-1] = (fd, self.chunks[-1][1] + text)
         else:
             self.chunks.append((fd, text))
@@ -166,12 +169,14 @@ class ShellState:
     stdout_tty: bool = False  # stdout of the current command is the terminal
     depth: int = 0  # nesting of $(...), bash -c, | sh
     commands_run: int = 0  # per input line, bounded
+    work: int = 0  # CPU-heavy steps of the input line (find), bounded
     events: list[tuple[str, dict[str, object]]] = field(default_factory=list)
     crontabs: dict[str, str] = field(default_factory=dict)  # user -> crontab text
     # The SSH session as ps/w/who see it.
     pid: int = 0  # the login shell
     login_time: float = 0.0
     client_ip: str = ""
+    client_port: int = 0
     tty_name: str | None = None  # "pts/0" with a PTY
     boot_id: str = ""
     last_pid: int = 0  # most recent "process" started in the session

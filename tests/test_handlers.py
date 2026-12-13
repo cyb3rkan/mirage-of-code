@@ -370,18 +370,23 @@ async def test_hostnamectl(engine, persona):
     assert "    Firmware Age: 12y 8month 1w 5d\n" in text  # SeaBIOS date 2014-04-01
 
 
-# --- not modelled -> pending ----------------------------------------------------------
+# --- not modelled -> pending (the LLM may answer, M3b) or unmodelled (never) ----------
 
 
 @pytest.mark.parametrize(
     "line",
-    ["ps -o pid,cmd", "ps --forest", "ps auxf", "free -s 1", "df --total", "uname --help",
-     "id -Z", "date -s 12:00", "ip -j a", "ip xfrm state", "lscpu -e", "who -q", "w -s",
-     "uptime --help", "hostname -x", "hostnamectl set-hostname x"],
+    ["ps -o pid,cmd", "ps --forest", "ps auxf", "free -s 1", "ip -j a", "ip xfrm state",
+     "lscpu -e", "w -s", "uptime --help", "hostname -x", "hostnamectl set-hostname x"],
 )  # fmt: skip
 async def test_unmodelled_options_stay_pending(engine, line):
     result = await run(engine, line)
     assert (result.route, result.stdout, result.stderr) == (Route.PENDING, "", "")
+
+
+@pytest.mark.parametrize("line", ["df --total", "uname --help", "id -Z", "date -s 12:00", "who -q"])
+async def test_unmodelled_coreutils_never_go_to_the_llm(engine, line):
+    result = await run(engine, line)
+    assert (result.route, result.stdout, result.stderr) == (Route.UNMODELLED, "", "")
 
 
 async def test_pending_handlers_never_print_half_an_output(engine):

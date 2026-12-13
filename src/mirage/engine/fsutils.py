@@ -742,8 +742,15 @@ def _mode_text(mode: int) -> str:
     return mode_string(Node("file", mode))[1:]
 
 
+def _uutils_false(state: ShellState, argv: list[str], out: Out) -> int:
+    if argv[:1] == ["--help"]:
+        raise Unhandled
+    return 1
+
+
 PROGRAMS: dict[str, Program] = {
     "cat": cat,
+    "false": _uutils_false,
     "chmod": chmod,
     "ls": ls,
     "mkdir": mkdir,
@@ -754,6 +761,56 @@ PROGRAMS: dict[str, Program] = {
 
 def run_program(state: ShellState, name: str, argv: list[str], out: Out) -> int:
     """Run an implemented coreutils program (``argv`` without the program name)."""
+    if name == "false":  # ref: --version prints but the status stays 1
+        if argv[:1] == ["--version"]:
+            _version(state, name, out)
+            return 1
+        return _uutils_false(state, argv, out)
     if _wants_version(argv):
         return _version(state, name, out)
     return PROGRAMS[name](state, argv, out)
+
+
+# GNU coreutils installed next to uutils as /usr/bin/gnu<name> (ref; /usr/bin/rm and
+# /usr/bin/true point to them). The error texts of PROGRAMS are GNU's already.
+_GNU_AUTHORS = {
+    "cat": "Torbjörn Granlund and Richard M. Stallman.",
+    "chmod": "David MacKenzie and Jim Meyering.",
+    "false": "Jim Meyering.",
+    "ls": "Richard M. Stallman and David MacKenzie.",
+    "mkdir": "David MacKenzie.",
+    "rm": "Paul Rubin, David MacKenzie, Richard M. Stallman,\nand Jim Meyering.",
+    "touch": "Paul Rubin, Arnold Robbins, Jim Kingdon,\nDavid MacKenzie, and Randy Smith.",
+    "true": "Jim Meyering.",
+}
+GNU_TWINS = frozenset(_GNU_AUTHORS)
+
+
+def run_gnu(state: ShellState, name: str, argv: list[str], out: Out) -> int:
+    """/usr/bin/gnu<name>: GNU's --version text, otherwise the program itself."""
+    if name in ("true", "false"):
+        if argv[:1] == ["--version"]:  # GNU false fails even for --version
+            return _gnu_version(state, name, out) + (name == "false")
+        if argv[:1] == ["--help"]:
+            raise Unhandled
+        return 0 if name == "true" else 1
+    if _wants_version(argv):
+        return _gnu_version(state, name, out)
+    return PROGRAMS[name](state, argv, out)
+
+
+def _gnu_version(state: ShellState, name: str, out: Out) -> int:
+    package = state.persona.versions.get("gnu-coreutils")
+    if package is None:
+        raise Unhandled
+    upstream = package.split("-")[0]
+    out.out(
+        f"{name} (GNU coreutils) {upstream}\n"
+        f"Packaged by Ubuntu ({package})\n"
+        "Copyright (C) 2025 Free Software Foundation, Inc.\n"
+        "License GPLv3+: GNU GPL version 3 or later <https://gnu.org/licenses/gpl.html>.\n"
+        "This is free software: you are free to change and redistribute it.\n"
+        "There is NO WARRANTY, to the extent permitted by law.\n\n"
+        f"Written by {_GNU_AUTHORS[name]}\n"
+    )
+    return 0

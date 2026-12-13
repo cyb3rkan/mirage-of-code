@@ -1,9 +1,7 @@
 # Prepared outputs (docs/SPEC.md §5.2): the normalized command line -> file, exit
 # status, template flag (str.format fields of mirage.persona.facts.template_fields
 # plus {uid}/{user}). Checked before handlers; layouts measured on ref-ubuntu.
-# ss: ref prints the Process column only for root; mirage shows the non-root view.
 # derive: rows of dead processes and units change at run time (handlers/services.py)
-"ss -tulpn": {file: ss_tulpn.txt, derive: ss}
 lsblk: {file: lsblk.txt}
 lsmod: {file: lsmod.txt}
 "systemctl list-units --type=service --no-pager": {file: systemctl_services.txt, template: true, derive: units}

@@ -71,6 +71,10 @@ _KTHREADS_LATE = (
 )
 
 
+COMM_LEN = 15  # TASK_COMM_LEN - 1
+_SCRIPT_INTERPRETERS = frozenset({"sh", "dash", "bash", "python3", "python3.14", "perl"})
+
+
 @dataclass(frozen=True)
 class Proc:
     pid: int
@@ -84,15 +88,28 @@ class Proc:
     rss: int = 0
     cpu_time: str = "0:00"
     kernel: bool = False
+    name: str = ""  # the kernel's comm when the command line does not tell (persona)
 
     @property
     def comm(self) -> str:
+        """The kernel's comm (/proc/PID/stat): the executed file's name, 15 characters.
+
+        A script run by its interpreter is named after the script (ref:
+        "networkd-dispat", "chronyd-starter"); a daemon that rewrote its title
+        ("nginx: worker process") keeps its executable's name.
+        """
         if self.kernel:
             return self.command
-        first = self.command.split(" ", 1)[0]
+        if self.name:
+            return self.name
+        words = self.command.split()
+        first = words[0] if words else ""
         if first.endswith(":"):  # "sshd-session: root@pts/0", "nginx: worker process"
-            return first[:-1]
-        return first.rsplit("/", 1)[-1].lstrip("@-")
+            return first[:-1][:COMM_LEN]
+        name = first.rsplit("/", 1)[-1].lstrip("@-")
+        if name in _SCRIPT_INTERPRETERS and len(words) > 1 and not words[1].startswith("-"):
+            name = words[1].rsplit("/", 1)[-1]
+        return name[:COMM_LEN]
 
     @property
     def args(self) -> str:
@@ -204,6 +221,7 @@ def _from_fact(fact: ProcessFact, boot: float) -> Proc:
         fact.vsz,
         fact.rss,
         fact.cpu_time,
+        name=fact.comm or "",
     )
 
 

@@ -1,8 +1,10 @@
 """Load and validate a persona directory (docs/SPEC.md §5.2).
 
-A persona directory holds ``persona.yaml`` (facts) and ``files/`` (contents of
-the virtual file system, laid out like the real paths). Everything is read once
-at startup into memory; attacker input never reaches this module.
+A persona directory holds ``persona.yaml`` (facts), ``files/`` (contents of the
+virtual file system, laid out like the real paths), ``outputs/`` (prepared command
+outputs), ``programs.tsv`` (the installed programs: metadata and package) and
+``sockets.tsv`` (the sockets ss lists, with the pids holding them). Everything is read
+once at startup into memory; attacker input never reaches this module.
 """
 
 from __future__ import annotations
@@ -27,6 +29,13 @@ PERSONA_FILE = "persona.yaml"
 FILES_DIR = "files"
 OUTPUTS_DIR = "outputs"
 OUTPUT_INDEX = "index.yaml"
+PROGRAMS_FILE = "programs.tsv"
+SOCKETS_FILE = "sockets.tsv"
+SOCKETS_HEADER = ("netid", "state", "recv_q", "send_q", "local", "peer", "holders")
+MAX_SOCKETS = 5_000
+PROGRAMS_HEADER = ("path", "type", "mode", "owner", "group", "size", "mtime", "target", "package")
+MAX_PROGRAMS = 20_000
+_PACKAGE_RE = re.compile(r"^(-|[a-z0-9][a-z0-9.+-]*)$")  # Debian package name, "-": none
 _OUTPUT_FILE_RE = re.compile(r"^[a-z0-9][a-z0-9_.-]{0,63}\.txt$")
 MAX_PERSONA_FILE_BYTES = 1 << 20
 MAX_PERSONA_TOTAL_BYTES = 16 << 20
@@ -214,8 +223,26 @@ class ProcessFact(_Model):
     stat: str = "Ss"
     cpu_time: str = "0:00"  # TIME column of ps aux
     tty: str = "?"
-    # "Local Address:Port" of the sockets it holds (ss lines; gone once it is killed)
-    listen: tuple[str, ...] = ()
+    # the kernel's comm if the command line hides it (php-fpm's title -> "php-fpm8.5")
+    comm: str | None = Field(default=None, pattern=r"^[^/\s]{1,15}$")
+
+
+class SocketFact(_Model):
+    """One socket as ``ss -an`` shows it (sockets.tsv, ref as root; ss order).
+
+    ``local``/``peer`` are ss's numeric address texts ("0.0.0.0:22", "[::]:*",
+    "/run/php/php8.5-fpm.sock 13622", "15:741" for netlink). ``holders`` are the
+    (pid, fd) pairs of the processes that have it open: once all of them are killed
+    the socket is gone.
+    """
+
+    netid: Literal["nl", "p_raw", "p_dgr", "u_str", "u_dgr", "u_seq", "icmp6", "raw", "udp", "tcp"]
+    state: Literal["UNCONN", "LISTEN", "ESTAB"]
+    recv_q: int = Field(ge=0)
+    send_q: int = Field(ge=0)
+    local: str = Field(min_length=1, max_length=256)
+    peer: str = Field(min_length=1, max_length=256)
+    holders: tuple[tuple[int, int], ...] = ()
 
 
 class ServiceFact(_Model):
@@ -239,8 +266,8 @@ class StaticOutput(_Model):
     template: bool = False  # str.format fields from facts.template_fields()
     stderr: bool = False
     # derived from the process table at run time (handlers/services.py): systemctl
-    # lists ("units", "running") and ss ("ss")
-    derive: Literal["units", "running", "ss"] | None = None
+    # lists ("units", "running")
+    derive: Literal["units", "running"] | None = None
 
 
 class _OutputEntry(_Model):
@@ -248,7 +275,7 @@ class _OutputEntry(_Model):
     status: int = Field(default=0, ge=0, le=255)
     template: bool = False
     stderr: bool = False
-    derive: Literal["units", "running", "ss"] | None = None
+    derive: Literal["units", "running"] | None = None
 
     @field_validator("file")
     @classmethod
@@ -282,6 +309,8 @@ class Coreutils(_Model):
     mtime: datetime
     link_mtime: datetime
     commands: tuple[str, ...] = Field(min_length=1)
+    # binaries in ``directory`` without a /usr/bin link (ref: b3sum, relpath)
+    unlinked: tuple[str, ...] = ()
 
     @field_validator("directory")
     @classmethod
@@ -388,10 +417,14 @@ class Persona(_Model):
     processes: tuple[ProcessFact, ...] = ()
     # systemd units with a main process above (systemctl, ss; docs/fingerprint.md)
     services: tuple[ServiceFact, ...] = ()
+    # Sockets of those processes (ss). Filled by load_persona() from sockets.tsv.
+    sockets: tuple[SocketFact, ...] = ()
     # Prepared outputs keyed by the normalized command line. Filled by load_persona().
     outputs: dict[str, StaticOutput] = Field(default_factory=dict)
     # Contents of files/, keyed by absolute virtual path. Filled by load_persona().
     files: dict[str, bytes] = Field(default_factory=dict)
+    # Debian package of each installed program, by path (programs.tsv; "-": none).
+    packages: dict[str, str] = Field(default_factory=dict)
 
     @field_validator("hostname")
     @classmethod
@@ -421,6 +454,11 @@ class Persona(_Model):
         for process in self.processes:
             if process.user not in names:
                 raise ValueError(f"process {process.pid}: unknown user {process.user!r}")
+        pids = {p.pid for p in self.processes}
+        for socket in self.sockets:
+            for pid, _fd in socket.holders:
+                if pid not in pids:
+                    raise ValueError(f"socket {socket.local}: unknown holder pid {pid}")
         if len({p.pid for p in self.processes}) != len(self.processes):
             raise ValueError("process ids must be unique")
         for entry in self.filesystem.entries:
@@ -512,6 +550,68 @@ def _read_output_file(root: Path, name: str, where: str) -> str:
     return path.read_text(encoding="utf-8")
 
 
+def _read_programs(path: Path) -> tuple[list[dict[str, object]], dict[str, str]]:
+    """Read ``programs.tsv``: fs entries for the installed programs and their packages.
+
+    One row per path, tab separated (PROGRAMS_HEADER). Empty fields take the fs entry
+    defaults. Rows are validated as fs entries by the Persona model.
+    """
+    if not path.is_file():
+        return [], {}
+    if path.is_symlink() or path.stat().st_size > MAX_PERSONA_FILE_BYTES:
+        raise PersonaError(f"{path}: not a regular file or too large")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if not lines or tuple(lines[0].split("\t")) != PROGRAMS_HEADER:
+        raise PersonaError(f"{path}: the first line must be the header {PROGRAMS_HEADER}")
+    if len(lines) > MAX_PROGRAMS + 1:
+        raise PersonaError(f"{path}: more than {MAX_PROGRAMS} programs")
+    entries: list[dict[str, object]] = []
+    packages: dict[str, str] = {}
+    for number, line in enumerate(lines[1:], start=2):
+        fields = line.split("\t")
+        if len(fields) != len(PROGRAMS_HEADER):
+            raise PersonaError(f"{path}:{number}: expected {len(PROGRAMS_HEADER)} fields")
+        row = dict(zip(PROGRAMS_HEADER, fields, strict=True))
+        package = row.pop("package")
+        if not _PACKAGE_RE.fullmatch(package):
+            raise PersonaError(f"{path}:{number}: invalid package name {package!r}")
+        if row["path"] in packages:
+            raise PersonaError(f"{path}:{number}: duplicate path {row['path']!r}")
+        packages[row["path"]] = package
+        entries.append({key: value for key, value in row.items() if value != ""})
+    return entries, packages
+
+
+def _read_sockets(path: Path) -> list[dict[str, object]]:
+    """Read ``sockets.tsv`` (SOCKETS_HEADER, tab separated; holders "pid:fd,pid:fd")."""
+    if not path.is_file():
+        return []
+    if path.is_symlink() or path.stat().st_size > MAX_PERSONA_FILE_BYTES:
+        raise PersonaError(f"{path}: not a regular file or too large")
+    lines = path.read_text(encoding="utf-8").splitlines()
+    if not lines or tuple(lines[0].split("\t")) != SOCKETS_HEADER:
+        raise PersonaError(f"{path}: the first line must be the header {SOCKETS_HEADER}")
+    if len(lines) > MAX_SOCKETS + 1:
+        raise PersonaError(f"{path}: more than {MAX_SOCKETS} sockets")
+    sockets: list[dict[str, object]] = []
+    for number, line in enumerate(lines[1:], start=2):
+        fields = line.split("\t")
+        if len(fields) != len(SOCKETS_HEADER):
+            raise PersonaError(f"{path}:{number}: expected {len(SOCKETS_HEADER)} fields")
+        row: dict[str, object] = dict(zip(SOCKETS_HEADER, fields, strict=True))
+        holders = []
+        for item in str(row["holders"]).split(","):
+            if not item:
+                continue
+            pid, sep, fd = item.partition(":")
+            if not (sep and pid.isascii() and fd.isascii() and pid.isdigit() and fd.isdigit()):
+                raise PersonaError(f"{path}:{number}: holders must be pid:fd, got {item!r}")
+            holders.append((int(pid), int(fd)))
+        row["holders"] = holders
+        sockets.append(row)
+    return sockets
+
+
 def _read_service_status(root: Path, services: object) -> object:
     """Put the text of each service's ``status`` file into ``status_text``."""
     if not isinstance(services, list) or not (root / OUTPUT_INDEX).is_file():
@@ -544,16 +644,37 @@ def load_persona(directory: Path) -> Persona:
     try:
         files = _read_files(directory / FILES_DIR)
         outputs = _read_outputs(directory / OUTPUTS_DIR)
+        programs, packages = _read_programs(directory / PROGRAMS_FILE)
+        if programs:
+            data = _with_programs(data, programs)
+        sockets = _read_sockets(directory / SOCKETS_FILE)
+        if sockets:
+            data = {**data, "sockets": sockets}
         if "services" in data:
             data = {
                 **data,
                 "services": _read_service_status(directory / OUTPUTS_DIR, data["services"]),
             }
-        return Persona.model_validate({**data, "files": files, "outputs": outputs})
+        return Persona.model_validate(
+            {**data, "files": files, "outputs": outputs, "packages": packages}
+        )
     except ValidationError as exc:
         raise PersonaError(f"invalid persona {path}:\n{exc}") from exc
     except OSError as exc:
         raise PersonaError(f"cannot read persona files in {directory}: {exc}") from exc
+
+
+def _with_programs(data: dict, programs: list[dict[str, object]]) -> dict:
+    """programs.tsv rows go before the persona.yaml entries, which override them."""
+    filesystem = data.get("filesystem")
+    if not isinstance(filesystem, dict):
+        return data  # the model reports the missing/invalid section
+    entries = filesystem.get("entries") or []
+    if not isinstance(entries, list):
+        return data
+    explicit = {e.get("path") for e in entries if isinstance(e, dict)}
+    merged = [row for row in programs if row["path"] not in explicit] + entries
+    return {**data, "filesystem": {**filesystem, "entries": merged}}
 
 
 def as_utc(value: datetime) -> datetime:

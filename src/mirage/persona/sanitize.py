@@ -57,6 +57,17 @@ TRACES: tuple[Trace, ...] = (
 )
 
 
+# Whole lines every Ubuntu ships that match a trace but say nothing about the host
+# (netbase's /etc/services). Exact matches only: a trace anywhere else still counts.
+BENIGN_LINES = frozenset(
+    {
+        "microsoft-ds\t445/tcp\t\t\t\t# Microsoft Naked CIFS",
+        "ms-sql-s\t1433/tcp\t\t\t# Microsoft SQL Server",
+        "ms-sql-m\t1434/udp\t\t\t# Microsoft SQL Monitor",
+    }
+)
+
+
 @dataclass(frozen=True)
 class Finding:
     where: str
@@ -75,7 +86,10 @@ def find_traces(text: str, where: str = "<text>") -> list[Finding]:
             line = text.count("\n", 0, match.start()) + 1
             start = text.rfind("\n", 0, match.start()) + 1
             end = text.find("\n", match.end())
-            excerpt = text[start : end if end != -1 else len(text)].strip()[:120]
+            full = text[start : end if end != -1 else len(text)]
+            if full.rstrip("\r") in BENIGN_LINES:
+                continue
+            excerpt = full.strip()[:120]
             findings.append(Finding(where, line, trace.name, excerpt))
     return findings
 

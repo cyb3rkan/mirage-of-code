@@ -54,9 +54,12 @@ class Route(StrEnum):
     NOT_FOUND = "not_found"
     BLOCKED = "blocked"
     ECHO = "echo"  # M1 placeholder: the line is echoed back (no engine yet)
-    # M2a placeholder: the program exists in the persona but nothing implements it
-    # yet (persona handlers come in M2b, the LLM fallback in M3).
+    # The program exists in the persona but nothing answers these arguments yet; the
+    # LLM may (M3b: mirage.engine.llmpolicy decides, PENDING until then).
     PENDING = "pending"
+    # Same, but the LLM must never answer it (files, stdin, interactive, network...):
+    # the output stays empty.
+    UNMODELLED = "unmodelled"
 
 
 STDOUT = 1

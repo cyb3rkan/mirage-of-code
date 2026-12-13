@@ -230,6 +230,21 @@ run systemctl_show_web 'systemctl show nginx mysql php8.5-fpm -p Id,Restart,Kill
 run ss_variants 'ss -tulpn; ss -tlnp; ss -lnt; ss -ltn4; ss -s; ss -antp | head; netstat -tlnp; netstat -antp | head'
 run ls_la_www 'ls -la /var/www/html /run/php /run/mysqld /var/log/nginx /var/log/mysql 2>&1'
 
+# --- M3a: installed programs, state-derived command forms, LLM few-shot candidates ------
+# every program in /usr/bin and /usr/sbin: name|size|mode|owner|group|mtime(epoch)|type|link
+run programs_stat 'cd /usr/bin && stat -c "/usr/bin/%n|%s|%a|%U|%G|%Y|%F|%N" * ; cd /usr/sbin && stat -c "/usr/sbin/%n|%s|%a|%U|%G|%Y|%F|%N" *'
+run alternatives_stat 'cd /etc/alternatives && stat -c "/etc/alternatives/%n|%s|%a|%U|%G|%Y|%F|%N" *'
+run coreutils_stat 'cd /usr/lib/cargo/bin/coreutils && stat -c "%n|%s|%a|%h|%Y" *'
+# which package owns each program (merged /usr: dpkg may list /bin/x or /usr/bin/x)
+run programs_dpkg "grep -H -E '^/(usr/)?s?bin/[^/]+\$' /var/lib/dpkg/info/*.list | sed -e 's|^/var/lib/dpkg/info/||' -e 's|\\.list:| |'"
+run ss_forms 'for f in -tln -tlnp -lntp -ltn -lnt -tl -t -ta -tan -ant -antp -an -a -ln -l -uln -ulnp -un -tunl -tunlp -tulpn -s -tln4 -tln6 -tlnH -x -xl "" -e -tlne; do echo "### ss $f"; ss $f 2>&1 | head -n 60; echo "st=$?"; done'
+run ps_forms 'for f in "auxf" "axjf" "-ef --forest" "-eo pid,user,comm" "-eo pid,ppid,cmd,%mem,%cpu --sort=-%mem" "aux --sort=-%mem" "aux --sort=-%cpu" "-o pid,comm" "-p 1" "-u root" "-C nginx" "-fp 1"; do echo "### ps $f"; ps $f 2>&1 | head -n 40; echo "st=$?"; done'
+# Read-only: no state-changing forms (stop/restart), even though they would fail unprivileged.
+run systemctl_forms 'for f in "" "status" "list-units" "list-units --all" "list-unit-files --type=service" "list-timers" "is-enabled nginx ssh cron mysql" "is-active ssh" "status ssh" "status cron" "status ssh -n 5" "status systemd-journald" "status chrony" "cat nginx" "show nginx -p ActiveState" "--version" "list-sockets" "--type=service --state=failed"; do echo "### systemctl $f"; systemctl $f --no-pager 2>&1 | head -n 40; echo "st=$?"; done'
+run service_forms 'service --status-all 2>&1; echo "st=$?"; service nginx status --no-pager 2>&1 | head -n 20; echo "st=$?"'
+run top_forms 'top -bn1 | head -n 30; echo "st=$?"; top -bn1 -o %MEM | head -n 12'
+run fewshot 'for c in "journalctl -n 10 --no-pager" "journalctl -u ssh -n 5 --no-pager" "apt list --installed 2>/dev/null | head -n 15" "dpkg -l | head -n 12" "ls -la /var/backups" "ls -la /var/log" "tail -n 5 /var/log/syslog" "dmesg | head -n 5" "last -n 5" "uptime" "lsof -i" "lspci" "mount | head -n 5" "dpkg -l nginx" "apt-cache policy nginx" "openssl version" "git --version" "crontab -l -u root"; do echo "### $c"; bash -c "$c" 2>&1 | head -n 30; echo "st=$?"; done'
+
 # --- files ------------------------------------------------------------------------------
 for f in /etc/passwd /etc/group /etc/os-release /etc/hosts /etc/hostname /etc/crontab \
          /etc/issue /etc/issue.net /etc/lsb-release /etc/motd /etc/timezone /etc/resolv.conf \

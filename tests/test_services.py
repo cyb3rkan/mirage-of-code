@@ -53,14 +53,11 @@ def test_every_running_unit_has_its_main_process(persona):
     assert {s.unit for s in persona.services} == listed - {"{user_unit:<27}"}
 
 
-def test_every_socket_has_one_owner(persona):
-    owners: dict[str, int] = {}
-    for process in persona.processes:
-        for address in process.listen:
-            assert address not in owners
-            owners[address] = process.pid
-    lines = persona.outputs["ss -tulpn"].text.splitlines()[1:]
-    assert {line.split()[4] for line in lines} == set(owners)
+def test_every_inet_socket_is_held_by_a_persona_process(persona):
+    pids = {p.pid for p in persona.processes}
+    inet = [s for s in persona.sockets if s.netid in ("tcp", "udp")]
+    assert len({(s.netid, s.local) for s in inet}) == len(inet)
+    assert all(s.holders and {pid for pid, _fd in s.holders} <= pids for s in inet)
 
 
 def test_status_bodies_name_the_main_process(persona):
@@ -171,8 +168,8 @@ async def test_unknown_unit(engine):
         "systemctl status cron",  # cron's own journal lines are not modelled
         "systemctl status ssh.socket",
         "systemctl restart nginx",
-        "ss -s",
-        "ss -tln",
+        "ss -e",
+        "ss state established",
     ],
 )
 async def test_unmodelled_forms_go_to_the_fallback(engine, line):
@@ -248,10 +245,13 @@ async def test_a_dead_worker_leaves_the_unit_running(engine):
     assert result.stdout.endswith('└─1255 "nginx: worker process"\n')
 
 
-async def test_killed_sshd_listener_closes_port_22(engine):
+async def test_killed_sshd_listener_leaves_port_22_to_systemd(engine):
+    # ssh.socket (ref): systemd holds the listening sockets and passes them to sshd
     sh = shell(engine)
     await sh.run("kill 1236")
-    assert ":22 " not in (await sh.run("ss -tulpn")).stdout
+    listing = (await sh.run("ss -tlnp")).stdout
+    assert ':22         0.0.0.0:*    users:(("systemd",pid=1,fd=103))' in listing
+    assert "sshd" not in listing
     assert (await sh.run("echo still here")).stdout == "still here\n"
 
 
