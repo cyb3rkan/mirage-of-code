@@ -97,3 +97,29 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - Önbellek oturum başına; oturumlar arası kalıcı LLM önbelleği Faz 2 (SPEC 11).
 - Çelişki filtresi satır bazlı sezgisel: `ps` PID sütunu iki düzende (aux, top/-o) tanınır; birim adları ve
   `active (running)` satırı; blok aygıt adları. Port/soket çelişkisi (`lsof -i`, `netstat`) yok.
+
+## SSH katmanı (M4'te bulundu)
+- **paramiko ile aynı bağlantıda ikinci şifre denemesi:** paramiko her `auth_password` çağrısında
+  `ssh-userauth` servis isteğini yeniden gönderir; AsyncSSH bunu `Unexpected service in service request`
+  (kod 7) ile keserek bağlantıyı kapatır, OpenSSH kabul eder. Aynı bağlantıda birden çok şifre deneyen
+  paramiko tabanlı botlar ilk hatadan sonra düşer: hem veri kaybı hem fingerprint. `docs/fingerprint.md`'ye
+  ölçümle yazılmalı; çözüm AsyncSSH'ta servis isteğinin tekrarını kabul etmek (alt sınıf/yama) olabilir.
+  `scripts/bot_sim.py` bu yüzden yanlış şifreyi ayrı bağlantıda dener.
+
+## Sınıflandırıcı (M4'ten kalanlar)
+- **İnsan eşikleri doğrulanmadı:** CyberLab'da insan oturumu neredeyse yok; R1 insan (> 2 sn, cv ≥ 0.25) ve
+  R2 eşikleri yalnız Kali'den betikli bir "insan" (gerçek OpenSSH 10.6, tuş zamanlaması karıştırması açık) ve
+  sentetik verilerle denendi. Erkan'ın elle oturumları ve ilk gerçek veriyle ayarlanmalı.
+- **R2 ve OpenSSH 9.5+ tuş karıştırması:** chaff uygulamaya ulaşmıyor ama tuşlar ~20 ms'lik dilimlere
+  kuantize ediliyor; hızlı yazılan iki tuş aynı pakette gelebilir. Büyük örnekle ölçülmeli.
+- **R4 keşif sezgisi çıktı metnini bilmiyor:** mirage çıktı içeriğini loglamıyor (yalnız `output_len`);
+  "önceki çıktıda geçen ad" yerine "daha önce yazılmamış ad" yaklaşımı kullanılıyor. Çıktının adlar kümesini
+  (ör. `ls` çıktısındaki dosya adları, kısaltılmış) loglamak isabeti artırır; log boyutu etkisi ölçülmeli.
+- **Cowrie 60 sn exec zaman aşımı** ~60 sn'lik düzenli aralıklar üretir; şimdilik R1 `n/a`. Kanal kapanışını
+  (`cowrie.log.closed`) aralık hesabında kullanmak daha doğru olur.
+- **Oturumlar arası bağlam:** aynı kaynak IP'nin önceki oturumları (brute-force sonrası giriş, aynı bot
+  ailesinin tekrar gelmesi), HASSH kümeleri, komut dizisi imzaları (CyberLab'da tek bot ailesi komutlu
+  oturumların %80'i): Faz 2 ML sınıflandırıcısı ile.
+- **`--list` büyük dosyada** tüm oturumları belleğe alır (oturum başına sınırlı); günlerce Cowrie logu için
+  akış hâlinde özet veya SQLite (Faz 2).
+- CyberLab'ın kalan 291 günü (10 GB) indirilmedi; iki gün (2019-10-25, 2020-02-29) `data/raw/cyberlab/`'da.

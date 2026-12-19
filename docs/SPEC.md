@@ -694,7 +694,7 @@ Faz 1: **kural tabanlı, gerekçeli.** Çıktı sınıfları: `bot`, `human`, `u
 
 | # | Kural | Bot sinyali | İnsan sinyali |
 |---|---|---|---|
-| R1 | Komutlar arası süre (medyan) | < 500 ms, veya tüm komutlar tek exec'te | > 1.5 sn ve değişken |
+| R1 | Komutlar arası süre (medyan) | < 1.5 sn (M4 kalibrasyonu; tek exec isteği yalnız R4'te sayılır) | > 2.0 sn ve değişken |
 | R2 | Tuş vuruşu dinamiği (sadece PTY) | 10+ karakterlik komutlar tek parçada, bracketed paste işareti yok, oturum boyunca hiç backspace yok | karakterler ayrı parçalarda, değişken aralık, düzeltmeler, Tab basışları, pencere boyutu değişimi |
 | R3 | İstemci banner'ı | `libssh`, `paramiko`, `Go`, `AsyncSSH`, `JSCH` vb. kütüphaneler | — (OpenSSH/PuTTY → `n/a`) |
 | R4 | Davranış | girişten hemen sonra `;`/`&&`/`|` ile 3+ komutluk tek satır payload; PTY istemeden exec | önceki çıktıya bağlı keşif (ör. `ls` → listedeki dizine `cd`) |
@@ -708,12 +708,54 @@ Notlar:
   tek parça/düzeltmesiz (R2 "bot") **veya** istemci bir kütüphane (R3 "bot") ve komutlar arası süre birkaç saniye
   düzeyinde düzenli. Faz 2'de üçüncü sınıf olur.
 - Eşikler başlangıç değeridir; açık veri seti (R1, R3, R4) ve ilk gerçek oturumlarla ayarlanır.
-- R1'i Erkan'ın kendisinin yazması M4 başında konuşulacak.
+- R1'i Erkan'ın kendisinin yazması M4 başında konuşulacak. (M4'te ajan yazdı; Erkan isterse
+  `analysis/classifier.py::r1_timing`'i alıştırma olarak yeniden yazar, testler `tests/test_analysis.py`'de.)
+
+**M4 uygulaması (`analysis/features.py`, `classifier.py`, `report.py`):**
+- **Okuma:** mirage JSONL, Cowrie JSONL (v2.0–2.2 `version: "b'SSH-2.0-…'"`, ana dal `duration_ms`,
+  `cowrie.client.fingerprint`), `.gz` ve **CyberLab** veri seti biçimi (tek JSON dizisi, satır başına bir
+  oturum `{"<id>": [olay…]}`, düzleştirilmiş şema: `session_id`, `src_ip_identifier`, `ssh_client_version`,
+  komut yalnız `message: "CMD: …"`'da). Satır 1 MB'tan uzunsa atlanır; alanlar tür denetimli ve kısaltılır;
+  oturum başına en çok 2000 komut/giriş/tuş parçası; log başına en çok 200 000 oturum (aşılırsa CLI not
+  düşer). 1970 öncesi/9999 sonrası zaman damgaları ve bir günden uzun `latency_ms` yok sayılır; kanal türü
+  yalnız `shell`/`exec`/`subsystem`. R4'ün yazım sezgileri 512 karakterden uzun satırlara bakmaz (yapıştırılmış
+  payload; CPU sınırı).
+- **Oylama:** tek satırlık oturumda R1 `n/a` (aynı kanıt, PTY'siz exec, yalnız R4'te bir oy); ağırlığı 0
+  olan kural oy vermez ve "uygulanabilir" sayılmaz; ağırlıklar sonlu ve negatif olmayan sayılar.
+- **Zaman:** mirage komut girdisini çıktıyla birlikte (çalıştıktan sonra) loglar; gönderilme anı =
+  `mirage.command.output` zamanı − `latency_ms`. R1 aralığı = önceki satırın bitişi → sonraki satırın
+  gönderilmesi (düşünme + yazma; LLM bekleme süresi hariç). Cowrie'de girdi alınınca loglanır: ardışık girdiler.
+- **Cowrie'de exec:** exec olayı yok; PTY isteği `cowrie.client.size` olarak loglanır. PTY'siz komutlar exec
+  sayılır (CyberLab'da komut çalıştıran 2522 oturumun 1'inde `client.size` vardı).
+- **R2:** PTY'li kanallarda `mirage.input.raw`: yapıştırılmamış parçalardan ≥10 karakterlikler "tüm satır",
+  ≤3 karakterlikler "tuş tuş". Bot: karakterlerin ≥%80'i tüm satır ve hiç düzeltme/Tab/boyut değişimi yok.
+  İnsan: ≥%50 tuş tuş ve (backspace/ok tuşu, Tab, pencere boyutu değişimi veya değişken tuş aralığı cv ≥ 0.3).
+  Yalnız yapıştırma → `n/a`.
+- **R3:** kütüphane alt dizeleri (config `client_libraries`), birebir bot banner'ları (`SSH-2.0-PUTTY`) ve
+  `SSH-` ile başlamayan banner (protokol yoklaması) → `bot`.
+- **R4 bot:** ilk satır ≥3 basit komut zinciri (`;`, `&&`, `||`, `|`, `&`; tırnak duyarlı) ve girişten ≤10 sn
+  sonra, veya tüm satırlar PTY'siz exec. **R4 insan:** önceki çıktıya bağlı adım (bir listeleme komutundan
+  sonra daha önce yazılmamış, iyi bilinen olmayan bir adın göreli yolla ya da listelenmiş bir dizin altında
+  kullanılması: `ls` → `cat config.php`, `ls /home` → `cat /home/deploy/…`) veya yanlış yazılan komutun
+  düzeltilmesi (`sl` bulunamadı → `ls`). İkisi birden → `n/a` (karışık).
+- **Bayraklar:** `auth_only` (hiç shell/exec kanalı yok; Cowrie'de komut ve PTY yok), `forwarding_attempt`,
+  `injection_attempt`, `llm_agent_candidate` (R4 insan ve (R2 bot veya R3 bot + medyan aralık 1–60 sn)).
+- **Kalibrasyon (CyberLab, 2019-10-25 + 2020-02-29, 135 584 oturum, 2522'si komutlu):** botlar çoğunlukla
+  her komut için ayrı exec kanalı açar; ardışık komutlar arası medyan p50 0.9 sn, p90 1.6 sn (%63'ü 0.5–1.5
+  sn). Başlangıç eşikleri (bot < 0.5, insan > 1.5) bu oturumların %37'sini `unknown` bırakıyordu; **bot < 1.5,
+  insan > 2.0** ile komutlu oturumların 2486'sı `bot`, 35'i `unknown` (28'i OpenSSH ya da banner'sız
+  istemciyle tek satırlık exec: yalnız R4 uygulanabilir; 7'si R1 insan – R4 bot eşitliği), 1'i `human`
+  (logları elle silen bir PuTTY oturumu). R4 keşif sezgisinin bot betiklerindeki yanlış pozitifleri (mutlak yollu önceden bilinen adlar,
+  `LC_ALL=C` önekleri, aynı satırda sonra oluşturulan dosya, `chmod` kipi) bu veriyle ayıklandı. Cowrie'nin
+  60 sn exec zaman aşımı ~60 sn'lik düzenli aralıklar üretir (R1 `n/a`). İnsan oturumu bu veride neredeyse
+  yok: insan eşikleri hâlâ gerçek oturumlarla doğrulanmalı.
 
 `mirage report <session_id>` çıktısı (terminal, `render.py` ile güvenli): oturum özeti (kaynak, süre, istemci,
 kanal tipleri, giriş bilgisi), komut zaman çizelgesi (route, gecikme, exit status), indirme denemeleri ve çözülen
 payload'lar (IOC), reddedilen istekler, sınıf + her kuralın sonucu ve gerekçesi, bayraklar. `--json` seçeneği;
-`mirage report --list` son oturumları listeler; `--log <yol>` başka bir (ör. Cowrie) log dosyası okur.
+`mirage report --list` son oturumları listeler (`--limit`, varsayılan 20); `--log <yol>` başka bir (ör. Cowrie)
+log dosyası okur; oturum kimliğinin tekil bir öneki yeterlidir. Eşikler ve ağırlıklar `config.yaml`
+`analysis` bölümünden (dosya yoksa varsayılanlar). `scripts/bot_sim.py` (paramiko) test botudur.
 
 ---
 

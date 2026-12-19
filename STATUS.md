@@ -1,6 +1,6 @@
 # Proje durumu — mirage-of-code
 
-Son güncelleme: 2026-12-14. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
+Son güncelleme: 2026-12-19. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
 Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten sonra, gerçek saldırgan verisine göre).
 
 ## Milestone'lar
@@ -14,12 +14,89 @@ Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten son
 | M2c (web yığını, artımlı çalıştırma, builtin'ler, servis modeli) | ✅ Erkan onayladı | aşağıda |
 | M3 öncesi düzeltmeler | ✅ commit'lendi, push ve CI kontrolü Erkan'da | aşağıda |
 | M3a (soket modeli, tam program listesi, LLM sınıfları, VFS programları) | ✅ Erkan onayladı | aşağıda |
-| M3b (LLM istemcisi, prompt, çıktı filtresi, guardrail'ler) | ✅ commit'lendi, Erkan'ın onayı bekleniyor | aşağıda |
+| M3b (LLM istemcisi, prompt, çıktı filtresi, guardrail'ler) | ✅ push edildi, CI yeşil | ek: `14e5edf` (Ctrl+C) |
 | M3c (ön üretim) | ↪ `docs/BACKLOG.md` | Erkan'ın kararı: M3b'den sonra doğrudan M4 |
-| M4 (rapor + sınıflandırıcı) | ⏳ sıradaki | kapsamı dar |
+| M4 (rapor + sınıflandırıcı) | ✅ commit'lendi, Erkan'ın onayı bekleniyor | aşağıda |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
 Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
+
+## M3b eki: `14e5edf` (push edilmedi)
+
+- Ctrl+C LLM akışını keser: `LLMService.until_interrupted` üretimi bir görev olarak çalıştırır, terminali
+  (`WATCH` sözde fd'si) izler; Ctrl+C'de akış iptal edilir (`aclosing` ile HTTP akışı kapanır), `^C` basılır,
+  `$?` 130, `mirage.llm.call` `outcome: interrupted`, kesilen kısım önbelleğe ve oturum geçmişine girmez.
+  PTY'siz exec kanallarında Ctrl+C yok (SSH `signal` isteği modellenmez, BACKLOG).
+- ASCII olmayan komut (homoglif, sıfır genişlikli karakter) LLM'e hiç gitmez (`plain_command`).
+- BACKLOG'a **"İnternete açmadan önce şart"** bölümü: kaynak IP başına LLM bütçesi, `| sh` ile LLM çıktısının
+  yeniden çalıştırılmasında derinlik sınırı, adalet/kuyruk, log döndürme/KVKK, deploy sıkılaştırması vb.
+
+## M4: sınıflandırıcı + `mirage report` (push edilmedi)
+
+- **`analysis/features.py`:** mirage JSONL, Cowrie JSONL (v2.0–2.2 `b'…'` sürüm, ana dal `duration_ms`,
+  `client.fingerprint`), `.gz` ve CyberLab veri seti biçimini okur; satır/alan/oturum başına sınırlar.
+  Oturum = bağlantı, kanallar `channel_id` ile ayrı (B2). Özellikler: komutlar arası düşünme aralığı
+  (mirage'da `çıktı zamanı − latency_ms`), tuş parçaları, bracketed paste, Tab, ok/backspace, pencere boyutu
+  değişimi, PTY'siz exec, ilk satırdaki zincir, keşif (önceki çıktıya bağlı adım), düzeltilen yazım hatası.
+- **`analysis/classifier.py`:** R1 zamanlama, R2 tuş vuruşu, R3 istemci banner'ı, R4 davranış; her kural
+  `bot`/`human`/`n/a` + gerekçe. Ağırlıklı oy; uygulanabilir kural < 2 veya eşitlik → `unknown` (B5).
+  Bayraklar: `auth_only` (B3), `forwarding_attempt`, `injection_attempt`, `llm_agent_candidate` (B5).
+- **`analysis/report.py` + `mirage report <id>|--list [--json] [--log] [--limit]`:** saldırgandan gelen her
+  metin `render.escape_terminal`'dan geçer; JSON `ensure_ascii`. `config.yaml` `analysis` bölümü (eşikler,
+  ağırlıklar, kütüphane listesi).
+- **`scripts/bot_sim.py` (paramiko):** ayrı bağlantıda yanlış şifre + doğru şifreyle hızlı exec payload'ı
+  (`--mode exec`) ya da PTY'de satır satır yazan bot (`--mode shell`).
+- **CyberLab kalibrasyonu** (iki gün, 135 584 oturum, 2522 komutlu; ayrıntı SPEC §7): R1 eşikleri
+  bot < 1.5 sn, insan > 2.0 sn; R3'e Granados/CoreLab/QualysML/SNC_SSH, birebir `SSH-2.0-PUTTY` ve `SSH-`
+  ile başlamayan banner; R4 keşif sezgisinin yanlış pozitifleri ayıklandı. Komutlu oturumların 2486'sı bot,
+  35'i unknown, 1'i human (inceleme sonrası, R1 tek exec'i artık saymıyor).
+
+### Kabul
+
+| Senaryo | Sonuç |
+|---|---|
+| `bot_sim.py --mode exec` (canlı `mirage serve`) | **BOT**: R1 medyan 0.01 sn, R3 paramiko, R4 5 komutluk zincir + PTY'siz exec |
+| Kali'den OpenSSH 10.6 ile etkileşimli oturum (betikli yazıcı, tuş tuş) | **HUMAN**: R1 medyan 9.3 sn (cv 0.33), R2 tuş tuş + backspace/Tab/boyut değişimi, R4 `cat config.php` keşfi + `sl → ls` |
+| `bot_sim` yanlış şifre bağlantısı | **UNKNOWN** + `auth_only` |
+| Cowrie fixture (`tests/data/cowrie_sample.json`) | libssh botu → BOT; OpenSSH etkileşimli → HUMAN (ANSI kaçışlı); Go brute-force → `auth_only` |
+| CyberLab günü `mirage report --list/--log` | 526 MB açık JSON 22 sn'de okunur; libssh oturumu → BOT (R1, R3, R4) |
+| Testler | `tests/test_analysis.py` (sentetik kurallar, mirage/Cowrie/CyberLab, ANSI, JSON, CLI), `tests/test_bot_sim.py` (süreç içi honeypot) |
+
+### Bağımsız inceleme (alt ajan) ve düzeltmeler
+
+İki alt ajan, kodu yazmamış, salt okunur; bulguların çoğunu yeniden üreterek doğruladı (ilk deneme takılıp
+durdu, kapsam ikiye bölünerek yeniden başlatıldı).
+
+**`14e5edf` (Ctrl+C):** High/Medium yok. Düzeltilenler:
+- L1: Ctrl+C arka plan işine (`cmd &`) ulaşıyordu → işin LLM cevabı izlenmez, yalnız ön plan kesilir.
+- L2: kesilen çağrı prompt değerlendirmesini neredeyse bedavaya yaptırıyordu → model cevap vermeye
+  başladıysa promptun önbelleksiz kısmı (tahmini) token bütçesinden düşülür.
+- N1: Ctrl+C ile `Blocked` aynı anda olursa `mirage.llm.blocked` kayboluyordu → neden (`__cause__`) korunur,
+  olay yazılır.
+- N2/N3: ikinci iptalde ya da izleme başlatılamazsa görev sızıyordu → `_settle` tüm görevler bitene kadar
+  bekler; izleme `try` içinde başlar.
+- N4: `state.terminal` satır sonunda sıfırlanır.
+
+**M4 (analiz):** düzeltilenler:
+- H1: `channel_type` ham basılıyordu (rapor kaçışsız) → yalnız `shell`/`exec`/`subsystem` kabul, ekranda `safe()`.
+- H2: 1970 öncesi/9999 sonrası zaman, dev `latency_ms`, 400 basamaklı sayı raporu çökertiyordu → aralık
+  denetimi, `_int` ≤ 2^53, `_time`/`_iso` hata yakalar.
+- H3: R4 keşif/düzeltme sezgileri kötü niyetli logda saatlerce CPU yiyordu (büyüyen dize araması,
+  4096 karakterlik `edit_distance`) → ad kümesi, satır başına 16 argüman, 512 karakterden uzun satır yok
+  sayılır, program adı ≤ 32; özellikler raporda bir kez çıkarılır. En kötü durum oturum başına ~3.6 sn,
+  log boyutuyla doğrusal.
+- M1: iç içe JSON `RecursionError` → satır atlanır. M2: oturum sayısı sınırsızdı → log başına 200 000
+  oturum + CLI notu. M3: bozuk `.gz`/okunamayan dosya traceback veriyordu → kaçışlı `error:`, çıkış 2.
+- M4: tek exec isteği hem R1 hem R4'te oy veriyordu (aynı kanıt) → yalnız R4; `ssh host uptime` yapan
+  insan artık tek kanıtla BOT değil, `unknown`.
+- L1: ağırlığı 0 olan kural uygulanabilir sayılıyordu, NaN/inf ağırlık kabul ediliyordu → düzeltildi.
+- L2: CLI'de 64 karakterden uzun kimlik eşleşmiyordu → önek 64'e kırpılır. L4: `bot_sim.py` sunucu
+  çıktısını ham basıyordu → `escape_terminal`; bağlantı hatası traceback yerine `error:`.
+- Nit: boş oturum kimliği (`""`) her oturumla eşleşiyordu → kimlik yok sayılır.
+
+**Kalan (BACKLOG'da ya da bilinçli):** `llm_agent_candidate` aralığın "düzenli" olmasına (düşük cv)
+bakmıyor (SPEC M4 bölümüyle uyumlu); 64 karakter önekini paylaşan iki oturum kimliği birleşir; gzip bombası
+bellekte sınırlı ama CPU açılan boyutla doğrusal (çevrimdışı araç).
 
 ## M2c commit'leri
 
