@@ -52,7 +52,8 @@ def test_serve_missing_config(tmp_path):
     assert "not found" in result.output
 
 
-def test_report_placeholder():
-    result = runner.invoke(app, ["report"])
-    assert result.exit_code == 1
-    assert "M4" in result.output
+def test_report_without_a_log(tmp_path):
+    # the report itself is tested in test_analysis.py
+    result = runner.invoke(app, ["report", "--list", "--log", str(tmp_path / "none.json")])
+    assert result.exit_code == 2
+    assert "no event log" in result.output

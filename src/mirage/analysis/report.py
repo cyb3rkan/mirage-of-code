@@ -1,0 +1,340 @@
+"""``mirage report``: a session explained on the analyst's terminal (docs/SPEC.md §7).
+
+Every string that came from the log (attacker input, usernames, passwords, URLs,
+client banners, even session ids and sensor names of a foreign log) goes through
+:func:`mirage.render.escape_terminal` (architecture rule 8). The JSON form is written
+with ``ensure_ascii``: control characters and non-ASCII text become ``\\uXXXX``.
+"""
+
+from __future__ import annotations
+
+import json
+from collections import Counter
+from datetime import UTC, datetime
+from typing import Any
+
+from mirage.analysis.classifier import RULE_NAMES, Verdict, classify, decide
+from mirage.analysis.features import Features, Session, extract
+from mirage.config import AnalysisConfig
+from mirage.render import escape_terminal
+
+MAX_SHOWN = 200  # command lines, logins... listed in the text report
+SHORT = 160  # characters of an attacker string on one report line
+
+
+def safe(text: object, limit: int | None = SHORT) -> str:
+    """Attacker-derived text for the terminal: control characters made visible."""
+    return escape_terminal("" if text is None else str(text), max_len=limit)
+
+
+def _time(ts: float | None) -> str:
+    if ts is None:
+        return "?"
+    try:
+        return datetime.fromtimestamp(ts, UTC).strftime("%Y-%m-%d %H:%M:%S")
+    except (OverflowError, OSError, ValueError):
+        return "?"
+
+
+def _duration(session: Session) -> float | None:
+    if session.duration is not None:
+        return session.duration
+    if session.start is not None and session.end is not None:
+        return session.end - session.start
+    return None
+
+
+# --- one session --------------------------------------------------------------------------
+
+
+def render_text(session: Session, cfg: AnalysisConfig | None = None) -> str:
+    cfg = cfg or AnalysisConfig()
+    features = extract(session, bulk_chunk_chars=cfg.r2_bulk_chunk_chars)
+    verdict = decide(features, session, cfg)  # the features are extracted once
+    lines: list[str] = []
+    add = lines.append
+    duration = _duration(session)
+    add(
+        f"Session {safe(session.id, 64)}  ({session.source} log, sensor {safe(session.sensor, 64)})"
+    )
+    add(
+        f"  Source     {safe(session.src_ip, 64)}:{session.src_port or '?'}"
+        f" -> {safe(session.dst_ip, 64)}:{session.dst_port or '?'}"
+    )
+    add(
+        f"  Time       {_time(session.start)} UTC"
+        + (f", {duration:.1f} s" if duration is not None else "")
+        + ("" if session.closed else " (no close event)")
+    )
+    add(f"  Client     {safe(session.client_version or '-')}")
+    if session.hassh:
+        add(f"  HASSH      {safe(session.hassh, 64)}")
+    add(f"  Logins     {_login_summary(session)}")
+    for channel in list(session.channels.values())[:20]:
+        add(f"  Channel    {_channel(channel)}")
+
+    add("")
+    add(f"Verdict: {verdict.label.upper()}  ({verdict.reason})")
+    for rule in verdict.rules:
+        name = f"{rule.rule} {RULE_NAMES[rule.rule]}"
+        add(f"  {name:<14} {rule.verdict:<6} {safe(rule.reason, 400)}")
+    add("Flags: " + (", ".join(verdict.flags) if verdict.flags else "-"))
+
+    if session.commands:
+        add("")
+        add(f"Commands ({len(session.commands)})")
+        add("  time       ch  route       exit  latency  input")
+        base = session.start or session.commands[0].ts
+        for command in session.commands[:MAX_SHOWN]:
+            add(_command_line(command, base))
+        if len(session.commands) > MAX_SHOWN:
+            add(f"  ... {len(session.commands) - MAX_SHOWN} more")
+    _section(lines, "Downloads (logged, never fetched)", [
+        f"{safe(url, 300)}" + (f" -> {safe(out, 120)}" if out else "")
+        for url, out in session.downloads
+    ])  # fmt: skip
+    _section(lines, "Decoded payloads", [
+        f"{safe(enc, 16)} sha256 {safe(sha, 64)}: {safe(text, 300)}"
+        for enc, text, sha in session.decoded
+    ])  # fmt: skip
+    _section(lines, "Injection attempts", [
+        f"{safe(pattern, 64)}: {safe(text)}" for text, pattern in session.injections
+    ])  # fmt: skip
+    _section(
+        lines,
+        "Rejected requests",
+        [f"{safe(kind, 32)} {safe(detail)}" for kind, detail in session.rejected]
+        + [f"direct-tcpip {safe(target, 200)}" for target in session.forwards]
+        + [f"{safe(kind, 16)} {safe(detail)}" for kind, detail in session.transfers],
+    )
+    if session.llm_calls or session.llm_blocked:
+        blocked = Counter(session.llm_blocked)
+        add("")
+        add(
+            f"LLM: {session.llm_calls} call(s)"
+            + (
+                ", blocked: " + ", ".join(f"{safe(k, 32)} x{v}" for k, v in blocked.items())
+                if blocked
+                else ""
+            )
+        )
+    if session.unsupported:
+        add(f"Unsupported bash: {', '.join(safe(c, 48) for c in sorted(set(session.unsupported)))}")
+    if session.truncated:
+        add(f"Log truncated: {', '.join(safe(t, 16) for t in session.truncated)}")
+    if features.auth_only or (session.logins and not session.logged_in):
+        add("")
+        add(_auth_detail(session))
+    return "\n".join(lines) + "\n"
+
+
+def _section(lines: list[str], title: str, items: list[str]) -> None:
+    if not items:
+        return
+    lines.append("")
+    lines.append(f"{title} ({len(items)})")
+    lines.extend(f"  {item}" for item in items[:MAX_SHOWN])
+
+
+def _login_summary(session: Session) -> str:
+    if not session.logins:
+        return "-"
+    ok = [x for x in session.logins if x.success]
+    failed = session.login_attempts - len(ok)
+    if ok:
+        first = ok[0]
+        return f"{safe(first.username, 64)} / {safe(first.password, 64)} accepted" + (
+            f" after {failed} failed attempt(s)" if failed else ""
+        )
+    return f"{session.login_attempts} attempt(s), none accepted"
+
+
+def _auth_detail(session: Session) -> str:
+    """Login attempts of a session that never got a shell (B3): pairs and rate."""
+    attempts = session.logins
+    out = [f"Login attempts ({session.login_attempts})"]
+    if len(attempts) >= 2:
+        span = attempts[-1].ts - attempts[0].ts
+        rate = (len(attempts) - 1) / span if span > 0 else float("inf")
+        out.append(f"  over {span:.1f} s ({rate:.2f}/s)")
+    for login in attempts[:MAX_SHOWN]:
+        secret = safe(login.password, 64) if login.password is not None else safe(login.key, 96)
+        state = "ok" if login.success else "failed"
+        out.append(f"  {_time(login.ts)}  {safe(login.username, 64)} / {secret}  {state}")
+    return "\n".join(out)
+
+
+def _channel(channel: Any) -> str:
+    ident = "?" if channel.id is None else f"#{channel.id}"
+    kind = safe(channel.kind or "session", 16)
+    pty = "PTY" if channel.pty else "no PTY"
+    term = f" {safe(channel.term_type, 32)}" if channel.term_type else ""
+    size = f" {channel.term_size[0]}x{channel.term_size[1]}" if channel.term_size else ""
+    command = f": {safe(channel.command)}" if channel.command else ""
+    return f"{ident} {kind} ({pty}{term}{size}){command}"
+
+
+def _command_line(command: Any, base: float) -> str:
+    offset = f"+{command.ts - base:.2f}s"
+    ch = "-" if command.channel is None else str(command.channel)
+    route = safe(command.route or ("failed" if command.failed else "-"), 10)
+    status = "-" if command.exit_status is None else str(command.exit_status)
+    latency = "-" if command.latency_ms is None else f"{command.latency_ms}ms"
+    pasted = " [paste]" if command.pasted else ""
+    return (
+        f"  {offset:<10} {ch:<3} {route:<11} {status:<5} {latency:<8} {safe(command.input)}{pasted}"
+    )
+
+
+# --- JSON ---------------------------------------------------------------------------------
+
+
+def to_dict(session: Session, cfg: AnalysisConfig | None = None) -> dict[str, Any]:
+    cfg = cfg or AnalysisConfig()
+    features = extract(session, bulk_chunk_chars=cfg.r2_bulk_chunk_chars)
+    verdict = decide(features, session, cfg)  # the features are extracted once
+    return {
+        "session": session.id,
+        "source": session.source,
+        "sensor": session.sensor,
+        "src_ip": session.src_ip,
+        "src_port": session.src_port,
+        "dst_ip": session.dst_ip,
+        "dst_port": session.dst_port,
+        "start": _iso(session.start),
+        "end": _iso(session.end),
+        "duration": _duration(session),
+        "client_version": session.client_version,
+        "hassh": session.hassh,
+        "login_attempts": session.login_attempts,
+        "logins": [
+            {
+                "timestamp": _iso(x.ts),
+                "username": x.username,
+                "password": x.password,
+                "key": x.key,
+                "success": x.success,
+            }
+            for x in session.logins
+        ],
+        "channels": [
+            {
+                "channel_id": c.id,
+                "channel_type": c.kind,
+                "pty": c.pty,
+                "term_type": c.term_type,
+                "term_size": list(c.term_size) if c.term_size else None,
+                "command": c.command,
+            }
+            for c in session.channels.values()
+        ],
+        "commands": [
+            {
+                "timestamp": _iso(c.ts),
+                "channel_id": c.channel,
+                "input": c.input,
+                "route": c.route,
+                "exit_status": c.exit_status,
+                "latency_ms": c.latency_ms,
+                "pasted": c.pasted,
+                "failed": c.failed,
+            }
+            for c in session.commands
+        ],
+        "downloads": [{"url": u, "outfile": o} for u, o in session.downloads],
+        "decoded": [{"encoding": e, "decoded": d, "sha256": s} for e, d, s in session.decoded],
+        "injections": [{"input": i, "pattern": p} for i, p in session.injections],
+        "rejected": [{"kind": k, "detail": d} for k, d in session.rejected],
+        "forwards": list(session.forwards),
+        "transfers": [{"kind": k, "detail": d} for k, d in session.transfers],
+        "llm_calls": session.llm_calls,
+        "llm_blocked": list(session.llm_blocked),
+        "truncated": list(session.truncated),
+        "features": _features(features),
+        "classification": _verdict(verdict),
+    }
+
+
+def _features(f: Features) -> dict[str, Any]:
+    return {
+        "commands": f.commands,
+        "median_gap": f.median_gap,
+        "gap_cv": f.gap_cv,
+        "first_delay": f.first_delay,
+        "exec_only": f.exec_only,
+        "first_line_commands": f.first_line_commands,
+        "typed_chars": f.typed_chars,
+        "bulk_chars": f.bulk_chars,
+        "small_chars": f.small_chars,
+        "paste_chunks": f.paste_chunks,
+        "backspaces": f.backspaces,
+        "tabs": f.tabs,
+        "arrows": f.arrows,
+        "resizes": f.resizes,
+        "key_delta_cv": f.key_delta_cv,
+        "exploration": list(f.exploration),
+        "retries": list(f.retries),
+    }
+
+
+def _verdict(v: Verdict) -> dict[str, Any]:
+    return {
+        "label": v.label,
+        "reason": v.reason,
+        "scores": v.scores,
+        "rules": [{"rule": r.rule, "verdict": r.verdict, "reason": r.reason} for r in v.rules],
+        "flags": list(v.flags),
+    }
+
+
+def _iso(ts: float | None) -> str | None:
+    if ts is None:
+        return None
+    try:
+        return datetime.fromtimestamp(ts, UTC).isoformat().replace("+00:00", "Z")
+    except (OverflowError, OSError, ValueError):
+        return None
+
+
+def dumps(data: Any) -> str:
+    """JSON for the terminal: ``ensure_ascii`` escapes every control character."""
+    return json.dumps(data, ensure_ascii=True, indent=2)
+
+
+# --- the list -----------------------------------------------------------------------------
+
+
+def list_rows(sessions: list[Session], cfg: AnalysisConfig | None = None) -> list[dict[str, Any]]:
+    cfg = cfg or AnalysisConfig()
+    rows = []
+    for session in sessions:
+        verdict = classify(session, cfg)
+        rows.append({
+            "session": session.id,
+            "start": _iso(session.start),
+            "src_ip": session.src_ip,
+            "duration": _duration(session),
+            "client_version": session.client_version,
+            "login_attempts": session.login_attempts,
+            "logged_in": session.logged_in,
+            "commands": len(session.commands),
+            "label": verdict.label,
+            "flags": list(verdict.flags),
+        })  # fmt: skip
+    return rows
+
+
+def render_list(rows: list[dict[str, Any]]) -> str:
+    out = [
+        "session       start (UTC)          src ip           dur(s)  logins  cmds  label    flags"
+    ]
+    for row in rows:
+        duration = "-" if row["duration"] is None else f"{row['duration']:.0f}"
+        logins = f"{row['login_attempts']}{'+' if row['logged_in'] else ''}"
+        start = (row["start"] or "?")[:19].replace("T", " ")
+        out.append(
+            f"{safe(row['session'], 12):<13} {start:<20} {safe(row['src_ip'], 15):<16} "
+            f"{duration:>6}  {logins:>6}  {row['commands']:>4}  {row['label']:<8} "
+            f"{', '.join(row['flags']) or '-'}"
+        )
+    return "\n".join(out) + "\n"

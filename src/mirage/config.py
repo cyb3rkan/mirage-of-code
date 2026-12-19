@@ -9,6 +9,7 @@ usable default and must be set in the config file.
 from __future__ import annotations
 
 import ipaddress
+import math
 import re
 from pathlib import Path
 from typing import Literal
@@ -198,6 +199,73 @@ class LoggingConfig(_Section):
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
 
 
+RULES = ("R1", "R2", "R3", "R4")
+# SSH libraries and scanners (client banner, case-insensitive substring) -> R3 "bot".
+DEFAULT_CLIENT_LIBRARIES = (
+    "libssh",  # libssh and libssh2
+    "paramiko",
+    "SSH-2.0-Go",
+    "AsyncSSH",
+    "JSCH",
+    "Twisted",
+    "Renci.SshNet",
+    "russh",
+    "phpseclib",
+    "ZGrab",
+    "Erlang",
+    "sshlib",
+    "Nmap",
+    # seen in the CyberLab honeynet dataset (2019-10-25, 2020-02-29)
+    "Granados",
+    "CoreLab",
+    "QualysML",
+    "SNC_SSH",
+)
+# Exact banners of bots posing as an interactive client: real PuTTY sends
+# "PuTTY_Release_x"; "SSH-2.0-PUTTY" never ran a command in the CyberLab data.
+DEFAULT_CLIENT_BOT_BANNERS = ("SSH-2.0-PUTTY",)
+
+
+class AnalysisConfig(_Section):
+    """Offline classifier (docs/SPEC.md §7). Thresholds are starting values, to be
+    calibrated with open datasets and real sessions."""
+
+    weights: dict[str, float] = Field(default_factory=lambda: dict.fromkeys(RULES, 1.0))
+    # R1: median think time between input lines
+    r1_bot_median_seconds: float = Field(default=1.5, ge=0)
+    r1_human_median_seconds: float = Field(default=2.0, ge=0)
+    r1_human_min_cv: float = Field(default=0.25, ge=0)  # "variable"
+    # R2: keystrokes (PTY)
+    r2_min_typed_chars: int = Field(default=10, ge=1)
+    r2_bulk_chunk_chars: int = Field(default=10, ge=2)
+    r2_bot_bulk_share: float = Field(default=0.8, gt=0, le=1)
+    r2_human_small_share: float = Field(default=0.5, gt=0, le=1)
+    r2_human_min_key_cv: float = Field(default=0.3, ge=0)
+    # R3: client banner
+    client_libraries: tuple[str, ...] = DEFAULT_CLIENT_LIBRARIES
+    client_bot_banners: tuple[str, ...] = DEFAULT_CLIENT_BOT_BANNERS
+    # R4: a chain of commands right after login
+    r4_payload_min_commands: int = Field(default=3, ge=2)
+    r4_payload_within_seconds: float = Field(default=10.0, ge=0)
+    # llm_agent_candidate with a library client: regular, model-paced gaps
+    agent_min_median_seconds: float = Field(default=1.0, ge=0)
+    agent_max_median_seconds: float = Field(default=60.0, ge=0)
+
+    @model_validator(mode="after")
+    def _known_rules(self) -> AnalysisConfig:
+        unknown = set(self.weights) - set(RULES)
+        if unknown:
+            raise ValueError(f"unknown rules in analysis.weights: {sorted(unknown)}")
+        if any(not math.isfinite(w) or w < 0 for w in self.weights.values()):
+            raise ValueError("analysis.weights must be finite and not negative")
+        if self.r1_bot_median_seconds > self.r1_human_median_seconds:
+            raise ValueError("r1_bot_median_seconds must not exceed r1_human_median_seconds")
+        return self
+
+    def weight(self, rule: str) -> float:
+        return self.weights.get(rule, 1.0)
+
+
 class MirageConfig(_Section):
     server: ServerConfig = ServerConfig()
     auth: AuthConfig = AuthConfig()
@@ -205,6 +273,7 @@ class MirageConfig(_Section):
     llm: LLMConfig = LLMConfig()
     limits: LimitsConfig = LimitsConfig()
     logging: LoggingConfig = LoggingConfig()
+    analysis: AnalysisConfig = AnalysisConfig()
 
     def with_base_dir(self, base: Path) -> MirageConfig:
         """Return a copy whose relative paths are resolved against ``base``."""

@@ -77,3 +77,16 @@ limits:
 logging:
   event_log: data/logs/mirage.json
   level: INFO
+
+analysis:
+  # Offline classifier (`mirage report`, docs/SPEC.md §7). Equal weights by default;
+  # thresholds are starting values (R1 calibrated on two CyberLab days, see SPEC).
+  weights: {R1: 1.0, R2: 1.0, R3: 1.0, R4: 1.0}
+  r1_bot_median_seconds: 1.5     # median gap between command lines below this -> bot
+  r1_human_median_seconds: 2.0   # above this and variable (cv >= r1_human_min_cv) -> human
+  r1_human_min_cv: 0.25
+  r2_bulk_chunk_chars: 10        # a piece of 10+ typed characters (not pasted) = a whole line
+  r2_bot_bulk_share: 0.8
+  r2_human_small_share: 0.5
+  r4_payload_min_commands: 3     # first line chains 3+ commands ...
+  r4_payload_within_seconds: 10  # ... this soon after login -> bot
