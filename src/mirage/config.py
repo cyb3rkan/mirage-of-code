@@ -250,6 +250,9 @@ class AnalysisConfig(_Section):
     # llm_agent_candidate with a library client: regular, model-paced gaps
     agent_min_median_seconds: float = Field(default=1.0, ge=0)
     agent_max_median_seconds: float = Field(default=60.0, ge=0)
+    # ATT&CK mapping (docs/SPEC.md §11 M5)
+    attack: bool = True
+    attack_guessing_min_failures: int = Field(default=3, ge=1)  # failed passwords -> T1110.001
 
     @model_validator(mode="after")
     def _known_rules(self) -> AnalysisConfig:

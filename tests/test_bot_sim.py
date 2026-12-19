@@ -12,6 +12,7 @@ import sys
 
 import pytest
 
+from mirage.analysis.attack import map_session
 from mirage.analysis.classifier import BOT, classify
 from mirage.analysis.features import build_sessions, read_events
 from mirage.config import MirageConfig
@@ -68,5 +69,9 @@ async def test_bot_sim_session_is_a_bot(honeypot, mode):
         assert verdict.rule(rule).verdict == BOT, verdict.rule(rule)
     assert "paramiko" in verdict.rule("R3").reason
     assert session.downloads  # the payload's URL, logged and never fetched
+    # ATT&CK (docs/SPEC.md section 11 M5): every technique with its rule and command
+    found = {m.technique: m for m in map_session(session)}
+    assert {"T1078.003", "T1082", "T1105", "T1222.002", "T1070.003"} <= set(found), sorted(found)
+    assert found["T1105"].rules == ["A20"] and "wget" in found["T1105"].evidence[0].text
     if mode == "shell":  # whole lines in one piece, no correction
         assert verdict.rule("R2").verdict == BOT, verdict.rule("R2")

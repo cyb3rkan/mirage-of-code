@@ -1,0 +1,307 @@
+{
+ "license": "MITRE ATT&CK Terms of Use: https://attack.mitre.org/resources/legal-and-branding/terms-of-use/",
+ "notice": "© 2026 The MITRE Corporation. This work is reproduced and distributed with the permission of The MITRE Corporation.",
+ "source": {
+  "file": "enterprise-attack-20.1.json",
+  "modified": "2026-11-05T15:11:27.678Z",
+  "sha256": "539a843a7b53ed9749740b2123dddae3726b1a4831841c32aca740b011b910b5",
+  "url": "https://raw.githubusercontent.com/mitre-attack/attack-stix-data/master/enterprise-attack/enterprise-attack-20.1.json",
+  "version": "20.1"
+ },
+ "tactics": {
+  "collection": {
+   "id": "TA0009",
+   "name": "Collection"
+  },
+  "command-and-control": {
+   "id": "TA0011",
+   "name": "Command and Control"
+  },
+  "credential-access": {
+   "id": "TA0006",
+   "name": "Credential Access"
+  },
+  "defense-impairment": {
+   "id": "TA0112",
+   "name": "Defense Impairment"
+  },
+  "discovery": {
+   "id": "TA0007",
+   "name": "Discovery"
+  },
+  "execution": {
+   "id": "TA0002",
+   "name": "Execution"
+  },
+  "exfiltration": {
+   "id": "TA0010",
+   "name": "Exfiltration"
+  },
+  "impact": {
+   "id": "TA0040",
+   "name": "Impact"
+  },
+  "initial-access": {
+   "id": "TA0001",
+   "name": "Initial Access"
+  },
+  "lateral-movement": {
+   "id": "TA0008",
+   "name": "Lateral Movement"
+  },
+  "persistence": {
+   "id": "TA0003",
+   "name": "Persistence"
+  },
+  "privilege-escalation": {
+   "id": "TA0004",
+   "name": "Privilege Escalation"
+  },
+  "reconnaissance": {
+   "id": "TA0043",
+   "name": "Reconnaissance"
+  },
+  "resource-development": {
+   "id": "TA0042",
+   "name": "Resource Development"
+  },
+  "stealth": {
+   "id": "TA0005",
+   "name": "Stealth"
+  }
+ },
+ "techniques": {
+  "T1003.008": {
+   "name": "/etc/passwd and /etc/shadow",
+   "tactics": [
+    "credential-access"
+   ]
+  },
+  "T1007": {
+   "name": "System Service Discovery",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1016": {
+   "name": "System Network Configuration Discovery",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1016.001": {
+   "name": "Internet Connection Discovery",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1018": {
+   "name": "Remote System Discovery",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1033": {
+   "name": "System Owner/User Discovery",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1037.004": {
+   "name": "RC Scripts",
+   "tactics": [
+    "persistence",
+    "privilege-escalation"
+   ]
+  },
+  "T1046": {
+   "name": "Network Service Discovery",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1049": {
+   "name": "System Network Connections Discovery",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1053.003": {
+   "name": "Cron",
+   "tactics": [
+    "execution",
+    "persistence",
+    "privilege-escalation"
+   ]
+  },
+  "T1057": {
+   "name": "Process Discovery",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1059.004": {
+   "name": "Unix Shell",
+   "tactics": [
+    "execution"
+   ]
+  },
+  "T1069.001": {
+   "name": "Local Groups",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1070.003": {
+   "name": "Clear Command History",
+   "tactics": [
+    "stealth"
+   ]
+  },
+  "T1078.003": {
+   "name": "Local Accounts",
+   "tactics": [
+    "stealth",
+    "persistence",
+    "privilege-escalation",
+    "initial-access"
+   ]
+  },
+  "T1082": {
+   "name": "System Information Discovery",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1083": {
+   "name": "File and Directory Discovery",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1087.001": {
+   "name": "Local Account",
+   "tactics": [
+    "discovery"
+   ]
+  },
+  "T1098": {
+   "name": "Account Manipulation",
+   "tactics": [
+    "persistence",
+    "privilege-escalation"
+   ]
+  },
+  "T1098.004": {
+   "name": "SSH Authorized Keys",
+   "tactics": [
+    "persistence",
+    "privilege-escalation"
+   ]
+  },
+  "T1105": {
+   "name": "Ingress Tool Transfer",
+   "tactics": [
+    "command-and-control"
+   ]
+  },
+  "T1110.001": {
+   "name": "Password Guessing",
+   "tactics": [
+    "credential-access"
+   ]
+  },
+  "T1136.001": {
+   "name": "Local Account",
+   "tactics": [
+    "persistence"
+   ]
+  },
+  "T1140": {
+   "name": "Deobfuscate/Decode Files or Information",
+   "tactics": [
+    "stealth"
+   ]
+  },
+  "T1222.002": {
+   "name": "Linux and Mac Permissions",
+   "tactics": [
+    "defense-impairment"
+   ]
+  },
+  "T1496.001": {
+   "name": "Compute Hijacking",
+   "tactics": [
+    "impact"
+   ]
+  },
+  "T1529": {
+   "name": "System Shutdown/Reboot",
+   "tactics": [
+    "impact"
+   ]
+  },
+  "T1543.002": {
+   "name": "Systemd Service",
+   "tactics": [
+    "persistence",
+    "privilege-escalation"
+   ]
+  },
+  "T1546.004": {
+   "name": "Unix Shell Configuration Modification",
+   "tactics": [
+    "privilege-escalation",
+    "persistence"
+   ]
+  },
+  "T1552.001": {
+   "name": "Credentials In Files",
+   "tactics": [
+    "credential-access"
+   ]
+  },
+  "T1552.003": {
+   "name": "Shell History",
+   "tactics": [
+    "credential-access"
+   ]
+  },
+  "T1552.004": {
+   "name": "Private Keys",
+   "tactics": [
+    "credential-access"
+   ]
+  },
+  "T1572": {
+   "name": "Protocol Tunneling",
+   "tactics": [
+    "command-and-control"
+   ]
+  },
+  "T1685": {
+   "name": "Disable or Modify Tools",
+   "tactics": [
+    "defense-impairment"
+   ]
+  },
+  "T1685.006": {
+   "name": "Clear Linux or Mac System Logs",
+   "tactics": [
+    "defense-impairment"
+   ]
+  },
+  "T1686": {
+   "name": "Disable or Modify System Firewall",
+   "tactics": [
+    "defense-impairment"
+   ]
+  },
+  "T1690": {
+   "name": "Prevent Command History Logging",
+   "tactics": [
+    "defense-impairment"
+   ]
+  }
+ }
+}

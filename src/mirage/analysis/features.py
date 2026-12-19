@@ -516,6 +516,10 @@ def build_sessions(events: Iterable[dict[str, Any]], prefix: str = "") -> dict[s
 
 # Separators of simple commands in a line (outside quotes): ; & && || | |& and newlines.
 _SEPARATORS = (";", "&&", "||", "|&", "|", "&", "\n")
+_SEPARATOR_CHARS = frozenset(";&|\n")
+_PLAIN = re.compile(r"[^'\"\\;&|\n]+")  # no quote, escape or separator
+_IN_SINGLE = re.compile(r"[^']+")
+_IN_DOUBLE = re.compile(r'[^"\\]+')
 
 # Programs whose output tells the attacker what exists (a later command that names
 # something new probably read it there).
@@ -548,11 +552,26 @@ WELL_KNOWN = frozenset({
 def split_commands(line: str) -> list[str]:
     """The simple commands of a line, split at separators outside quotes (a small
     scanner, not a bash parser: enough to count payload chains)."""
-    parts: list[str] = []
-    current: list[str] = []
+    return [part for part, _ in split_pipeline(line)]
+
+
+def split_pipeline(line: str) -> list[tuple[str, str | None]]:
+    """Like :func:`split_commands`, with the separator before each simple command
+    (``"|"`` means its stdin is the previous command's output)."""
+    parts: list[tuple[str, str | None]] = []
+    current: list[str] = []  # pieces of the simple command, none empty
+    before: str | None = None
     quote: str | None = None
     i = 0
     while i < len(line):
+        # runs of ordinary characters in one step (linear time on long lines)
+        run = (_PLAIN if quote is None else _IN_SINGLE if quote == "'" else _IN_DOUBLE).match(
+            line, i
+        )
+        if run is not None:
+            current.append(run.group())
+            i = run.end()
+            continue
         ch = line[i]
         if quote is not None:
             current.append(ch)
@@ -572,16 +591,25 @@ def split_commands(line: str) -> list[str]:
             current.extend(line[i : i + 2])
             i += 2
             continue
-        separator = next((s for s in _SEPARATORS if line.startswith(s, i)), None)
+        separator = (
+            next((s for s in _SEPARATORS if line.startswith(s, i)), None)
+            if ch in _SEPARATOR_CHARS
+            else None
+        )
+        if separator == "&" and (
+            (current and current[-1][-1] in "<>") or line.startswith(">", i + 1)
+        ):
+            separator = None  # a redirection (2>&1, &>file), not a background job
         if separator is not None:
-            parts.append("".join(current))
+            parts.append(("".join(current), before))
             current = []
+            before = separator
             i += len(separator)
             continue
         current.append(ch)
         i += 1
-    parts.append("".join(current))
-    return [p.strip() for p in parts if p.strip()]
+    parts.append(("".join(current), before))
+    return [(p.strip(), sep) for p, sep in parts if p.strip()]
 
 
 _WRAPPERS = frozenset({"sudo", "nohup", "exec", "busybox", "env", "time"})

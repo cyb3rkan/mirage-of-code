@@ -1,6 +1,6 @@
 # Proje durumu — mirage-of-code
 
-Son güncelleme: 2026-12-19. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
+Son güncelleme: 2026-12-20. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
 Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten sonra, gerçek saldırgan verisine göre).
 
 **Faz 1 tamamlandı** (2026-12-19, Erkan M4'ü onayladı). SPEC §10 "Faz 1 bitti tanımı": README (kurulum,
@@ -24,7 +24,7 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M4 (rapor + sınıflandırıcı) | ✅ Erkan onayladı | aşağıda |
 | **Faz 1 kapanışı** (README, örnek rapor) | ✅ push edildi, CI yeşil (run 50478573835) | |
 | Faz 2 planı (SPEC §11) | ✅ Erkan onayladı (2026-12-19) | aşağıda |
-| M5 (ATT&CK eşlemesi) | ⏳ sıradaki | SPEC §11 M5 |
+| M5 (ATT&CK eşlemesi) | ✅ commit'lendi, push edilmedi; Erkan'ın onayını bekliyor | aşağıda |
 | M6 (yerel honeytoken'lar) | — | |
 | M7 (LLM ajanı tespiti) | — | |
 | M8a / M8b (internete açılma hazırlığı) | — | |
@@ -45,6 +45,60 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
   - Tuzak varsayılan kapalı; kapalıyken `llm_agent` sınıfı `n/a` ve gerekçeli. Ekran modeli kendi kodumuz
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
+
+## M5: ATT&CK eşlemesi (push edilmedi)
+
+- **Ne yapıldı:** `mirage report` her oturumu MITRE ATT&CK Enterprise **v20.1**'e eşler: 37 gerekçeli kural
+  (`src/mirage/analysis/attack.py`, A01–A37), her teknik kuralını ve kanıtını (komut, çözülmüş yük satırı,
+  giriş, indirme, `scp -t`, port yönlendirme) söyler. Metin raporunda "ATT&CK" bölümü, `--json`'da `attack`,
+  `--list`'te oturum başına taktik kısaltmaları (kill-chain sırasında) ve açıklama satırı. Cowrie ve CyberLab
+  loglarında aynı kodla çalışır.
+- **Veri:** `scripts/import_attack.py` (stdlib) sha256'sı sabit `enterprise-attack-20.1.json`'dan yalnız
+  kurallardaki 37 tekniği `src/mirage/analysis/attack_v20.1.json`'a (5,5 KB) yazar; sürüm, sha256 ve MITRE
+  notu dosyanın başlığında. Wheel dosyayı içeriyor (kontrol edildi). MITRE telif notu README'de.
+- **Plandan farklar:** kurallar YAML yerine Python'da (argüman/yol/yönlendirme anlamı gerekiyor); v20.1'de
+  Defense Evasion → Stealth + Defense Impairment; iptal edilmiş kimlikler yerine güncelleri (T1685.006, T1686,
+  T1685, T1690). Ayrıntı SPEC §11 M5 "Uygulama".
+- **Config:** `analysis.attack` (true), `analysis.attack_guessing_min_failures` (3).
+- **`features.split_pipeline`:** ayırıcıyı da döndürür; `2>&1` / `&>` içindeki `&` artık ayırıcı değil;
+  uzun satırlarda regex ile doğrusal zaman.
+- **CyberLab ölçümü:** 2020-02-29 (71 172 oturum) ilk 10 teknik tablosu README'de; 2019-10-25'te de
+  kontrol edildi. Bir gün 9–13 sn.
+- **Kabul:**
+  - `bot_sim` oturumu (test + elle canlı koşu): T1078.003, T1082, T1105, T1222.002, T1070.003, her biri
+    komut ve kural kimliğiyle.
+  - Cowrie ve CyberLab fixture'ları beklenen kümeleri üretir.
+  - Veri dosyası testleri (sürüm, sha256, telif notu, tekniklerin varlığı, taktik alt kümesi).
+  - Kaçış testleri (ANSI, BEL).
+  - `analysis/` ağ modülü import etmez (AST testi).
+  - Düşmanca 2000 satırlık oturum < 2 sn (ölçülen en kötü ~0,2 sn).
+  - Tam paket: 2185 geçti, 3 atlandı; ruff temiz.
+
+### Bağımsız inceleme (alt ajan) ve düzeltmeler
+
+Güvenlik hatası bulunmadı (kaçış, çevrimdışılık, bozuk girdi sağlam). Düzeltilen bulgular:
+- **Orta:** motor her curl/wget URL'sini indirme olarak loglar; `curl ifconfig.me` sahte T1105 üretiyordu.
+  Artık IP-öğrenme servisi ve yolsuz host sayılmaz. Tekilleştirme kesilmiş metin üzerinden değil, komutun
+  getirdiği host kümesiyle yapılır (tftp ve uzun URL'de çift sayım giderildi).
+- **Orta:** `cat /etc/*` tek komuttan 6 teknik üretiyordu. Glob'lu yol artık en az 3 harflik sabit kök
+  ister (`/etc/*release` evet, `/etc/*` hayır).
+- **Orta:** düşmanca uzun yol/glob'larda 6,5–21,8 sn. Basit komut başına uzun kelime kısaltma (sonu
+  kesilmez), glob parçası ≤ 32 karakter ve hızlı `split_pipeline` ile en kötü durum ~0,2 sn; test 2 sn.
+- **Düşük:**
+  - `sh -c 'cd …'` sonraki satırlara sızıyordu.
+  - Ekleme (`>>`, `tee -a`) log/geçmiş silme sayılıyordu.
+  - `unset HISTSIZE`, `pkill -f stratum+tcp://`, `shutdown -c`, `iptables -N/-Z` yanlış pozitifleri.
+  - Eksik wget/curl değer seçenekleri (`-D`, `--cacert`…).
+  - `/bin/busybox wget`, `sudo -u root …`, `timeout 10 …` sarmalayıcıları kaçırılıyordu.
+  - Yalın `cd` artık ev dizini sayılıyor.
+  - `/root/.config/systemd/user` eklendi.
+  - Port yönlendirme etiketi nötr ("port forwarding request").
+- **Test kalitesi:**
+  - `--list` taktik testi her zaman doğru olan bir `or` içeriyordu; artık tam listeyle karşılaştırıyor.
+  - Hostile testi SPEC'teki 2 sn sınırıyla uyumlu ve dört durumla çalışıyor.
+- **Not olarak kalan:**
+  - `direct-tcpip` için T1572 seçildi; T1090 da okunabilir (SPEC'te not).
+  - Kural kapsamı bilinçli olarak dar (ör. `curl … | sh` yalnız A19 + A20 olur).
 
 ## M3b eki: `14e5edf` (push edilmedi)
 

@@ -13,6 +13,7 @@ from collections import Counter
 from datetime import UTC, datetime
 from typing import Any
 
+from mirage.analysis import attack
 from mirage.analysis.classifier import RULE_NAMES, Verdict, classify, decide
 from mirage.analysis.features import Features, Session, extract
 from mirage.config import AnalysisConfig
@@ -79,6 +80,7 @@ def render_text(session: Session, cfg: AnalysisConfig | None = None) -> str:
         name = f"{rule.rule} {RULE_NAMES[rule.rule]}"
         add(f"  {name:<14} {rule.verdict:<6} {safe(rule.reason, 400)}")
     add("Flags: " + (", ".join(verdict.flags) if verdict.flags else "-"))
+    _attack_section(lines, session, cfg)
 
     if session.commands:
         add("")
@@ -126,6 +128,32 @@ def render_text(session: Session, cfg: AnalysisConfig | None = None) -> str:
         add("")
         add(_auth_detail(session))
     return "\n".join(lines) + "\n"
+
+
+def _attack_section(lines: list[str], session: Session, cfg: AnalysisConfig) -> None:
+    lines.append("")
+    if not cfg.attack:
+        lines.append("ATT&CK: off (analysis.attack: false)")
+        return
+    data = attack.load_data()
+    matches = attack.map_session(session, cfg)
+    if not matches:
+        lines.append(f"ATT&CK (Enterprise v{data.version}): no technique (nothing was evidence)")
+        return
+    lines.append(f"ATT&CK (Enterprise v{data.version}, {len(matches)} techniques)")
+    base = session.start
+    for match in matches:
+        tactics = ", ".join(attack.tactic_name(t) for t in match.tactics)
+        lines.append(
+            f"  {match.technique:<10} {match.name[:44]:<44} {tactics:<20} "
+            f"{' '.join(match.rules)}" + (f"  x{match.count}" if match.count > 1 else "")
+        )
+        for evidence in match.evidence:
+            when = "-" if evidence.ts is None or base is None else f"+{evidence.ts - base:.2f}s"
+            where = "" if evidence.channel is None else f" ch {evidence.channel}"
+            lines.append(
+                f"      {evidence.rule} {when}{where} {evidence.source}: {safe(evidence.text, 200)}"
+            )
 
 
 def _section(lines: list[str], title: str, items: list[str]) -> None:
@@ -252,6 +280,21 @@ def to_dict(session: Session, cfg: AnalysisConfig | None = None) -> dict[str, An
         "truncated": list(session.truncated),
         "features": _features(features),
         "classification": _verdict(verdict),
+        "attack": _attack(session, cfg),
+    }
+
+
+def _attack(session: Session, cfg: AnalysisConfig) -> dict[str, Any]:
+    if not cfg.attack:
+        return {"enabled": False}
+    data = attack.load_data()
+    matches = attack.map_session(session, cfg)
+    return {
+        "enabled": True,
+        "version": data.version,
+        "source_sha256": data.sha256,
+        "tactics": [attack.tactic_name(t) for t in attack.tactics_of(matches)],
+        "techniques": attack.to_rows(matches),
     }
 
 
@@ -309,6 +352,7 @@ def list_rows(sessions: list[Session], cfg: AnalysisConfig | None = None) -> lis
     rows = []
     for session in sessions:
         verdict = classify(session, cfg)
+        tactics = attack.tactics_of(attack.map_session(session, cfg)) if cfg.attack else ()
         rows.append({
             "session": session.id,
             "start": _iso(session.start),
@@ -320,14 +364,17 @@ def list_rows(sessions: list[Session], cfg: AnalysisConfig | None = None) -> lis
             "commands": len(session.commands),
             "label": verdict.label,
             "flags": list(verdict.flags),
+            "tactics": [attack.TACTIC_LABELS[t] for t in tactics],
         })  # fmt: skip
     return rows
 
 
 def render_list(rows: list[dict[str, Any]]) -> str:
     out = [
-        "session       start (UTC)          src ip           dur(s)  logins  cmds  label    flags"
+        "session       start (UTC)          src ip           dur(s)  logins  cmds  label    "
+        "tactics (ATT&CK)          flags"
     ]
+    used: set[str] = set()
     for row in rows:
         duration = "-" if row["duration"] is None else f"{row['duration']:.0f}"
         logins = f"{row['login_attempts']}{'+' if row['logged_in'] else ''}"
@@ -335,6 +382,15 @@ def render_list(rows: list[dict[str, Any]]) -> str:
         out.append(
             f"{safe(row['session'], 12):<13} {start:<20} {safe(row['src_ip'], 15):<16} "
             f"{duration:>6}  {logins:>6}  {row['commands']:>4}  {row['label']:<8} "
-            f"{', '.join(row['flags']) or '-'}"
+            f"{' '.join(row['tactics']) or '-':<25} {', '.join(row['flags']) or '-'}"
         )
+        used.update(row["tactics"])
+    if used:
+        names = {label: name for name, label in attack.TACTIC_ORDER}
+        legend = [
+            f"{label} {attack.tactic_name(names[label])}"
+            for _, label in attack.TACTIC_ORDER
+            if label in used
+        ]
+        out.append("tactics: " + ", ".join(legend))
     return "\n".join(out) + "\n"

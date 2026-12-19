@@ -983,7 +983,7 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     - teknik kimliği ve adı, taktik(ler);
     - hangi komuttan geldiği (zaman, kanal, girdi);
     - hangi kuraldan geldiği (`A01`…).
-  - Kurallar veri dosyasında (`src/mirage/analysis/attack_rules.yaml`): program, argüman kalıbı veya olay
+  - Kurallar (planda `attack_rules.yaml`; uygulamada `attack.py`'de, aşağıdaki "Uygulama"ya bak): program, argüman kalıbı veya olay
     türü (örneğin `login.success`, `direct-tcpip` isteği, indirme IOC'u) → teknik kimliği. İlk kural
     kümesi Faz 1 verisindeki sık bot komutlarını hedefler:
     - keşif: `uname`, `/proc/cpuinfo`, `nproc`, `lscpu` → T1082; `whoami`, `id`, `w` → T1033; `ps` → T1057;
@@ -1036,6 +1036,53 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
   - ATT&CK sürümü eskir. Çare: sürüm dosya adında ve raporda yazar; yükseltme bilinçli bir işlemdir.
   - Yanlış teknik kimliği rapora "otoriter" görünen hatalı bir bilgi taşır. Çare: kural başına birim
     testi.
+
+- **Uygulama (M5'te yapılan, plandan farkları):**
+  - **Kurallar Python'da** (`attack.py`: `RULES` tablosu A01–A37 + `_command_rules`), YAML'de değil. Doğru
+    eşleme argümanın ve yolun anlamını istiyor: `crontab -l` kalıcılık değil, `rm ~/.bashrc` bir şey
+    kurmaz, `wget -O x86.sh`'deki `x86.sh` bir host değil, `cd /var/log; rm wtmp` log silmedir. Bunu
+    YAML'de yazmak küçük bir dil icat etmek olurdu. Her kuralın kimliği, tekniği, bağlamdaki taktiği ve
+    tek cümlelik özeti tabloda; rapor bunları gösterir.
+  - **v20.1 değişiklikleri** (plandaki kimlikler v20.1 verisiyle doğrulandı): Defense Evasion ikiye
+    bölünmüş: Stealth (TA0005) ve Defense Impairment (TA0112). İptal edilmiş kimlikler yerine güncelleri:
+    T1070.002 → T1685.006, T1562.004 → T1686, T1562.001 → T1685. `unset HISTFILE` / `set +o history`
+    → T1690 (Prevent Command History Logging), `history -c` → T1070.003. Geçerli hesapla giriş → T1078.003
+    (Local Accounts).
+  - **Bağlamdaki taktik:** bir teknik birden çok taktiğe ait olabilir (T1078.003: dört taktik). Kural
+    yalnız bağlamda geçerli olanı seçer (parola ile giriş → Initial Access). Kuralın taktikleri tekniğin
+    taktiklerinin alt kümesidir (test).
+  - **Kanıt kaynakları:** komut satırları, `ioc.decoded` ile çözülmüş yük satırları, başarılı giriş,
+    başarısız girişler (`analysis.attack_guessing_min_failures`, varsayılan 3, → T1110.001), indirme olayı
+    (komutta zaten görülen URL ikinci kez sayılmaz), `scp -t` aktarımları, `direct-tcpip` istekleri
+    (→ T1572). Çalışma dizini kanal başına izlenir (göreli yollar); `sh -c '...'` bir düzey okunur.
+  - **Sınırlar (düşmanca loglara karşı CPU):** satır başına 2048 karakter ve 64 basit komut; 256 karakteri
+    aşan bir basit komutta her kelimenin ilk 64 karakteri (sonu kesilmez: yönlendirme çoğu zaman sondadır,
+    `echo "ssh-rsa <uzun anahtar>" >> ~/.ssh/authorized_keys`), en çok 256 karakter; oturum başına 4000 basit komut, teknik başına 5 kanıt (hepsi sayılır), 200 çözülmüş
+    satır; satır sonuçları oturum içinde önbellekte (botlar aynı satırı tekrarlar). Glob'lu bir yol yalnız
+    son parçasında, en az 3 harflik sabit bir kökle ve 32 karakteri aşmadan eşleşir (`cat /etc/*` hiçbir
+    dosyayı "okumuş" sayılmaz; `cat /etc/*release` sayılır). Düşmanca 2000 satırlık oturum (uzun yollar,
+    uzun glob'lar, iç içe `sh -c`) < 2 sn (test; ölçülen en kötü 0,4 sn).
+  - **Kanıt sayılmayanlar (incelemeden sonra):** ekleme (`>>`, `tee -a`) bir logu ya da geçmiş dosyasını
+    silmez; `unset HISTSIZE` geçmişi kapatmaz (yalnız `HISTFILE`); `pkill -f stratum+tcp://` rakip
+    madenciyi öldürmektir, madencilik değil; `shutdown -c` iptaldir; `iptables -N/-Z` kural değiştirmez.
+    Motor her curl/wget URL'sini indirme olarak loglar: IP-öğrenme servisi ya da yolsuz host (`/`) bir araç
+    aktarımı değildir; bir komutun zaten getirdiği host'un indirme olayı ikinci kez sayılmaz.
+  - **Not:** `direct-tcpip` ile honeypot'u vekil olarak kullanmak T1090 (Proxy) olarak da okunabilir;
+    SSH tünelini açıkça anan T1572 seçildi (tek teknik, çift sayım yok).
+  - **Kabul notu:** Cowrie ve CyberLab fixture'ları "aynı eşlemeyi" değil, her biri kendi beklenen
+    kümesini üretir (fixture'larda aynı komutlar yok); test sabit kümelerle karşılaştırır.
+  - **`features.split_pipeline`:** `split_commands` ayırıcıyı da döndüren bu fonksiyonun üzerine kuruldu.
+    Düzeltme: `2>&1`, `&>dosya` içindeki `&` artık arka plan ayırıcısı sayılmıyor (önce `cmd 2>&1` iki
+    parçaya bölünüyordu; R4'ün zincir sayısını etkileyebilirdi).
+  - **Çıktı:** `mirage report` metninde "ATT&CK (Enterprise v20.1, N techniques)" bölümü (teknik, ad,
+    taktik, kural, sayı, kanıt satırları `render`'dan geçerek); `--json`'da `attack` (`enabled`, `version`,
+    `source_sha256`, `tactics`, `techniques[]`); `--list`'te oturum başına taktik kısaltmaları
+    (REC RES INI EXE PER PRV STL DEF CRD DIS LAT COL C2 EXF IMP, kill-chain sırasında) ve bir açıklama
+    satırı. `analysis.attack: false` → "ATT&CK: off" / `{"enabled": false}`.
+  - **CyberLab ölçümü** (2020-02-29, 71 172 oturum, 858'i komutlu): ilk 10 teknik README'de. En sık
+    T1110.001 (%18,0) ve T1078.003 (%6,3); 3–8. sıralar büyük ölçüde aynı keşif + `passwd` betiğini
+    çalıştıran tek bir bot ailesinden. Bu veride yanlış pozitif görülen kurallar (glob'lu `rm -rf *`'ın
+    kalıcılık sayılması, silmenin "yazma" sayılması) düzeltildi.
 
 ### M6 — Yerel honeytoken'lar
 - **Kapsam:**

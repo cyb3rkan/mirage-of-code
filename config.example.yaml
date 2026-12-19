@@ -90,3 +90,6 @@ analysis:
   r2_human_small_share: 0.5
   r4_payload_min_commands: 3     # first line chains 3+ commands ...
   r4_payload_within_seconds: 10  # ... this soon after login -> bot
+  # ATT&CK mapping in `mirage report` (docs/SPEC.md §11 M5): explained rules, Enterprise v20.1.
+  attack: true
+  attack_guessing_min_failures: 3  # failed password logins in a session -> T1110.001
