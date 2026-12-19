@@ -10,7 +10,8 @@ import asyncio
 import pytest
 
 from mirage.config import LLMConfig
-from mirage.engine.llm import LLMError, LLMService, Usage
+from mirage.engine.llm import LLMError, LLMService, Usage, until_interrupted
+from mirage.engine.llmfilter import Blocked
 from mirage.engine.router import Engine
 from mirage.models import STDOUT, WATCH, EventId, Interrupted, Route, ShellContext
 from mirage.persona.loader import load_persona
@@ -740,3 +741,56 @@ async def test_a_sink_that_does_not_watch_lets_the_answer_finish(persona):
     result = await sh.run(FREE, sink)
     assert result.stdout == UPGRADABLE and not result.interrupted
     assert (WATCH, "") in sink.writes
+
+
+async def test_ctrl_c_does_not_reach_a_background_job(persona):
+    fake = FakeLLM({FREE: UPGRADABLE})
+    sh = shell(make_engine(persona, fake, timeout_seconds=30.0))
+    # the terminal would raise Ctrl+C at once, but only the foreground is watched
+    result = await asyncio.wait_for(sh.run(f"{FREE} & echo after", CtrlC(lines=0)), 5)
+    assert not result.interrupted and result.exit_status == 0
+    assert result.stdout.endswith("after\n") and "Listing... Done" in result.stdout
+    assert sh.state.terminal is None  # not kept after the line
+
+
+async def test_ctrl_c_still_charges_the_prompt_the_model_read(persona):
+    fake = FakeLLM({FREE: UPGRADABLE}, hang_after=4)
+    sh = shell(make_engine(persona, fake, timeout_seconds=30.0))
+    await asyncio.wait_for(sh.run(FREE, CtrlC()), 5)
+    # 4 generated characters are one token; the command message was read as well
+    assert sh._llm.tokens > 1 + len(FREE) // 4
+
+
+async def test_a_blocked_answer_and_ctrl_c_at_once_keep_the_block_as_cause():
+    async def work() -> None:
+        raise Blocked("canary")
+
+    async def terminal(fd: int, text: str) -> None:
+        raise Interrupted
+
+    with pytest.raises(Interrupted) as caught:
+        await until_interrupted(work(), terminal)
+    assert isinstance(caught.value.__cause__, Blocked)
+
+
+async def test_a_second_cancel_still_waits_for_the_stream_to_close():
+    closed = asyncio.Event()
+
+    async def work() -> None:
+        try:
+            await asyncio.sleep(30)
+        finally:
+            await asyncio.sleep(0.05)  # a slow close (aclosing of an HTTP stream)
+            closed.set()
+
+    async def terminal(fd: int, text: str) -> None:
+        await asyncio.sleep(30)
+
+    call = asyncio.ensure_future(until_interrupted(work(), terminal))
+    await asyncio.sleep(0.01)
+    call.cancel()
+    await asyncio.sleep(0.01)
+    call.cancel()  # a disconnect during shutdown
+    with pytest.raises(asyncio.CancelledError):
+        await call
+    assert closed.is_set()

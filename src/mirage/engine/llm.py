@@ -88,21 +88,36 @@ async def until_interrupted(work: Coroutine[Any, Any, None], terminal: Sink | No
         await work
         return
     task = asyncio.ensure_future(work)
-    watch = asyncio.ensure_future(terminal(WATCH, ""))
+    watch: asyncio.Future[None] | None = None
     try:
+        watch = asyncio.ensure_future(terminal(WATCH, ""))
         await asyncio.wait((task, watch), return_when=asyncio.FIRST_COMPLETED)
         if not task.done() and watch.exception() is None:
             await task
     finally:
-        task.cancel()
-        watch.cancel()
-        await asyncio.wait((task, watch))  # the stream is closed before anything goes on
+        both = [task] if watch is None else [task, watch]
+        for future in both:
+            future.cancel()
+        await _settle(both)  # the stream is closed before anything goes on
     error = None if watch.cancelled() else watch.exception()
     if error is not None:
-        if not task.cancelled():
-            task.exception()  # retrieved: an error of the stopped work no longer matters
-        raise error
+        # the work's own error (a blocked answer) stays visible as the cause
+        cause = None if task.cancelled() else task.exception()
+        raise error from cause
     task.result()
+
+
+async def _settle(futures: list[asyncio.Future[None]]) -> None:
+    """Wait until every future is done, even if the caller is cancelled again
+    meanwhile (a disconnect during shutdown): no task outlives the call."""
+    cancelled = False
+    while not all(f.done() for f in futures):
+        try:
+            await asyncio.wait(futures)
+        except asyncio.CancelledError:
+            cancelled = True
+    if cancelled:
+        raise asyncio.CancelledError
 
 
 @dataclass(frozen=True, slots=True)
@@ -285,6 +300,8 @@ class LLMService:
                 await out.flush()
 
         messages = [*self.prefix, *prompts.history_messages(session.history), last]
+        # what a stopped call still cost: the uncached part of the prompt was read
+        prompt = -(-sum(len(m["content"]) for m in messages[len(self.prefix) :]) // TOKEN_CHARS)
 
         async def generate() -> None:
             nonlocal acquired, first, received
@@ -307,11 +324,15 @@ class LLMService:
 
         try:
             await until_interrupted(generate(), state.terminal)
-        except Interrupted:
+        except Interrupted as exc:
             # Ctrl+C: the stream is closed (aclosing) and the semaphore released. What
             # was shown stays on the screen, but a killed command is not an answer:
             # nothing is cached or kept in the prompt history.
-            self._record(state, session, usage, received, "interrupted", start, acquired, first)
+            if isinstance(exc.__cause__, Blocked):  # blocked in the same moment
+                state.emit(EventId.LLM_BLOCKED, reason=exc.__cause__.reason)
+            self._record(
+                state, session, usage, received, "interrupted", start, acquired, first, prompt
+            )
             raise
         except TimeoutError:
             outcome = "timeout"
@@ -324,7 +345,9 @@ class LLMService:
         except BaseException:
             # the client went away (cancelled) or the output failed: still count the
             # call and log it, then let the exception go on
-            self._record(state, session, usage, received, "cancelled", start, acquired, first)
+            self._record(
+                state, session, usage, received, "cancelled", start, acquired, first, prompt
+            )
             raise
         if outcome != "ok" and shown and not at_line_start:
             fd = shown[-1][0]
@@ -350,13 +373,21 @@ class LLMService:
         start: float,
         acquired: float | None,
         first: float | None,
+        prompt_estimate: int = 0,
     ) -> None:
-        """Charge the session's token budget and log the call (``mirage.llm.call``)."""
+        """Charge the session's token budget and log the call (``mirage.llm.call``).
+
+        A call stopped mid-stream (Ctrl+C, a disconnect) never gets the model's usage:
+        once the model answered, it read the prompt, so its uncached part is charged
+        from ``prompt_estimate`` (Ctrl+C after the first line is no free call)."""
+        generated = usage.completion_tokens or -(-received // TOKEN_CHARS)
         if outcome in ("ok", "timeout"):
-            tokens = usage.completion_tokens + usage.evaluated_prompt_tokens
+            read = usage.evaluated_prompt_tokens
+        elif first is not None:
+            read = usage.evaluated_prompt_tokens or prompt_estimate
         else:
-            tokens = usage.completion_tokens
-        session.tokens += tokens or -(-received // TOKEN_CHARS)
+            read = 0
+        session.tokens += generated + read
         state.emit(
             EventId.LLM_CALL,
             model=self.backend.model,

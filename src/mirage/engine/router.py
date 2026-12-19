@@ -389,6 +389,7 @@ class EngineShell:
             self._routes.append(Route.PENDING)
         finally:
             self._reset_nesting()
+            state.terminal = None
         if not interrupted:
             try:
                 await out.flush()  # the rest: syntax errors, output before exit / kill -9 $$
@@ -592,8 +593,13 @@ class EngineShell:
         if state.interactive:
             out.err(f"[{self._jobs}] {self.state.last_pid}\n")
         job = Out(out.stdin, tty=out.tty)
-        with self._subshell(), suppress(builtins.ExitShell):
-            await self._and_or(item, job, start)
+        # Ctrl+C reaches the foreground only: a job's LLM answer is not watched
+        terminal, state.terminal = state.terminal, None
+        try:
+            with self._subshell(), suppress(builtins.ExitShell):
+                await self._and_or(item, job, start)
+        finally:
+            state.terminal = terminal
         for fd, text in job.without_delays():  # the shell does not wait for a job
             out.write(fd, text)
         state.last_status = 0
