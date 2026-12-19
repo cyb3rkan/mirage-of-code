@@ -5,7 +5,7 @@ Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten son
 
 **Faz 1 tamamlandı** (2026-12-19, Erkan M4'ü onayladı). SPEC §10 "Faz 1 bitti tanımı": README (kurulum,
 çalıştırma, mimari, güvenlik uyarısı, Ollama, örnek rapor), `config.example.yaml`, `docs/fingerprint.md`,
-temiz ruff. İki OS'ta yeşil CI, son commit'lerin push'undan sonra Erkan tarafından doğrulanacak.
+temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 İnternete açmadan önce BACKLOG'daki "İnternete açmadan önce şart" bölümü tamamlanmalı.
 
 ## Milestone'lar
@@ -22,10 +22,29 @@ temiz ruff. İki OS'ta yeşil CI, son commit'lerin push'undan sonra Erkan taraf�
 | M3b (LLM istemcisi, prompt, çıktı filtresi, guardrail'ler) | ✅ push edildi, CI yeşil | ek: `14e5edf`, `9421b6f` (Ctrl+C) |
 | M3c (ön üretim) | ↪ `docs/BACKLOG.md` | Erkan'ın kararı: M3b'den sonra doğrudan M4 |
 | M4 (rapor + sınıflandırıcı) | ✅ Erkan onayladı | aşağıda |
-| **Faz 1 kapanışı** (README, örnek rapor) | ✅ commit'lendi, push Erkan'da | |
+| **Faz 1 kapanışı** (README, örnek rapor) | ✅ push edildi, CI yeşil (run 50478573835) | |
+| Faz 2 planı (SPEC §11) | ✅ Erkan onayladı (2026-12-19) | aşağıda |
+| M5 (ATT&CK eşlemesi) | ⏳ sıradaki | SPEC §11 M5 |
+| M6 (yerel honeytoken'lar) | — | |
+| M7 (LLM ajanı tespiti) | — | |
+| M8a / M8b (internete açılma hazırlığı) | — | |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
 Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
+
+## Faz 2 planı (SPEC §11, Erkan onayladı 2026-12-19)
+
+- Sıra: **M5** ATT&CK eşlemesi → **M6** yerel honeytoken'lar → **M7** LLM ajanı tespiti → **M8a** internete
+  açılma, kod → **M8b** internete açılma, dağıtım. Kurallar Faz 1 ile aynı (bir oturumda bir milestone, dar
+  kapsam, bağımlılık için sor, GPL yok).
+- Kararlar:
+  - ATT&CK v20.1 stdlib ile üretilir (`mitreattack-python` yok); kaynak sürüm ve sha256 betikte ve üretilen
+    dosyada; MITRE telif notu README'de.
+  - Honeytoken kullanımına gerçek sistemin cevabı verilir (`debian-sys-maint` ile SSH ret, `mysql` kabul);
+    tetiklenme her zaman loglanır; aynı token'ı kullanan oturumlar raporda bağlanır.
+  - Tuzak varsayılan kapalı; kapalıyken `llm_agent` sınıfı `n/a` ve gerekçeli. Ekran modeli kendi kodumuz
+    (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
+  - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
 
 ## M3b eki: `14e5edf` (push edilmedi)
 

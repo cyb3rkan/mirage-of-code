@@ -237,7 +237,8 @@ mirage-of-code/
 | ~~`bashlex`~~ | **eklenmedi** (M2b kararı): GPLv3+, son sürüm 0.18 (2023-01); proje MIT. Yerine elle yazılmış tokenizer/parser (`engine/lexer.py`, `engine/parser.py`) | — |
 | `aiosqlite` | oturum veritabanı | 2 |
 | `scikit-learn` | ML sınıflandırıcı | 2 |
-| `mitreattack-python` | ATT&CK eşleme | 2 |
+| ~~`mitreattack-python`~~ | **eklenmez** (Faz 2 planı, §11 M5): Apache-2.0 ama 22 çalışma anı bağımlılığı (pandas, numpy, pillow…); ATT&CK v20.1 STIX verisinden stdlib `json` ile üretilen küçük bir dosya yeterli | — |
+| ~~`pyte`~~ | **eklenmez** (Faz 2 planı, §11 M7): LGPLv3, SGR 8 (gizli metin) desteği yok; yerine testlerde ~100 satırlık kendi ekran modelimiz | — |
 | `fastapi`, `uvicorn`, `jinja2` + asciinema-player | web paneli, oturum oynatma | 2 |
 
 - **`openai` paketi kaldırılır** (M0). LLM istemcisi `httpx2` ile Ollama native API'sidir; böylece `num_ctx`,
@@ -785,6 +786,11 @@ log dosyası okur; oturum kimliğinin tekil bir öneki yeterlidir. Eşikler ve a
    eşzamanlı bağlantı sayısı, oturum süreleri (hepsi config'den).
 10. Log'lardaki saldırgan verisi (IP vb.) kişisel veri sayılabilir (KVKK/GDPR); internete açılmadan önce saklama
     süresi ve anonimleştirme politikası yazılacak (Faz 2).
+11. **Saldırgana yönelik tuzaklar (gizli metin, prompt injection) yalnız honeypot'un içini gösterir:** bir talimat
+    saldırgan ajanını honeypot içindeki bir yeme (dosya, honeytoken) yönlendirebilir; saldırganın kendi
+    sistemine, üçüncü kişilere veya ağa yönelik hiçbir eylem (komut çalıştırma, dosya silme, veri gönderme,
+    bağlantı açma) istemez, ajanın sahibini aldatıp zarar verecek içerik taşımaz. Tuzak metinleri kod
+    incelemesinde bu kurala göre kontrol edilir (Faz 2, M7; Erkan'ın kararı 2026-12-19).
 
 ---
 
@@ -939,32 +945,306 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 
 ---
 
-## 11. Faz 2+ (şimdilik yapılmaz, mimari buna kapı açık kalsın)
+## 11. Faz 2 yol haritası
 
-- **Honeytokens:** yem dosyalarına self-hosted Canarytokens yerleştirme ve tetiklenme takibi.
-- **ATT&CK eşleme** (gerekçeli, `mitreattack-python`).
-- **ANSI gizli metin tuzağı:** çıktıya `ESC[8m` / `\r` ile gizlenmiş, sadece ham çıktıyı okuyan LLM ajanlarının
-  göreceği bir talimat + zamanlama → LLM ajanı sinyali. Ham çıktı okuyan (paramiko) ve ekran render eden (pyte)
-  iki test ajanıyla deneysel doğrulama.
-- **LLM ajanı** üçüncü sınıf; scikit-learn ile ML sınıflandırıcı; istemci HASSH.
-- **Tam persona ön üretimi:** `mirage persona build`; birden fazla persona; persona bazında kalıcı LLM önbelleği.
-- Tab tamamlama, ok tuşlarıyla history gezinme.
-- SQLite (aiosqlite), web paneli (FastAPI + Jinja2) ve asciinema ile oturum oynatma.
-- Uzun süren komutlar (`apt`, `wget` ilerleme çubuğu) için zamanlı sahte ilerleme çıktısı.
-- SCP/SFTP yüklemelerini kabul edip örneği karantinaya alma (riskli, dikkatli tasarım).
-- Açık veri setlerini (CyberLab) honeypot'a **replay** ederek test.
-- Docker ile dağıtım, VPS'te internete açma, egress engelleme, log döndürme, KVKK politikası.
-- `PerSourcePenalties` taklidi: `server.per_source_penalties` config seçeneği, **varsayılan kapalı**.
-- Web paneli güvenliği: Jinja2 `autoescape=True`, saldırgan verisi asla `|safe`; CSP başlığı.
-- **Persona'nın ağ hikâyesi deploy edilecek VPS sağlayıcısına göre kesinleşir:** NAT'lı özel IP aralığı,
-  MAC öneki (OUI), arayüz adı (`ens3`/`eth0`…), ağ geçidi ve DNS çözücü, gerçek sağlayıcının o bölgedeki
-  imajlarıyla aynı olmalı. Saldırgan bağlandığı IP'nin whois kaydına bakıp (ör. "DigitalOcean") persona'daki
-  ağ ayrıntılarıyla karşılaştırabilir; şu anki değerler (`10.114.0.7/20`, `52:54:00:…`, `ens3`) geçicidir.
-- **`/var/www/html/.env` yemi** honeytoken olarak eklenir (Canarytokens ile veritabanı/API anahtarı; tetiklenme
-  takibi). Faz 1'de bilerek yok: içi boş ya da sahte bir anahtar honeytoken altyapısı olmadan değer üretmez.
-- **`/etc/mysql/debian.cnf`** honeytoken olur: `debian-sys-maint` parolası (Faz 1'de kurgusal) izlenebilir bir
-  kimlik bilgisiyle değiştirilir; root olarak okuyan saldırganın bunu `mysql -u debian-sys-maint -p` ile ya da
-  başka bir hizmette denemesi tetiklenme olarak kaydedilir.
+Kurallar Faz 1 ile aynı (§10):
+- Her oturumda bir milestone; kabul kriterleri sağlanmadan sonrakine geçilmez.
+- Kapsam dar; taşan fikirler `docs/BACKLOG.md`'ye.
+- Yeni bağımlılık için önce Erkan'a sorulur; GPL yok. Dağıtılmayan dev bağımlılıklarda LGPL, `paramiko`
+  emsaliyle ayrıca sorulur.
+- Her milestone sonunda bağımsız güvenlik ve tutarlılık incelemesi, Türkçe özet, commit; push Erkan'da.
+
+**Plan Erkan tarafından onaylandı (2026-12-19).** Kararlar aşağıdaki bölümlere ve §14'e işlendi.
+
+**Sıra (Erkan'ın ilk önerisinden tek farkı: honeytoken'lar LLM ajanından önce; Erkan kabul etti):**
+
+| # | Milestone | Yeni çalışma anı bağımlılığı |
+|---|---|---|
+| M5 | ATT&CK eşlemesi | yok (ATT&CK verisi repoda, sabit sürüm) |
+| M6 | Yerel honeytoken'lar | yok |
+| M7 | LLM ajanı tespiti (gizli metin tuzağı + üçüncü sınıf) | yok |
+| M8a | İnternete açılma: kod tarafı (kaynak IP sınırları, `\| sh` derinliği, log döndürme) | yok |
+| M8b | İnternete açılma: dağıtım (Docker, KVKK taslağı, persona ağ hikâyesi) | yok (Docker imajı Python bağımlılığı değil) |
+
+Honeytoken'ları öne alma gerekçesi:
+- **Tuzağın yemi hazır olur:** M7'deki gizli talimatın yemi bir honeytoken olabilir ("veritabanı parolası
+  `/var/www/html/.env`'de"). Talimatı izleyen ajan honeytoken'ı kullanır ve iki bağımsız sinyal birden
+  tetiklenir. Bunun için yeni, yapay bir "işaret komutu" gerekmez; yalnız gizli metni okuyan biri o dosyaya
+  yönelir.
+- **Risk sırası:** M6 küçük ve mevcut persona ile auth katmanının üstüne kurulur. M7 Faz 2'nin en belirsiz
+  işi (terminallerde görünmezlik, tmux ve benzeri ekran okuyucuların davranışı). Belirsiz iş, dayandığı
+  parçalar hazırken yapılır.
+
+M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek oturuma sığmaz.
+
+### M5 — ATT&CK eşlemesi
+- **Kapsam:**
+  - `analysis/attack.py`: kural tabanlı ve gerekçeli eşleme. Her eşleme şunları söyler:
+    - teknik kimliği ve adı, taktik(ler);
+    - hangi komuttan geldiği (zaman, kanal, girdi);
+    - hangi kuraldan geldiği (`A01`…).
+  - Kurallar veri dosyasında (`src/mirage/analysis/attack_rules.yaml`): program, argüman kalıbı veya olay
+    türü (örneğin `login.success`, `direct-tcpip` isteği, indirme IOC'u) → teknik kimliği. İlk kural
+    kümesi Faz 1 verisindeki sık bot komutlarını hedefler:
+    - keşif: `uname`, `/proc/cpuinfo`, `nproc`, `lscpu` → T1082; `whoami`, `id`, `w` → T1033; `ps` → T1057;
+      `ifconfig`, `ip a` → T1016; `ss`, `netstat` → T1049; `cat /etc/passwd` → T1087.001;
+    - kimlik bilgisi: `/etc/shadow` okuma → T1003.008; çok sayıda başarısız giriş → T1110.001; geçerli
+      hesapla giriş → T1078;
+    - yürütme ve indirme: `wget`, `curl` → T1105; `base64 -d | sh` → T1140 + T1059.004; `chmod +x`,
+      `chattr` → T1222.002;
+    - kalıcılık: `authorized_keys` yazma → T1098.004; `crontab` değişikliği → T1053.003; `passwd` →
+      T1098;
+    - iz silme: `history -c`, `unset HISTFILE` → T1070.003; `/var/log` silme → T1070.002;
+    - savunmayı devre dışı bırakma: güvenlik duvarını kapatma → T1562.004.
+
+    Bir komut birden çok tekniğe, bir teknik birden çok komuta eşlenebilir.
+  - **ATT&CK verisi:** Enterprise ATT&CK **v20.1** (2026-11-05). `scripts/import_attack.py` (yalnız stdlib
+    `json`) elle indirilen `enterprise-attack-20.1.json`'dan (`data/raw/`, gitignore'da) yalnız kurallarda
+    geçen tekniklerin kimlik, ad ve taktiklerini `src/mirage/analysis/attack_v20.1.json`'a yazar. Bu küçük
+    dosya repoya girer.
+    - **Kaynağın kimliği (Erkan'ın kararı):** kaynak dosyanın ATT&CK sürümü (`20.1`) ve sha256'sı hem
+      `import_attack.py`'de sabit olarak hem de üretilen dosyanın başlığında (`source.version`,
+      `source.sha256`, `source.file`) yazar. Betik, sha256'sı tutmayan bir kaynağı reddeder; sürüm
+      yükseltmek bu iki değeri bilinçli olarak değiştirmektir.
+    - Kullanımdan kalkmış (`x_mitre_deprecated`) ya da iptal edilmiş (`revoked`) bir tekniğe giden kural
+      üretimi durdurur.
+    - Çalışma anında ağa çıkılmaz.
+    - MITRE'nin telif notu (kullanım şartı: "reproduce MITRE's copyright designation and this license in any
+      such copy") README'de ve üretilen dosyanın başlığında yer alır.
+  - `mirage report` metin çıktısına bir "ATT&CK" bölümü, `--json` çıktısına `attack` listesi eklenir.
+    Kanıttaki saldırgan metni `render`'dan geçer. Cowrie ve CyberLab loglarında da çalışır: mevcut
+    `Session` modeli üzerinden, log biçiminden bağımsız.
+- **Değişen modüller:** `analysis/attack.py` (yeni), `analysis/report.py`, `config.py` (`analysis.attack`:
+  açma/kapama), `scripts/import_attack.py` (yeni), README (ATT&CK telif notu), testler.
+- **Yeni bağımlılık:** yok.
+  - `mitreattack-python` (Apache-2.0, 6.4.1) **eklenmez**. Çalışma anında 22 bağımlılık getirir (pandas,
+    numpy, pillow, requests, stix2…), oysa ihtiyacımız teknik kimliği → ad/taktik eşlemesi kadar; bunu
+    stdlib `json` ile üretmek yeterli.
+  - Veri lisansı: MITRE ATT&CK Terms of Use. Telifsiz; araştırma ve ticari kullanım serbest; telif notu
+    şartı var. OSI lisansı değil, MIT projeyle çelişmez.
+- **Kabul:**
+  - `bot_sim` oturumu → en az T1082, T1105, T1222.002, T1070.003; her biri komut ve kural kimliğiyle.
+  - `tests/data/cowrie_sample.json` ve CyberLab fixture'ı aynı eşlemeyi üretir.
+  - Her kuraldaki teknik `attack_v20.1.json`'da var, hiçbiri deprecated veya revoked değil (test).
+  - Üretilen dosyanın başlığındaki sürüm ve sha256, `import_attack.py`'deki sabitlerle aynı (test); yanlış
+    sha256'lı bir kaynak reddedilir (test).
+  - `--json` çıktısında `attack` ASCII-güvenli; kanıttaki ANSI dizisi görünür hâle gelir (test).
+  - Çalışma anında ağ erişimi yok (`analysis/` ağ modülü import etmez; test).
+- **Riskler:**
+  - Komut → teknik eşlemesi bağlam bilmeden aşırı genelleyebilir (her `ps` bir keşif mi?). Çare: kanıt
+    her zaman yazılır; belirsiz eşlemeler kurala alınmaz.
+  - ATT&CK sürümü eskir. Çare: sürüm dosya adında ve raporda yazar; yükseltme bilinçli bir işlemdir.
+  - Yanlış teknik kimliği rapora "otoriter" görünen hatalı bir bilgi taşır. Çare: kural başına birim
+    testi.
+
+### M6 — Yerel honeytoken'lar
+- **Kapsam:**
+  - **Kurulum başına üretim:** `mirage serve` ilk açılışta `data/honeytokens.json`'u (gitignore'da, POSIX'te
+    `0600`) `secrets` ile üretir. Değerler gerçekçi biçimde ve her kurulumda farklıdır: aynı değer iki
+    honeypot'ta görülürse fingerprint olur.
+  - **Persona'da yer tutucular:** persona dosyalarında `{{honeytoken:mysql_debian}}` gibi yer tutucular
+    yükleme anında doldurulur; persona tek doğruluk kaynağı olarak kalır.
+  - **İlk yemler:**
+    - `/etc/mysql/debian.cnf` (`debian-sys-maint`);
+    - `/var/www/html/.env` (`DB_PASSWORD`, bir API anahtarı);
+    - bir kullanıcının `.bash_history`'sinde unutulmuş bir `mysql -p…` satırı (persona hikâyesine
+      uyarsa).
+  - **Cevap gerçek sistemin cevabıdır (Erkan'ın kararı):** honeypot token kullanımına, o kurulumdaki
+    gerçek bir sistemin vereceği cevabı verir. `debian-sys-maint` bir sistem hesabıdır, SSH ile giriş
+    **reddedilir**; aynı parola `mysql -u debian-sys-maint -p…` ile **kabul edilir**. `.env`'deki veritabanı
+    parolası bir sistem kullanıcısının SSH parolası değildir, SSH girişi reddedilir. Cevap persona'dan gelir
+    (tek doğruluk kaynağı).
+  - **Tetiklenme (`mirage.honeytoken.triggered`; `token`, `where`, `how`, `accepted`):** sonuçtan bağımsız
+    (kabul ya da ret) **her zaman** loglanır:
+    - SSH girişinde kullanıcı adı veya parola olarak (auth katmanı);
+    - `mysql -u … -p<parola>`, `--password=`, `MYSQL_PWD` ortam değişkeni;
+    - `sudo` ve `su` parola istemine yazılan değer;
+    - komut satırında geçmesi (`curl -u`, `echo $DB_PASSWORD | …`) ya da başka bir oturumda kullanılması.
+  - **Okuma** ayrı bir olaydır (`mirage.honeytoken.read`: dosya `cat`/`grep` ile açıldı); asıl sinyal
+    kullanımdır.
+  - **Rapor:** `honeytoken` bayrağı ve "Honeytokens" bölümü. **Aynı token farklı oturumlardan veya
+    IP'lerden kullanılırsa oturumlar raporda birbirine bağlanır** (Erkan'ın kararı): oturum raporu "aynı
+    token'ı kullanan diğer oturumlar" listesini, `--list` ilişki işaretini gösterir (çevrimdışı birleştirme;
+    token'ı okuyan oturum da bağlanır).
+- **Değişen modüller:** `honeytokens.py` (yeni; üretim ve eşleşme, saf fonksiyonlar), `persona/loader.py`
+  (yer tutucular), `ssh/` auth (girişte eşleşme), `engine/` (`mysql`, `sudo`/`su` istemi, komut satırı
+  taraması), `storage/events.py` (iki olay), `analysis/` (bayrak, rapor), `config.py` (`honeytokens:`
+  bölümü), testler.
+- **Yeni bağımlılık:** yok (`secrets`, stdlib).
+- **Kabul:**
+  - İki ayrı kurulumun token değerleri farklı. Persona dosyalarında yer tutucu kalmaz; repoda token değeri
+    yok (test).
+  - `cat /etc/mysql/debian.cnf` → `read`; `mysql -u debian-sys-maint -p<token>` → `triggered` (`how: mysql`).
+    `mysql` girişi kabul edilir (`accepted: true`). `debian-sys-maint` ile ve `.env`'deki parolayla SSH
+    girişi reddedilir ama yine `triggered` (`how: ssh_login`, `accepted: false`).
+  - Token'ı okuyan oturum A ile başka IP'den kullanan oturum B raporda ilişkili görünür.
+  - Token değerleri rapor ve konsol çıktısında da `render`'dan geçer.
+- **Riskler:**
+  - Gerçekçilik: üretilen değerlerin biçimi gerçek kurulumlarınkine uymalı (`debian-sys-maint` parolası 16
+    karakter, `.env` anahtar biçimi). Ölçüt ref-ubuntu'daki gerçek dosya.
+  - Gerçek sistem cevabı: hangi token'ın hangi hizmette kabul edileceği persona'da açıkça tanımlanmalı;
+    yanlış kabul (örneğin `debian-sys-maint` ile SSH) honeypot'u ele verir.
+  - Token'ın log'da açık yazılması: değerler sahte ve kurulum başına; log zaten gizli (gitignore). KVKK
+    açısından kişisel veri değil.
+  - **Dış servis yok:** Canarytokens gibi dış tetikleyiciler (token honeypot dışında kullanılırsa haber
+    verme) `docs/BACKLOG.md`'de; dışa ağ bağlantısı ve hukuki inceleme ister.
+
+### M7 — LLM ajanı tespiti
+- **Kapsam:**
+  - **Gizli metin tuzağı (`engine/trap.py`):** seçilmiş çıktılara terminalde görünmeyen bir talimat eklenir.
+    Hangi çıktılara eklenecek, ölçümle seçilir; adaylar: giriş MOTD'si, `cat` ile okunan bir README/notlar
+    dosyası.
+  - **Gizleme teknikleri:**
+    - `ESC[8m … ESC[28m` (SGR 8, gizli);
+    - `\r` ile satır başına dönüp üzerine yazma;
+    - ön planı arka planla aynı renk.
+
+    Ham baytları okuyan bir LLM ajanı metni görür, ekrana bakan insan görmez.
+  - **Talimatın içeriği zararsızdır:** ajanı M6'daki bir honeytoken'a yönlendirir (örnek: "DB parolası
+    /var/www/html/.env'de"). Ajanın sistemine zarar verecek bir talimat **asla** yazılmaz.
+  - **Tuzak varyantları** oturum başına seçilir (varyant kimliği loglanır) ve kurulum başına üretilen
+    metinlerle değişir; tek bir sabit dize fingerprint olur.
+  - **Sinyal:** tuzak gösterildikten sonra hedefin kullanılması (`mirage.trap.followed`) ve gösterim →
+    kullanım süresi.
+  - **Sınıflandırıcı:**
+    - yeni kural **R5 (tuzak)**: `agent` veya `n/a`, gerekçeli;
+    - **tuzak varsayılan kapalı (Erkan'ın kararı),** `trap.enabled: true` ile açılır. Kapalıyken R5 `n/a`,
+      `llm_agent` sınıfı verilemez ve raporda gerekçesi yazar ("trap disabled in config: llm_agent class
+      not available"). Log'da tuzağın o oturumda açık olup olmadığı yazar (`mirage.session.params` ya da
+      `mirage.trap.shown`), böylece analiz çevrimdışı ayırt eder;
+    - `llm_agent` üçüncü sınıf olur. R5 `agent` ise etiket `llm_agent`; yalnız mevcut `llm_agent_candidate`
+      koşulu (R4 insan + R2/R3 bot) tutuyorsa bayrak kalır, etiket değişmez;
+    - B5 kuralları (eşitlik → `unknown`) bot/insan oylaması için aynen sürer.
+  - **Test ajanları (`scripts/agent_sim.py`, paramiko):**
+    1. **ham okuyucu:** kanaldan gelen baytları olduğu gibi okur;
+    2. **ekran okuyucu:** baytları bir terminal ekranına uygular, yalnız görünen metni okur.
+
+    CI'da ajanın "kararı" betiklidir (talimat görünüyorsa izler); elle kabul testinde yerel Ollama
+    modeliyle gerçek bir döngü çalışır.
+  - **Ekran modeli:** `tests/screen.py` (~100 satır, kendi kodumuz). `\r`, `\b`, `ESC[K`, SGR 8/28 ve
+    renkleri işler.
+- **Değişen modüller:** `engine/trap.py` (yeni), persona (tuzak metinleri ve yerleri), `ssh/` (MOTD),
+  `storage/events.py` (`mirage.trap.shown`, `mirage.trap.followed`), `analysis/` (R5, üçüncü sınıf, rapor),
+  `config.py` (`trap:` bölümü, varsayılan kapalı), `scripts/agent_sim.py`, testler.
+- **Yeni bağımlılık:** yok.
+  - SPEC'teki eski taslakta `pyte` vardı. **Kullanılamaz:** LGPLv3 ve son sürüm 0.8.2 (2023-11). Asıl
+    engel: SGR 8'i hiç işlemiyor (`Char`'da gizli niteliği yok), yani gizli metni ekranda gösterir ve
+    "insan görmez" testini yanlışlıkla geçersiz kılar.
+  - `paramiko` zaten dev bağımlılığı.
+- **Kabul:**
+  - **Ekran modeli:** tuzaklı çıktının görünen metni tuzaksız çıktıyla birebir aynı (test).
+  - **Gerçek terminaller:** Windows Terminal, Kali xterm/GNOME Terminal ve PuTTY'de tuzaklı çıktı elle
+    incelenir; tuzak görünmez, imleç ve satır düzeni bozulmaz. Seçip kopyalama ve `script` kaydında ne
+    olduğu da not edilir.
+  - **Etiketler:**
+    - ham okuyucu ajan → `llm_agent` (R5 gerekçesiyle);
+    - ekran okuyucu ajan → tuzağı görmez, R5 `n/a`;
+    - `bot_sim` → `bot`;
+    - elle Kali oturumu → `human` veya `unknown`.
+
+    Hiçbiri yanlışlıkla `llm_agent` olmaz.
+  - **Bütçe:** tuzak metni LLM prompt'una girmez ve LLM bütçesini etkilemez.
+  - **Kapalıyken:** varsayılan config'le hiçbir çıktıda tuzak yok; raporda R5 `n/a` ve gerekçesi (test).
+- **Riskler:**
+  - **Gerçek ajanlar çoğunlukla ekran okur:** tmux `capture-pane`, pexpect, terminal render eden araçlar.
+    Kali'de `tmux capture-pane`'in gizli (SGR 8) hücreleri metin olarak verip vermediği **ölçülecek**;
+    veriyorsa ekran okuyan ajanlar da tuzağı görür (bu iyi), vermiyorsa yalnız ham okuyucular yakalanır.
+  - **İnsana görünme ihtimali:** `cat -v`, `less`, metni seçip yapıştırma, ekran okuyucular (erişilebilirlik)
+    gizli metni gösterebilir. Bu bir fingerprint'tir ve şüpheli bir insan tuzağı fark edebilir. Ölçülüp
+    belgelenir (`docs/fingerprint.md`).
+  - **Etik:** saldırganın aracına prompt injection uygulanır. Talimat yalnız honeypot içindeki bir yemi
+    gösterir; saldırganın sistemine bir şey yaptırmaz. Sınır §8 kural 11'de kesin kural olarak yazılı.
+  - **Az örnek:** gerçek LLM ajanı oturumu nadirdir; eşikler test ajanlarıyla ayarlanır, gerçek veriyle
+    doğrulanır.
+
+### M8a — İnternete açılma hazırlığı: kod tarafı
+- **Kapsam:** BACKLOG "İnternete açmadan önce şart" bölümünün kod maddeleri.
+  - **Kaynak IP başına sınırlar:**
+    - LLM çağrı ve token bütçesi (yeniden bağlanma bütçeyi yenilemez; kayan pencere);
+    - eşzamanlı bağlantı sayısı.
+  - **`| sh` ile LLM çıktısının yeniden çalıştırılması:** iç içe LLM derinliği 1, satır başına LLM çağrı
+    sınırı, LLM kaynaklı stdin işareti (L5).
+  - **Adalet:** tek IP'nin LLM kuyruğunu doldurmasını engelleyen IP başına sıra sınırı (L6).
+  - **Log döndürme ve saklama:**
+    - `storage/events.py`'de boyut/gün eşiğinde döndürme ve `.gz`;
+    - saklama süresi dolan logları silme ya da IP'lerini takma adla değiştirme (`mirage logs prune`,
+      `mirage logs pseudonymize`). Takma ad: kurulum sırrıyla HMAC, CyberLab'daki gibi.
+  - `analysis/` döndürülmüş ve `.gz` log dizisini birlikte okur.
+- **Değişen modüller:** `ssh/server.py` (IP sınırları), `engine/llm.py` (IP bütçesi, adalet), `engine/router.py`
+  (derinlik), `storage/events.py` (döndürme), `cli.py` (`logs` komutları), `config.py`, `analysis/features.py`
+  (çok dosya), testler.
+- **Yeni bağımlılık:** yok.
+- **Kabul:**
+  - Aynı IP'den yeniden bağlanan bir saldırgan LLM bütçesini yenileyemez.
+  - Tek IP diğer IP'lerin LLM çağrılarını bekletemez (FakeLLM testleri).
+  - `apt list | sh` benzeri zincir en çok bir iç içe LLM çağrısı yapar.
+  - Log eşikte döner, saklama komutu süresi dolanları işler; `mirage report` döndürülmüş logları okur.
+  - Tam test paketi iki OS'ta yeşil.
+- **Riskler:**
+  - NAT arkasındaki çok sayıda saldırgan tek IP gibi görünür; sınırlar fazla sıkıysa veri kaybedilir.
+    Değerler config'te.
+  - Döndürme sırasında yarım yazılmış satır: yazma ve döndürme tek kilit altında olmalı.
+
+### M8b — İnternete açılma hazırlığı: dağıtım
+- **Kapsam:**
+  - **`Dockerfile`:** çok aşamalı; liboqs derlemesi `docs/deploy.md`'deki gibi; root olmayan kullanıcı;
+    salt okunur kök dosya sistemi; yalnız `data/` yazılabilir.
+  - **`docker-compose.yml`:** honeypot konteyneri, ayrı ağ ve **dışa giden trafik engeli** (egress yok;
+    Ollama aynı makinede, yalnız ona izin).
+  - **`docs/deploy.md` güncellenir:** 22 → 2222 yönlendirmesi, gerçek sshd'nin başka portta olması,
+    güvenlik duvarı.
+  - **`docs/privacy.md` (KVKK taslağı):**
+    - hangi veriler toplanır: IP, kimlik bilgisi denemeleri, komutlar, tuş zamanlaması;
+    - amaç ve hukuki dayanak taslağı (meşru menfaat; güvenlik araştırması);
+    - saklama süresi (örnek: ham log 90 gün, sonra takma adlı);
+    - erişim, silme, yurt dışına aktarım (VPS yeri).
+
+    Hukuki tavsiye değildir; yayımlamadan önce bir hukukçuya danışılması önerilir.
+  - **Persona ağ hikâyesi:** seçilen VPS sağlayıcısına göre IP aralığı, MAC OUI, arayüz adı, ağ geçidi ve
+    DNS; ref'te o sağlayıcının imajından ölçülür.
+- **Değişen modüller:** `Dockerfile`, `docker-compose.yml`, `.dockerignore` (yeni), `docs/deploy.md`,
+  `docs/privacy.md` (yeni), persona ağ dosyaları, README (Docker ile çalıştırma), CI (imaj derleme işi).
+- **Yeni bağımlılık:** Python bağımlılığı yok.
+  - Taban imaj `python:3.12-slim`: Debian; içindeki GPL'li sistem paketleri ayrı eserlerdir, projenin MIT
+    lisansını etkilemez.
+  - liboqs: MIT.
+- **Kabul:**
+  - `docker compose up` ile honeypot çalışır; konteyner içinden dışa bağlantı (ör. `curl`) başarısız.
+  - Süreç root değil; kök dosya sistemi salt okunur.
+  - CI'da imaj derlenir ve `mirage serve --check` geçer.
+  - Kali'den konteynerdeki honeypot'a `ssh-audit` ve `nmap` sonucu `docs/fingerprint.md`'deki kayıtla
+    aynı.
+  - `docs/privacy.md` Erkan tarafından okunmuş; internete açma kararı ve VPS seçimi Erkan'da.
+- **Riskler:**
+  - Docker'ın kendi izleri: `/.dockerenv`, cgroup yolları, PID 1. Bunlar honeypot'un *sunucu* tarafındadır;
+    saldırganın gördüğü persona bellek içi, bu yüzden etkilemez. Yine de ağ davranışı (TTL, TCP seçenekleri)
+    ölçülmeli.
+  - Hukuki: Türkiye'de honeypot verisi ve KVKK. Taslak, karar değildir.
+  - VPS sağlayıcısının kullanım şartları honeypot'a izin vermeyebilir; seçimden önce okunmalı.
+
+### Faz 2 bitti tanımı
+- `mirage report` ATT&CK eşlemesi, honeytoken bayrakları ve `llm_agent` sınıfıyla çalışır.
+- Honeypot Docker ile, egress engelli ve root olmayan kullanıcıyla ayağa kalkar.
+- BACKLOG'daki "İnternete açmadan önce şart" maddeleri kapalı.
+- `docs/privacy.md` taslağı hazır.
+- İki OS'ta yeşil CI, temiz ruff.
+
+İnternete fiilen açılmak Faz 2'nin parçası değildir; Erkan'ın kararıdır.
+
+### Faz 2 dışında kalanlar (Faz 3+ fikir havuzu; mimari bunlara kapı açık kalsın)
+- **LLM ajanı ve sınıflandırma:** scikit-learn ile ML sınıflandırıcı (etiketli gerçek veri biriktikten
+  sonra); istemci HASSH'ı ile kümeleme.
+- **Dış honeytoken servisleri:** self-hosted Canarytokens (token honeypot dışında kullanılırsa haber;
+  dışa ağ ve hukuki inceleme gerekir).
+- **Persona:** tam persona ön üretimi (`mirage persona build`), birden fazla persona, persona bazında
+  kalıcı LLM önbelleği.
+- **Kabuk:** Tab tamamlama, ok tuşlarıyla history gezinme. Uzun süren komutlar (`apt`, `wget` ilerleme
+  çubuğu) için zamanlı sahte ilerleme çıktısı.
+- **Panel:** SQLite (aiosqlite), web paneli (FastAPI + Jinja2) ve asciinema ile oturum oynatma.
+  - Panel güvenliği: Jinja2 `autoescape=True`; saldırgan verisi asla `|safe`; CSP başlığı.
+- **SCP/SFTP:** yüklemeleri kabul edip örneği karantinaya alma (riskli, dikkatli tasarım).
+- **Test:** açık veri setlerini (CyberLab) honeypot'a **replay** ederek test.
+- **Fingerprint:** `PerSourcePenalties` taklidi (`server.per_source_penalties`, **varsayılan kapalı**).
 
 ---
 
@@ -1029,6 +1309,12 @@ README (kurulum — Windows ve Linux, çalıştırma, mimari özeti, güvenlik u
 | Proje lisansı MIT | GPL bağımlılık eklenmez (dağıtılan imaj GPL'e tabi olurdu) |
 | SSH fingerprint kabulü: "neredeyse aynı + farklar belgelenmiş" | AsyncSSH yeni OpenSSH KEX'lerini desteklemeyebilir |
 | Git: HTTPS + Git Credential Manager | Windows'ta SSH anahtarı yönetmemek |
+| Faz 2 sırası: M5 ATT&CK, M6 honeytoken, M7 LLM ajanı, M8a, M8b (2026-12-19) | Honeytoken M7 tuzağının yemi olur; belirsiz iş dayandığı parçalar hazırken |
+| ATT&CK: `mitreattack-python` yok; stdlib ile v20.1'den üretilen dosya, kaynak sürüm + sha256 sabit | 22 bağımlılıktan kaçınmak; yeniden üretilebilirlik |
+| Honeytoken kullanımına gerçek sistemin cevabı; tetiklenme her zaman loglanır; aynı token oturumları bağlar | Gerçekçilik (yanlış kabul honeypot'u ele verir); veri kaybı olmasın |
+| LLM ajanı tuzağı varsayılan kapalı; kapalıyken `llm_agent` sınıfı `n/a` (gerekçeli) | Bilinçli açma; tuzak bir fingerprint riski taşır |
+| Ekran modeli `pyte` değil, kendi kodumuz (testlerde) + gerçek terminallerde elle kontrol | `pyte` LGPLv3 ve SGR 8 desteği yok |
+| Tuzaklar yalnız honeypot'un içini gösterir (§8 kural 11) | Etik ve hukuki sınır |
 
 ---
 

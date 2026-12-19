@@ -123,3 +123,9 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **`--list` büyük dosyada** tüm oturumları belleğe alır (oturum başına sınırlı); günlerce Cowrie logu için
   akış hâlinde özet veya SQLite (Faz 2).
 - CyberLab'ın kalan 291 günü (10 GB) indirilmedi; iki gün (2019-10-25, 2020-02-29) `data/raw/cyberlab/`'da.
+
+## Faz 2 planından taşanlar
+- **Dış honeytoken servisi (Canarytokens, self-hosted):** M6'daki yerel honeytoken'lar yalnız honeypot
+  içinde kullanılırsa tetiklenir. Token'ın honeypot dışında (gerçek bir MySQL'e, bir API'ye) denenmesini
+  yakalamak için Canarytokens gibi bir servis gerekir: dışa ağ bağlantısı, ayrı bir sunucu ve hukuki
+  inceleme ister. Faz 2'de yok (Erkan'ın kararı).
