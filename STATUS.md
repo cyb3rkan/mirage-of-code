@@ -3,6 +3,11 @@
 Son güncelleme: 2026-12-19. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
 Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten sonra, gerçek saldırgan verisine göre).
 
+**Faz 1 tamamlandı** (2026-12-19, Erkan M4'ü onayladı). SPEC §10 "Faz 1 bitti tanımı": README (kurulum,
+çalıştırma, mimari, güvenlik uyarısı, Ollama, örnek rapor), `config.example.yaml`, `docs/fingerprint.md`,
+temiz ruff. İki OS'ta yeşil CI, son commit'lerin push'undan sonra Erkan tarafından doğrulanacak.
+İnternete açmadan önce BACKLOG'daki "İnternete açmadan önce şart" bölümü tamamlanmalı.
+
 ## Milestone'lar
 
 | Milestone | Durum | Not |
@@ -14,9 +19,10 @@ Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten son
 | M2c (web yığını, artımlı çalıştırma, builtin'ler, servis modeli) | ✅ Erkan onayladı | aşağıda |
 | M3 öncesi düzeltmeler | ✅ commit'lendi, push ve CI kontrolü Erkan'da | aşağıda |
 | M3a (soket modeli, tam program listesi, LLM sınıfları, VFS programları) | ✅ Erkan onayladı | aşağıda |
-| M3b (LLM istemcisi, prompt, çıktı filtresi, guardrail'ler) | ✅ push edildi, CI yeşil | ek: `14e5edf` (Ctrl+C) |
+| M3b (LLM istemcisi, prompt, çıktı filtresi, guardrail'ler) | ✅ push edildi, CI yeşil | ek: `14e5edf`, `9421b6f` (Ctrl+C) |
 | M3c (ön üretim) | ↪ `docs/BACKLOG.md` | Erkan'ın kararı: M3b'den sonra doğrudan M4 |
-| M4 (rapor + sınıflandırıcı) | ✅ commit'lendi, Erkan'ın onayı bekleniyor | aşağıda |
+| M4 (rapor + sınıflandırıcı) | ✅ Erkan onayladı | aşağıda |
+| **Faz 1 kapanışı** (README, örnek rapor) | ✅ commit'lendi, push Erkan'da | |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
 Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
