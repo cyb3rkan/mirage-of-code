@@ -1,6 +1,6 @@
 # Proje durumu — mirage-of-code
 
-Son güncelleme: 2026-12-20. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
+Son güncelleme: 2026-12-21. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
 Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten sonra, gerçek saldırgan verisine göre).
 
 **Faz 1 tamamlandı** (2026-12-19, Erkan M4'ü onayladı). SPEC §10 "Faz 1 bitti tanımı": README (kurulum,
@@ -24,8 +24,9 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M4 (rapor + sınıflandırıcı) | ✅ Erkan onayladı | aşağıda |
 | **Faz 1 kapanışı** (README, örnek rapor) | ✅ push edildi, CI yeşil (run 50478573835) | |
 | Faz 2 planı (SPEC §11) | ✅ Erkan onayladı (2026-12-19) | aşağıda |
-| M5 (ATT&CK eşlemesi) | ✅ commit'lendi, push edilmedi; Erkan'ın onayını bekliyor | aşağıda |
-| M6 (yerel honeytoken'lar) | — | |
+| M5 (ATT&CK eşlemesi) | ✅ Erkan onayladı; push edildi, CI yeşil (run 50552748993) | aşağıda |
+| M6a (yerel honeytoken'lar: değerler, tuzaklar, SSH, `mysql` batch, rapor) | ✅ commit'lendi, push edilmedi; Erkan'ın onayını bekliyor | aşağıda |
+| M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | — | SPEC §11 M6 |
 | M7 (LLM ajanı tespiti) | — | |
 | M8a / M8b (internete açılma hazırlığı) | — | |
 
@@ -46,7 +47,63 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
 
-## M5: ATT&CK eşlemesi (push edilmedi)
+## M6a: yerel honeytoken'lar (push edilmedi)
+
+Ayrıntı: SPEC §11 M6 "Uygulama (M6a'da yapılan)". Erkan'ın kararları (2026-12-21): M6a + M6b'ye bölünme;
+`mysql` küçük sabit sorgu kümesi; `.env` + `config.php`; `.bash_history`'de `mysql -p'<token>'`.
+
+- **Değerler:**
+  - Her kurulumda `secrets` ile üretilir ve `data/honeytokens.json`'da tutulur (gitignore, POSIX'te 0600).
+  - Repoda yalnız yer tutucular var: `{{honeytoken:ad}}`.
+- **Tuzaklar:**
+  - `/etc/mysql/debian.cnf` (debian-sys-maint);
+  - `/var/www/html/.env` (DB_PASSWORD, API_KEY); `config.php` bunu `parse_ini_file` ile okur;
+  - deploy'un `.bash_history`'si.
+- **Gerçek sistemin cevabı:**
+  - SSH her token'ı ve Unix kullanıcısı olmayan MySQL hesaplarını reddeder.
+  - `mysql` doğru hesap + token'ı kabul eder.
+  - `/var/lib/mysql`, `SHOW DATABASES` ve `SHOW TABLES` aynı persona'dan türer.
+- **Olaylar:**
+  - `mirage.honeytoken.triggered`: `ssh_login`, `mysql`, `command`, `command_line`;
+  - `mirage.honeytoken.read`.
+  - Rapor aynı token'ı **kullanan** oturumları bağlar; okuyanlar kullanana bağlanır.
+- **Erkan'ın onayı (2026-12-21):** geçerli SQL'e gerçek MySQL davranışı verilir. Koşullar:
+  - olmayan tablo 1146, olmayan veritabanı 1049;
+  - SHOW ve VFS aynı kaynaktan.
+- **Testler:**
+  - `tests/test_honeytokens.py`: 53 test (değerler, persona, okuma, mysql, SSH, inceleme düzeltmeleri);
+  - `tests/test_honeytoken_report.py`: 17 test (alt ajan).
+  - Tam paket: 2255 geçti, 3 atlandı.
+- **Canlı deneme** (geçici config, 127.0.0.1:2298):
+  - A oturumu `debian.cnf`'yi okudu;
+  - B, token'la SSH denedi ve reddedildi;
+  - C, `mysql`'e token'la girdi.
+  - `mirage report --list` üçünü `T1` ile bağladı.
+  - Geçici dosyalar (parola, token, log) silindi.
+
+### Bağımsız inceleme (alt ajan) ve düzeltmeler
+
+Kodu yazmamış bir alt ajan 13 bulgu verdi. Hepsi ele alındı.
+
+| # | Önem | Bulgu | Durum |
+|---|---|---|---|
+| 1 | yüksek | `mysql` ifade ayırıcısı karesel: 40 KB stdin 10 s olay döngüsünü kilitliyordu | düzeltildi: doğrusal ayırıcı, 64 KB SQL sınırı (aynı girdi 0,12 s), 1 MB testi |
+| 2 | orta | satır içi tekilleştirme sonraki `accepted: true`'yu düşürüyordu | düzeltildi: `mysql` cevap başına; `accepted` anlamı SPEC'te |
+| 3 | orta | saldırganın kendi token'ı (`KEY=…; echo $KEY`, satır devamı) yeniden kullanım + okuma sayılıyordu | düzeltildi: satır başında oturumun önceki token'ları |
+| 4 | orta | `debian-sys-maint`/`shopfront` SSH ile `nth_attempt` altında girebiliyordu | düzeltildi: Unix kullanıcısı olmayan MySQL hesabı reddedilir; `.env` token'ı için SSH testi |
+| 5 | orta | sık sorgular boş: `SHOW GRANTS`, `COUNT(*)`, kapanmamış tırnak, `\g` | `SHOW GRANTS`, `COUNT(*)`, 1064, `\g` yapıldı; hash dökümü ve sistem DB tabloları BACKLOG'da |
+| 6 | düşük | `-s` TTY dışında başlığı düşürmeli | düzeltildi (mysql.cc mantığı) |
+| 7 | düşük | boş parola "using password: YES" | düzeltildi |
+| 8 | düşük | deploy yalnız `.bash_history` tuzağına ulaşır | gerçekçi; persona kararı BACKLOG'da (Erkan) |
+| 9 | düşük | yalnız okuyan oturumlar birbirine bağlanıyordu | düzeltildi: bağ yalnız kullanımı olan token'da |
+| 10 | düşük | bozuk token dosyası `serve`'ü traceback ile düşürüyordu | düzeltildi: tek yükleme, çıkış 2; `--check` dosyayı okur, yazmaz |
+| 11 | nit | `.tmp` dosyası eski modunu koruyabilirdi | düzeltildi: önce silinir, `O_EXCL` |
+| 12 | nit | `--defaults-file` configparser ile okunuyordu | düzeltildi: mysys gibi satır satır, gerçek hata satırı |
+| 13 | nit | testler: repo ve yer tutucu denetimi zayıf | düzeltildi: ham tuzak satırları denetlenir; `outputs/`/yaml'daki yer tutucu reddedilir |
+
+Testlerde bulunan ek eksik (düzeltilmedi): `grep -r` desteklenmiyor (M6a'dan önce de vardı) → BACKLOG.
+
+## M5: ATT&CK eşlemesi (push edildi)
 
 - **Ne yapıldı:** `mirage report` her oturumu MITRE ATT&CK Enterprise **v20.1**'e eşler: 37 gerekçeli kural
   (`src/mirage/analysis/attack.py`, A01–A37), her teknik kuralını ve kanıtını (komut, çözülmüş yük satırı,

@@ -961,7 +961,8 @@ Kurallar Faz 1 ile aynı (§10):
 | # | Milestone | Yeni çalışma anı bağımlılığı |
 |---|---|---|
 | M5 | ATT&CK eşlemesi | yok (ATT&CK verisi repoda, sabit sürüm) |
-| M6 | Yerel honeytoken'lar | yok |
+| M6a | Yerel honeytoken'lar: üretim, yemler, SSH/mysql/komut satırı, rapor | yok |
+| M6b | Terminalden satır okuma: `sudo`/`su` parola istemi, etkileşimli `mysql>` | yok |
 | M7 | LLM ajanı tespiti (gizli metin tuzağı + üçüncü sınıf) | yok |
 | M8a | İnternete açılma: kod tarafı (kaynak IP sınırları, `\| sh` derinliği, log döndürme) | yok |
 | M8b | İnternete açılma: dağıtım (Docker, KVKK taslağı, persona ağ hikâyesi) | yok (Docker imajı Python bağımlılığı değil) |
@@ -1085,6 +1086,23 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     kalıcılık sayılması, silmenin "yazma" sayılması) düzeltildi.
 
 ### M6 — Yerel honeytoken'lar
+
+**Bölünme (Erkan'ın kararı, 2026-12-21):** motor bugün komut çalışırken terminalden satır okuyamıyor
+(yalnız Ctrl+C bekleyebiliyor). `sudo`/`su` parola istemi ve etkileşimli `mysql>` bu yeni mekanizmayı ister.
+- **M6a:** token üretimi, persona yer tutucuları, SSH girişinde eşleşme, `mysql -e` / stdin ile sorgu,
+  komut satırı taraması, okuma olayı, rapor ve oturum bağlama.
+- **M6b:** terminalden yankısız satır okuma, `sudo`/`su` istemi, etkileşimli `mysql>`, `mysql -p` (değersiz)
+  istemi. M6a'da bunlar bugünkü gibi `pending` kalır.
+
+**Kararlar (2026-12-21):**
+- **mysql kabulde:** `-e` veya stdin ile gelen sık keşif sorgularına persona'dan sabit cevap (`SHOW DATABASES`,
+  `SELECT VERSION()`, `SELECT USER()`, `SELECT user,host FROM mysql.user`, `SHOW TABLES`). Diğerlerine
+  gerçekçi bir MySQL hatası. Hiçbiri LLM'e gitmez (yorumlayıcı kuralı). Yanlış parola: `ERROR 1045`.
+- **Web yemi:** `/var/www/html/.env` (`DB_PASSWORD`, `API_KEY`); `config.php` değerleri `.env`'den okur
+  (`parse_ini_file`). Tek doğruluk kaynağı `.env`.
+- **Geçmiş yemi:** `deploy`'un `.bash_history`'sindeki satır `mysql -u shopfront -p'<token>' shopfront` olur
+  (aynı DB parolası token'ı).
+
 - **Kapsam:**
   - **Kurulum başına üretim:** `mirage serve` ilk açılışta `data/honeytokens.json`'u (gitignore'da, POSIX'te
     `0600`) `secrets` ile üretir. Değerler gerçekçi biçimde ve her kurulumda farklıdır: aynı değer iki
@@ -1135,6 +1153,100 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     açısından kişisel veri değil.
   - **Dış servis yok:** Canarytokens gibi dış tetikleyiciler (token honeypot dışında kullanılırsa haber
     verme) `docs/BACKLOG.md`'de; dışa ağ bağlantısı ve hukuki inceleme ister.
+
+- **Uygulama (M6a'da yapılan):**
+  - **Modüller:**
+    - `src/mirage/honeytokens.py`: üretim (`secrets`), `data/honeytokens.json` (sürümlü JSON, POSIX'te
+      0600, atomik yazma), yer tutucu doldurma ve metinde arama. Saf fonksiyonlar, dosya hariç.
+    - `engine/tokenwatch.py`: satır başına kullanım ve okuma olayları.
+    - `engine/handlers/mysql.py`: MySQL istemcisi.
+  - **Persona tek doğruluk kaynağı:**
+    - `persona.yaml` `honeytokens:` bölümü yalnız ad ve türü tutar (`debian_cnf` 16 alfanümerik,
+      `db_password` 24 URL-güvenli, `api_key` 40 hex). Değer persona'ya yazılamaz (`value` ya da `where`
+      verilirse persona reddedilir).
+    - `mysql:` bölümü sunucunun kendisidir: sürüm, veritabanları ve tabloları, hesaplar (root `auth_socket`,
+      `debian-sys-maint` ve `shopfront` token parolasıyla, `mysql.*` kilitli). Bir token'ın nerede kabul
+      edildiğini hesaplar söyler.
+    - `load_persona(dir, kaynak)` yer tutucuları doldurur ve her token'ın hangi dosyalarda geçtiğini
+      (`where`) hesaplar. Kaynak verilmezse atılacak değerler üretilir (testler). `serve --check` var olan
+      dosyayı okuyup doğrular, hiçbir şey yazmaz; dosya yalnız `mirage serve` ile oluşur. Bozuk dosya ya da
+      yazılamayan dizin traceback değil, açık bir hata (çıkış 2) verir.
+    - Yer tutucular yalnız `files/` içinde doldurulur; `outputs/` ya da `persona.yaml` verisinde bir yer
+      tutucu persona'yı reddettirir (ham gitmesin).
+  - **Config:** `honeytokens.file` (varsayılan `data/honeytokens.json`, gitignore'da). Açma/kapama yok:
+    token'lar persona içeriğidir.
+  - **Olaylar:**
+    - `mirage.honeytoken.triggered` alanları: `token` (ad, değer değil), `how`, `accepted`, `where`;
+      gerekirse `user` ve `program`.
+    - `how` değerleri:
+      - `ssh_login`: parola ya da kullanıcı adında token;
+      - `mysql`: istemci kararı verdi. `accepted`: token hesabın parolası olarak kabul edildi mi (giriş
+        token'la başarılı oldu mu). Unix root'un `-u root -p<token>` ile girişi auth_socket'tendir,
+        parola yok sayılır: `accepted: false`;
+      - `command`: genişletilmiş argümanlarda, örneğin `source .env; curl -u x:$DB_PASSWORD`;
+      - `command_line`: yalnız yazılan satırda, örneğin bir atama.
+    - `mysql` olayı satır başına her farklı cevap (`accepted`, `user`) için bir kez yazılır (en çok 16):
+      `mysql -u shopfront -p<T>; mysql -u debian-sys-maint -p<T>` hem reddi hem kabulü loglar.
+      `sudo mysql -p…` de `mysql` sayılır.
+    - `command` ve `command_line` satır başına en çok bir kez ve yalnız satırda `mysql` olayı yoksa yazılır;
+      oturumun önceki bir satırda kullandığı token için hiç yazılmaz (saldırganın kendi `echo $KEY`'i
+      yeni bir şey söylemez; satır devamı da böyle).
+  - **Okuma (`mirage.honeytoken.read`):** dosyanın açılması değil, token değerinin satırın çıktısında
+    görünmesidir. Saldırganın gördüğü budur: `cat`, `grep`, `head`, boru zincirleri. Saldırganın kendi
+    yazdığı bir token sayılmaz: aynı satırda yazdığı ya da oturumda önceki bir satırda kullandığı
+    (`history`, `echo $KEY`).
+  - **SSH:** token içeren giriş, auth politikasından **önce** reddedilir (`nth_attempt` kabul ederdi) ve
+    her zaman `accepted: false` ile loglanır. Unix kullanıcısı olmayan MySQL hesapları
+    (`debian-sys-maint`, `shopfront`, `mysql.*`) hangi parolayla olursa olsun reddedilir (gerçek sshd:
+    "Invalid user").
+  - **mysql (batch):**
+    - Kimlik bilgisi kaynakları: `-u`, `-p…` / `--password=`, `MYSQL_PWD`, `--defaults-file`. Saldırganın
+      klasiği `--defaults-file=/etc/mysql/debian.cnf`; dosya 0600 root, deploy okuyamaz → gerçek hata.
+      Seçenek dosyası mysys gibi satır satır okunur (`[grup]`, `ad=değer`, `#`/`;` yorum); gruptan önceki
+      seçenek ve bozuk grup gerçek hatayı satır numarasıyla verir. Boş parola "using password: NO" sayılır.
+    - Komut satırında parola varsa gerçek uyarı satırı (`[Warning] Using a password on the command
+      line…`) basılır.
+    - Hata metinleri gerçek sunucunun: 1045, 1698 (auth_socket), 3118 (kilitli), 1044, 1049, 1046, 1142,
+      1227, 1064, 2003; batch modunda "at line N" ile.
+    - Biçim: TTY'de ve `-e` ile tablo; boru ya da stdin'de sekmeyle ayrılmış; `\G` ve `-E` dikey, `\g`
+      sonlandırıcı; `-N`, `-s`, `-B`, `-t`, `-f` seçenekleri. `-s`: mysql.cc'deki gibi stdin ya da stdout
+      terminal değilse `opt_silent` 1'den başlar; `-s` ile 2 olunca sütun başlığı düşer.
+    - Sınırlar: `-e`/stdin'den en çok 64 KB SQL ve 200 ifade okunur; ayırıcı doğrusal (inceleme bulgusu:
+      karesel ayırıcı 40 KB'lık stdin'de 10 s'lik olay döngüsü kilidi veriyordu). Kapanmamış tırnak 1064.
+    - Cevaplanan sorgular: `SHOW DATABASES/SCHEMAS`, `SHOW TABLES [FROM x]`, `USE`,
+      `SELECT VERSION()/@@version/USER()/CURRENT_USER()/DATABASE()/@@hostname`, sabit değerli `SELECT`
+      (`select 1`), `SELECT user,host FROM mysql.user`, `SELECT COUNT(*) FROM <var olan tablo>` (uygulama
+      tabloları boş: 0; `mysql.user`: hesap sayısı), `SHOW GRANTS [FOR …]` (hesaptan türer: yönetici hesabın
+      MySQL 8.4 yetki satırları, sınırlı hesabın `USAGE` + veritabanı satırları; yabancı hesap 1044/1141).
+  - **Karardan sapma (Erkan onayladı, 2026-12-21):** "diğer sorgulara gerçekçi bir hata" yerine, geçerli
+    SQL'e gerçek sunucunun batch modundaki cevabı verilir. Geçerli SQL'e sözdizimi hatası vermek honeypot'u
+    ele verirdi.
+    - Yetkili hesapta kabul edilen DDL/DML hiçbir şey basmaz.
+    - Var olan bir tabloya SELECT boş sonuç verir.
+    - Yetkisiz hesap ya da yetki gerektiren işlem gerçek yetki hatasını alır (1142, 1044, 1227). Sınırlı hesap
+      başka veritabanları hakkında bir şey öğrenmez: yetki, varlıktan önce denetlenir.
+    - SQL olmayan girdi 1064 alır.
+    - **Onay koşulu 1:** persona'da olmayan tablo 1146 (`Table 'db.t' doesn't exist`), olmayan veritabanı 1049
+      alır; `DESCRIBE`/`EXPLAIN` için de geçerlidir. Tablo adları `FROM`/`JOIN`/`INTO`/`UPDATE`'ten okunur (en
+      çok 32), parantez içinde yalnız alt sorguda (`extract(year from d)` tablo değildir). Tabloları
+      modellenmemiş sistem veritabanlarında (`information_schema`, `performance_schema`, `sys`) her tablo var
+      sayılır.
+    - **Onay koşulu 2:** `SHOW DATABASES`, `SHOW TABLES` ve VFS'teki `/var/lib/mysql` aynı persona'dan türer.
+      `mysql.datadir` (yol, kurulum ve açılış zamanı, MySQL'in kendi dosyaları) `load_persona` tarafından
+      dosya sistemine eklenir: veritabanı başına bir dizin (`information_schema` hariç), uygulama
+      veritabanında tablo başına `<tablo>.ibd`. Dizin 0700 `mysql:mysql`; deploy listeleyemez. Test her üçünün
+      eşitliğini denetler.
+    - Durum tutulmaz: `CREATE`/`INSERT` sonraki sorguya yansımaz (BACKLOG).
+  - **M6b'ye kalanlar:** `mysql -p` (değersiz istem), `mysql>` istemi, `sudo`/`su` istemi. Bugün
+    cevaplanmaz (unmodelled), giriş başarısızlığı ve token olayı yine de loglanır.
+  - **Rapor (alt ajan):**
+    - `Honeytokens` bölümü ve "aynı token'ı kullanan diğer oturumlar". Bir token'ın oturumları yalnız
+      biri onu **kullandıysa** bağlanır; okuyanlar kullanana bağlanır, birbirine değil (her bot
+      `debian.cnf`'yi okur, aynı token'ı görür).
+    - `honeytoken` bayrağı yalnız kullanımda konur.
+    - `--list`'te `links` sütunu (T1, T2… ve açıklama satırı); `--json`'da `honeytokens: {events,
+      related}`.
+    - Tek oturum raporu, ancak oturumda token olayı varsa log'u ikinci kez hafif bir geçişle okur.
 
 ### M7 — LLM ajanı tespiti
 - **Kapsam:**

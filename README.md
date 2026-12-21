@@ -166,6 +166,22 @@ SHA-256. Nothing is fetched at run time.
 MITRE ATT&CK and ATT&CK are registered trademarks of The MITRE Corporation; see the
 [ATT&CK Terms of Use](https://attack.mitre.org/resources/legal-and-branding/terms-of-use/).
 
+## Honeytokens
+
+The persona carries fake credentials in the files attackers look at first:
+- the MySQL `debian-sys-maint` password in `/etc/mysql/debian.cnf`;
+- the shop's `DB_PASSWORD` and `API_KEY` in `/var/www/html/.env`;
+- a password typed on a `mysql` line in a user's `.bash_history`.
+
+Their values are made on the first `mirage serve` and kept in `data/honeytokens.json`
+(gitignored), so no two installations share them. The honeypot answers their use as the
+real server would:
+- MySQL accepts the right account and password;
+- SSH rejects every token, whatever the auth policy.
+
+Every use and every read of a token is logged. `mirage report` links all sessions that
+touched the same token, even from different addresses (`links` in `--list`).
+
 ## Architecture
 
 ```
@@ -175,7 +191,7 @@ src/mirage/
               process/service model, LLM fallback (Ollama, prompt, output filter)
   persona/    the single source of truth for the host (files, users, versions, error texts)
   storage/    events.py: every event as Cowrie-compatible JSONL
-  analysis/   offline: log -> features -> rules R1-R4 -> verdict, ATT&CK mapping -> report
+  analysis/   offline: log -> features -> rules R1-R4 -> verdict, ATT&CK, honeytokens -> report
   render.py   escapes every attacker-derived string shown to the operator
 ```
 

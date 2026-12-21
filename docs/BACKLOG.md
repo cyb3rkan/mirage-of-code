@@ -124,6 +124,30 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
   akış hâlinde özet veya SQLite (Faz 2).
 - CyberLab'ın kalan 291 günü (10 GB) indirilmedi; iki gün (2019-10-25, 2020-02-29) `data/raw/cyberlab/`'da.
 
+## Sahte MySQL (M6a'dan kalanlar)
+- **Durumlu SQL:** `CREATE DATABASE/TABLE/USER`, `INSERT`, `DROP` bugün kabul edilir ama sonraki sorguya
+  yansımaz (`CREATE DATABASE x; SHOW DATABASES` listede `x`'i göstermez). Oturum başına sınırlı bir katman
+  (overlay gibi) gerekir. Gerçek veride saldırganın bunu denediği görülürse yapılır.
+- **Etkileşimli modun ayrıntıları (M6b ile):** `Query OK, 0 rows affected (0.01 sec)`, `N rows in set
+  (0.00 sec)`, `Empty set (0.00 sec)` satırları ve `-v` çıktısı. Batch modu bunları basmaz; `mysql>` istemi
+  M6b'de modellenince eklenecek.
+- **Sabit cevaplanmayan ifadeler:** `SELECT NOW()`, `SELECT @@datadir`, `SHOW VARIABLES`, `SHOW GRANTS`,
+  `SHOW PROCESSLIST`, `information_schema` sorguları bugün boş sonuç verir. Gerçek veride en sık görülenler
+  persona'dan cevaplanmalı.
+- **`grep -r`:** `grep` handler'ı özyinelemeli aramayı desteklemiyor (`grep -r DB_PASSWORD /var/www` → "Is a
+  directory"). Saldırganların sık kullandığı bir keşif biçimi; M6a'dan önce de eksikti.
+- **Uzak `-h` sunucusu:** `mysql -h 10.0.0.5` bağlantı zaman aşımı beklemeden hemen 2003 verir.
+- **`mysql.user` döküm sorguları:** `SELECT user,host,authentication_string FROM mysql.user` boş döner;
+  gerçek sunucu `caching_sha2_password` hash'leri basar. Persona'dan türeyen sahte hash'ler gerekir.
+- **Modellenmemiş sistem veritabanları:** `SHOW TABLES FROM sys` / `information_schema` boş döner (gerçekte
+  onlarca görünüm). Tablo listeleri persona'ya ref ölçümüyle eklenmeli.
+- **`SHOW GRANTS` yetki listesi** bilgiden yazıldı (ref VM'e ulaşılamadı); MySQL 8.4.13 ile ölçülmeli.
+- **Tuzağa erişim (persona kararı):** `.env` ve `config.php` 0640 `www-data`, `debian.cnf` 0600 root; deploy
+  yalnız `.bash_history`'deki token'a ulaşır. `sudo` M6b'ye kadar beklemede. Deploy'u `www-data` grubuna
+  eklemek (`.bash_history`'deki `chown -R www-data:www-data` ile tutarlı) Erkan'ın kararı.
+- **Analiz:** token kullanımının ATT&CK eşlemesi (T1552.001 dosyada kimlik bilgisi, T1078 geçerli hesap)
+  yapılmadı; `mirage.honeytoken.read` olayları oturum içinde tekilleştirilmez.
+
 ## Faz 2 planından taşanlar
 - **Dış honeytoken servisi (Canarytokens, self-hosted):** M6'daki yerel honeytoken'lar yalnız honeypot
   içinde kullanılırsa tetiklenir. Token'ın honeypot dışında (gerçek bir MySQL'e, bir API'ye) denenmesini
