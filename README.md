@@ -11,7 +11,8 @@ rule (and an `llm_agent_candidate` flag).
 - **Report:** `mirage report` classifies a session offline from the log (mirage, Cowrie and the
   CyberLab dataset format).
 
-Status: phase 1 is complete. The full design is in [`docs/SPEC.md`](docs/SPEC.md), written in Turkish.
+Status: phase 1 is complete; phase 2 is in progress (ATT&CK mapping done, honeytokens in progress).
+The full design is in [`docs/SPEC.md`](docs/SPEC.md), written in Turkish.
 
 ## Security warning
 
@@ -187,8 +188,9 @@ touched the same token, even from different addresses (`links` in `--list`).
 ```
 src/mirage/
   ssh/        AsyncSSH server: auth policy, channels, PTY input (keystrokes, paste, Ctrl+C)
-  engine/     the fake shell: bashlex parsing, builtins, programs, in-memory VFS (PurePosixPath),
-              process/service model, LLM fallback (Ollama, prompt, output filter)
+  engine/     the fake shell: own lexer/parser (no bashlex: GPLv3), builtins, programs,
+              in-memory VFS (PurePosixPath), process/service model,
+              LLM fallback (Ollama, prompt, output filter)
   persona/    the single source of truth for the host (files, users, versions, error texts)
   storage/    events.py: every event as Cowrie-compatible JSONL
   analysis/   offline: log -> features -> rules R1-R4 -> verdict, ATT&CK, honeytokens -> report
