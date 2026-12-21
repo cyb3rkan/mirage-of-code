@@ -15,12 +15,22 @@ from typing import Any
 
 from mirage.analysis import attack
 from mirage.analysis.classifier import RULE_NAMES, Verdict, classify, decide
-from mirage.analysis.features import Features, Session, extract
+from mirage.analysis.features import (
+    MAX_ITEMS,
+    USED,
+    Features,
+    Session,
+    TokenEvent,
+    TokenIndex,
+    extract,
+    token_index,
+)
 from mirage.config import AnalysisConfig
 from mirage.render import escape_terminal
 
 MAX_SHOWN = 200  # command lines, logins... listed in the text report
 SHORT = 160  # characters of an attacker string on one report line
+MAX_WHERE_SHOWN = 4  # bait file paths on one report line
 
 
 def safe(text: object, limit: int | None = SHORT) -> str:
@@ -48,7 +58,11 @@ def _duration(session: Session) -> float | None:
 # --- one session --------------------------------------------------------------------------
 
 
-def render_text(session: Session, cfg: AnalysisConfig | None = None) -> str:
+def render_text(
+    session: Session, cfg: AnalysisConfig | None = None, index: TokenIndex | None = None
+) -> str:
+    """``index``: the honeytokens of every session in the log (:func:`token_index`), to
+    name the other sessions that read or used this session's tokens; None: not linked."""
     cfg = cfg or AnalysisConfig()
     features = extract(session, bulk_chunk_chars=cfg.r2_bulk_chunk_chars)
     verdict = decide(features, session, cfg)  # the features are extracted once
@@ -81,6 +95,7 @@ def render_text(session: Session, cfg: AnalysisConfig | None = None) -> str:
         add(f"  {name:<14} {rule.verdict:<6} {safe(rule.reason, 400)}")
     add("Flags: " + (", ".join(verdict.flags) if verdict.flags else "-"))
     _attack_section(lines, session, cfg)
+    _honeytoken_section(lines, session, index)
 
     if session.commands:
         add("")
@@ -156,6 +171,96 @@ def _attack_section(lines: list[str], session: Session, cfg: AnalysisConfig) -> 
             )
 
 
+def _yes_no(accepted: bool | None) -> str:
+    return "-" if accepted is None else "yes" if accepted else "no"
+
+
+def _action(event: TokenEvent) -> str:
+    """What a session did with a token, in a few words: ``used mysql (accepted)``."""
+    if event.kind != USED:
+        return "read"
+    state = {True: " (accepted)", False: " (rejected)", None: ""}[event.accepted]
+    return f"used {safe(event.how or '?', 32)}{state}"
+
+
+def _where(paths: tuple[str, ...]) -> str:
+    shown = ", ".join(safe(p, 120) for p in paths[:MAX_WHERE_SHOWN])
+    more = len(paths) - MAX_WHERE_SHOWN
+    return shown + (f" (+{more} more)" if more > 0 else "")
+
+
+def related_sessions(session: Session, index: TokenIndex) -> list[tuple[Session, list[TokenEvent]]]:
+    """The other sessions of the log that read or used one of this session's tokens,
+    oldest first, each with its events for those tokens. A session that only read a
+    token is linked too (docs/SPEC.md §11 M6)."""
+    tokens = dict.fromkeys(e.token for e in session.honeytokens)
+    others: dict[str, Session] = {}
+    for token in tokens:
+        for other in index.get(token, ()):
+            if other.id != session.id and len(others) < MAX_ITEMS:
+                others.setdefault(other.id, other)
+    ordered = sorted(others.values(), key=lambda s: (s.start is None, s.start or 0.0, s.id))
+    return [(other, [e for e in other.honeytokens if e.token in tokens]) for other in ordered]
+
+
+def _honeytoken_section(lines: list[str], session: Session, index: TokenIndex | None) -> None:
+    events = session.honeytokens
+    if not events:
+        return
+    add = lines.append
+    tokens = len(set(e.token for e in events))
+    add("")
+    add(f"Honeytokens ({len(events)} event(s), {tokens} token(s))")
+    add("  time       ch  what  token                how           accepted  detail")
+    base = session.start
+    for event in events[:MAX_SHOWN]:
+        when = "-" if base is None else f"+{event.ts - base:.2f}s"
+        ch = "-" if event.channel is None else str(event.channel)
+        how = safe(event.how or "-", 12)
+        detail = []
+        if event.user is not None:
+            detail.append(f"user {safe(event.user, 64)}")
+        if event.program is not None:
+            detail.append(f"program {safe(event.program, 64)}")
+        if event.where:
+            detail.append(f"where {_where(event.where)}")
+        add(
+            f"  {when:<10} {ch:<3} {event.kind:<5} {safe(event.token, 20):<20} {how:<13} "
+            f"{_yes_no(event.accepted):<9} {'; '.join(detail) or '-'}"
+        )
+    if len(events) > MAX_SHOWN:
+        add(f"  ... {len(events) - MAX_SHOWN} more")
+    if index is None:
+        return
+    related = related_sessions(session, index)
+    if not related:
+        add("Other sessions with the same token: none in this log")
+        return
+    add(f"Other sessions with the same token ({len(related)})")
+    add("  session       src ip           start (UTC)          token: what it did")
+    for other, others_events in related[:MAX_SHOWN]:
+        add(
+            f"  {safe(other.id, 12):<13} {safe(other.src_ip, 15):<16} {_time(other.start):<20} "
+            f"{_did(others_events)}"
+        )
+    if len(related) > MAX_SHOWN:
+        add(f"  ... {len(related) - MAX_SHOWN} more")
+
+
+def _did(events: list[TokenEvent]) -> str:
+    """``mysql_debian: read, used ssh_login (rejected) x2; db_shopfront: read``."""
+    by_token: dict[str, Counter[str]] = {}
+    for event in events:
+        by_token.setdefault(event.token, Counter())[_action(event)] += 1
+    shown = list(by_token.items())[:8]
+    more = len(by_token) - len(shown)
+    return "; ".join(
+        f"{safe(token, 48)}: "
+        + ", ".join(action + (f" x{n}" if n > 1 else "") for action, n in actions.items())
+        for token, actions in shown
+    ) + (f"; +{more} more token(s)" if more > 0 else "")
+
+
 def _section(lines: list[str], title: str, items: list[str]) -> None:
     if not items:
         return
@@ -217,7 +322,10 @@ def _command_line(command: Any, base: float) -> str:
 # --- JSON ---------------------------------------------------------------------------------
 
 
-def to_dict(session: Session, cfg: AnalysisConfig | None = None) -> dict[str, Any]:
+def to_dict(
+    session: Session, cfg: AnalysisConfig | None = None, index: TokenIndex | None = None
+) -> dict[str, Any]:
+    """``index`` as in :func:`render_text` (``honeytokens.related`` is None without it)."""
     cfg = cfg or AnalysisConfig()
     features = extract(session, bulk_chunk_chars=cfg.r2_bulk_chunk_chars)
     verdict = decide(features, session, cfg)  # the features are extracted once
@@ -281,7 +389,39 @@ def to_dict(session: Session, cfg: AnalysisConfig | None = None) -> dict[str, An
         "features": _features(features),
         "classification": _verdict(verdict),
         "attack": _attack(session, cfg),
+        "honeytokens": _honeytokens(session, index),
     }
+
+
+def _token_event(event: TokenEvent) -> dict[str, Any]:
+    return {
+        "timestamp": _iso(event.ts),
+        "kind": event.kind,
+        "token": event.token,
+        "how": event.how,
+        "accepted": event.accepted,
+        "where": list(event.where),
+        "user": event.user,
+        "program": event.program,
+        "channel_id": event.channel,
+    }
+
+
+def _honeytokens(session: Session, index: TokenIndex | None) -> dict[str, Any]:
+    related: list[dict[str, Any]] | None = []
+    if session.honeytokens and index is not None:
+        related = [
+            {
+                "session": other.id,
+                "src_ip": other.src_ip,
+                "start": _iso(other.start),
+                "events": [_token_event(e) for e in events],
+            }
+            for other, events in related_sessions(session, index)
+        ]
+    elif session.honeytokens:
+        related = None  # not linked: the other sessions of the log were not read
+    return {"events": [_token_event(e) for e in session.honeytokens], "related": related}
 
 
 def _attack(session: Session, cfg: AnalysisConfig) -> dict[str, Any]:
@@ -347,12 +487,26 @@ def dumps(data: Any) -> str:
 # --- the list -----------------------------------------------------------------------------
 
 
-def list_rows(sessions: list[Session], cfg: AnalysisConfig | None = None) -> list[dict[str, Any]]:
+def list_rows(
+    sessions: list[Session], cfg: AnalysisConfig | None = None, index: TokenIndex | None = None
+) -> list[dict[str, Any]]:
+    """``index``: the honeytokens of the whole log (the listed sessions may be only the
+    most recent ones); by default, of the listed sessions."""
     cfg = cfg or AnalysisConfig()
+    if index is None:
+        index = token_index(sessions)
     rows = []
     for session in sessions:
         verdict = classify(session, cfg)
         tactics = attack.tactics_of(attack.map_session(session, cfg)) if cfg.attack else ()
+        tokens = list(dict.fromkeys(e.token for e in session.honeytokens))
+        # tokens this session shares with another session of the log, and how many
+        # sessions touched each (itself included)
+        links = [
+            {"token": token, "sessions": len(index[token])}
+            for token in tokens
+            if len(index.get(token, ())) > 1
+        ]
         rows.append({
             "session": session.id,
             "start": _iso(session.start),
@@ -365,24 +519,41 @@ def list_rows(sessions: list[Session], cfg: AnalysisConfig | None = None) -> lis
             "label": verdict.label,
             "flags": list(verdict.flags),
             "tactics": [attack.TACTIC_LABELS[t] for t in tactics],
+            "honeytokens": tokens,
+            "links": links,
         })  # fmt: skip
     return rows
 
 
 def render_list(rows: list[dict[str, Any]]) -> str:
+    """One line per session. The ``links`` column marks sessions that read or used a
+    honeytoken another session of the log also touched: the same label (``T1``) on two
+    lines links them; the legend names the tokens."""
     out = [
         "session       start (UTC)          src ip           dur(s)  logins  cmds  label    "
-        "tactics (ATT&CK)          flags"
+        "tactics (ATT&CK)          links     flags"
     ]
     used: set[str] = set()
+    labels: dict[str, str] = {}  # token -> T1, T2... in order of appearance
+    shared: dict[str, int] = {}  # token -> sessions in the log that touched it
     for row in rows:
         duration = "-" if row["duration"] is None else f"{row['duration']:.0f}"
         logins = f"{row['login_attempts']}{'+' if row['logged_in'] else ''}"
         start = (row["start"] or "?")[:19].replace("T", " ")
+        marks = []
+        links = row.get("links", ())
+        for link in links[:4]:
+            token = link["token"]
+            label = labels.setdefault(token, f"T{len(labels) + 1}")
+            shared[token] = link["sessions"]
+            marks.append(label)
+        if len(links) > 4:
+            marks.append(f"+{len(links) - 4}")
         out.append(
             f"{safe(row['session'], 12):<13} {start:<20} {safe(row['src_ip'], 15):<16} "
             f"{duration:>6}  {logins:>6}  {row['commands']:>4}  {row['label']:<8} "
-            f"{' '.join(row['tactics']) or '-':<25} {', '.join(row['flags']) or '-'}"
+            f"{' '.join(row['tactics']) or '-':<25} {','.join(marks) or '-':<9} "
+            f"{', '.join(row['flags']) or '-'}"
         )
         used.update(row["tactics"])
     if used:
@@ -393,4 +564,10 @@ def render_list(rows: list[dict[str, Any]]) -> str:
             if label in used
         ]
         out.append("tactics: " + ", ".join(legend))
+    if labels:
+        legend = [
+            f"{label} {safe(token, 48)} ({shared[token]} sessions)"
+            for token, label in labels.items()
+        ]
+        out.append("links (same honeytoken): " + ", ".join(legend))
     return "\n".join(out) + "\n"

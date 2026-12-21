@@ -203,6 +203,27 @@ class Chunk:
     delta_ms: int | None = None
 
 
+USED, READ = "used", "read"  # TokenEvent.kind
+MAX_WHERE = 16  # bait file paths kept per honeytoken event
+
+
+@dataclass(slots=True)
+class TokenEvent:
+    """A honeytoken that was used (``mirage.honeytoken.triggered``) or shown in a
+    command's output (``mirage.honeytoken.read``). ``token`` is the token's name in the
+    persona, never its value."""
+
+    ts: float
+    kind: str  # USED | READ
+    token: str
+    how: str | None = None  # ssh_login | mysql | command | command_line (USED only)
+    accepted: bool | None = None  # the answer of the service; None: nothing judged it
+    where: tuple[str, ...] = ()  # bait files the token comes from
+    user: str | None = None  # the account name tried (attacker text)
+    program: str | None = None  # how == "command": the program (attacker text)
+    channel: int | None = None
+
+
 @dataclass
 class Session:
     id: str
@@ -234,6 +255,7 @@ class Session:
     llm_calls: int = 0
     llm_blocked: list[str] = field(default_factory=list)
     truncated: list[str] = field(default_factory=list)  # log tiers that hit their limit
+    honeytokens: list[TokenEvent] = field(default_factory=list)  # mirage only
     closed: bool = False
 
     @property
@@ -441,6 +463,11 @@ class _Builder:
     def truncated(self, e: dict[str, Any], ts: float, _: int | None) -> None:
         _add(self.session.truncated, _text(e.get("tier"), 16))
 
+    def honeytoken(self, e: dict[str, Any], ts: float, channel_id: int | None) -> None:
+        event = token_event(e, ts, channel_id)
+        if event is not None:
+            _add(self.session.honeytokens, event)
+
     def closed(self, e: dict[str, Any], ts: float, _: int | None) -> None:
         s = self.session
         s.closed = True
@@ -476,8 +503,43 @@ _HANDLERS = {
     "mirage.llm.call": _Builder.llm_call,
     "mirage.llm.blocked": _Builder.llm_blocked,
     "mirage.log.truncated": _Builder.truncated,
+    "mirage.honeytoken.triggered": _Builder.honeytoken,
+    "mirage.honeytoken.read": _Builder.honeytoken,
     "cowrie.session.closed": _Builder.closed,
 }
+
+
+def _optional_text(value: Any, limit: int) -> str | None:
+    return value[:limit] if isinstance(value, str) and value else None
+
+
+def token_event(e: dict[str, Any], ts: float, channel_id: int | None) -> TokenEvent | None:
+    """A honeytoken event of the log, type-checked and bounded; None without a token
+    name (nothing to link it by)."""
+    token = e.get("token")
+    if not isinstance(token, str) or not token:
+        return None
+    where = e.get("where")
+    if isinstance(where, str):
+        where = [where]
+    paths = (
+        tuple(_text(p, 512) for p in where[:MAX_WHERE] if isinstance(p, str))
+        if isinstance(where, list)
+        else ()
+    )
+    used = e["eventid"] == "mirage.honeytoken.triggered"
+    accepted = e.get("accepted")
+    return TokenEvent(
+        ts,
+        USED if used else READ,
+        token[:128],
+        how=_optional_text(e.get("how"), 32) if used else None,
+        accepted=accepted if used and isinstance(accepted, bool) else None,
+        where=paths,
+        user=_optional_text(e.get("user"), 256),
+        program=_optional_text(e.get("program"), 128),
+        channel=channel_id,
+    )
 
 
 def build_sessions(events: Iterable[dict[str, Any]], prefix: str = "") -> dict[str, Session]:
@@ -510,6 +572,61 @@ def build_sessions(events: Iterable[dict[str, Any]], prefix: str = "") -> dict[s
         session.commands.sort(key=lambda c: c.ts)
         sessions[session_id] = session
     return sessions
+
+
+# --- honeytokens across sessions ----------------------------------------------------------
+
+_TOKEN_EVENTS = frozenset({"mirage.honeytoken.triggered", "mirage.honeytoken.read"})
+
+
+def honeytoken_sessions(events: Iterable[dict[str, Any]]) -> list[Session]:
+    """The sessions of a whole log that read or used a honeytoken, with only what linking
+    needs: id, src ip, start and their honeytoken events (one light pass, so that the
+    report of one session can name the others without building every session)."""
+    seen: dict[str, list[Any]] = {}  # session id -> [start, src_ip]
+    found: dict[str, Session] = {}
+    for event in events:
+        session_id = event["session"][:64]
+        ts = parse_timestamp(event.get("timestamp"))
+        if ts is None:
+            continue
+        eventid = event["eventid"]
+        meta = seen.get(session_id)
+        if meta is None:
+            if len(seen) >= MAX_SESSIONS:
+                continue
+            meta = seen[session_id] = [ts, _text(event.get("src_ip"), 64)]
+        elif ts < meta[0]:
+            meta[0] = ts
+        if eventid == "cowrie.session.connect":  # as _Builder.connect
+            meta[0], meta[1] = ts, _text(event.get("src_ip"), 64)
+        elif eventid in _TOKEN_EVENTS:
+            token = token_event(event, ts, _int(event.get("channel_id")))
+            if token is None:
+                continue
+            session = found.get(session_id)
+            if session is None:
+                session = found[session_id] = Session(session_id, source="mirage")
+            _add(session.honeytokens, token)
+    for session_id, session in found.items():
+        session.start, session.src_ip = seen[session_id]
+    return list(found.values())
+
+
+TokenIndex = dict[str, list[Session]]  # token name -> sessions that read or used it
+
+
+def token_index(sessions: Iterable[Session]) -> TokenIndex:
+    """Which sessions touched which honeytoken (each session once per token), for the
+    tokens some session used: readers are linked to a use, not to each other (every bot
+    that runs ``cat /etc/mysql/debian.cnf`` reads the same token)."""
+    index: TokenIndex = {}
+    used: set[str] = set()
+    for session in sessions:
+        for token in dict.fromkeys(e.token for e in session.honeytokens):
+            index.setdefault(token, []).append(session)
+        used.update(e.token for e in session.honeytokens if e.kind == USED)
+    return {token: group for token, group in index.items() if token in used}
 
 
 # --- features -----------------------------------------------------------------------------
@@ -686,6 +803,7 @@ class Features:
     auth_only: bool
     forwarding: bool
     injection: bool
+    honeytoken: bool = False  # a honeytoken was used (not only read)
 
     @property
     def median_gap(self) -> float | None:
@@ -756,6 +874,7 @@ def extract(session: Session, *, bulk_chunk_chars: int = 10) -> Features:
         auth_only=not commands and not has_shell and not exec_ids,
         forwarding=bool(session.forwards),
         injection=bool(session.injections),
+        honeytoken=any(e.kind == USED for e in session.honeytokens),
     )
 
 

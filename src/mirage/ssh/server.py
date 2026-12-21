@@ -18,6 +18,7 @@ from typing import Any
 
 import asyncssh
 
+from mirage import honeytokens
 from mirage.config import MirageConfig
 from mirage.models import EventId, SessionInfo
 from mirage.persona.loader import Persona
@@ -378,8 +379,22 @@ class MirageServer(asyncssh.SSHServer):
         self.touch()
         assert self.info is not None  # noqa: S101
         root_password_ok = self.persona.ssh.sshd_config.permit_root_login == "yes"
-        if (username != "root" or root_password_ok) and self.honeypot.policy.check(
-            self.info.src_ip, username, password
+        # A honeytoken is a database or API secret, never a login password: the real
+        # system rejects it whatever the auth policy (nth_attempt would accept it).
+        used = await self._honeytokens(username, password)
+        # debian-sys-maint, shopfront: database accounts with no Unix user; sshd answers
+        # "Invalid user" to them, whatever the password
+        mysql = self.persona.mysql
+        database_only = (
+            mysql is not None
+            and mysql.account(username) is not None
+            and self.persona.user(username) is None
+        )
+        if (
+            not used
+            and not database_only
+            and (username != "root" or root_password_ok)
+            and self.honeypot.policy.check(self.info.src_ip, username, password)
         ):
             self.username = username
             self._end_preauth()  # no longer counts against MaxStartups
@@ -391,6 +406,24 @@ class MirageServer(asyncssh.SSHServer):
             jitter = random.uniform(-auth.fail_delay_jitter_seconds, auth.fail_delay_jitter_seconds)  # noqa: S311
             await asyncio.sleep(max(0.0, auth.fail_delay_seconds + jitter))
         return False
+
+    async def _honeytokens(self, username: str, password: str) -> bool:
+        """Log every honeytoken in a login attempt (docs/SPEC.md §11 M6). True if any."""
+        values = self.persona.token_values
+        names = dict.fromkeys(
+            honeytokens.find(password, values) + honeytokens.find(username, values)
+        )
+        for name in names:
+            fact = self.persona.honeytoken(name)
+            await self.emit(
+                EventId.HONEYTOKEN_TRIGGERED,
+                token=name,
+                how="ssh_login",
+                accepted=False,
+                user=username[:256],
+                where=list(fact.where) if fact is not None else [],
+            )
+        return bool(names)
 
     async def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
         self.touch()

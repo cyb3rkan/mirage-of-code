@@ -6,8 +6,9 @@ never opened a shell or exec channel is ``unknown`` with the ``auth_only`` flag.
 
 R1 timing between input lines, R2 keystroke dynamics (PTY only), R3 client banner,
 R4 behaviour. Flags: ``auth_only``, ``forwarding_attempt``, ``injection_attempt``,
-``llm_agent_candidate`` (R4 human while R2 or R3 say bot: decisions that follow the
-output, typed by a program).
+``honeytoken`` (a honeytoken was used: logged in with, given to mysql, put on a command
+line; reading one is not enough), ``llm_agent_candidate`` (R4 human while R2 or R3 say
+bot: decisions that follow the output, typed by a program).
 """
 
 from __future__ import annotations
@@ -214,6 +215,8 @@ def decide(f: Features, session: Session, cfg: AnalysisConfig) -> Verdict:
         flags.append("forwarding_attempt")
     if f.injection:
         flags.append("injection_attempt")
+    if f.honeytoken:
+        flags.append("honeytoken")
     if _agent_candidate(f, by_name, cfg):
         flags.append("llm_agent_candidate")
 

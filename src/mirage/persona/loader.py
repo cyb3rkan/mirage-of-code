@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
 from typing import Literal
@@ -24,6 +25,8 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+
+from mirage import honeytokens
 
 PERSONA_FILE = "persona.yaml"
 FILES_DIR = "files"
@@ -404,6 +407,86 @@ class LLMPrompt(_Model):
     notes: tuple[str, ...] = Field(default=(), max_length=20)
 
 
+class HoneytokenFact(_Model):
+    """A fake credential planted in the persona's files (docs/SPEC.md §11 M6)."""
+
+    name: str
+    kind: Literal["debian_cnf", "db_password", "api_key"]
+    # Filled by load_persona(), never written in persona.yaml: the installation's value
+    # and the files that contain it (the baits).
+    value: str = ""
+    where: tuple[str, ...] = ()
+
+    @field_validator("name")
+    @classmethod
+    def _name(cls, value: str) -> str:
+        if not honeytokens.NAME_RE.match(value):
+            raise ValueError(f"invalid honeytoken name {value!r}")
+        return value
+
+
+class MysqlAccount(_Model):
+    """A MySQL account and the real server's answer to it (docs/SPEC.md §11 M6)."""
+
+    user: str
+    host: str = "localhost"
+    # auth_socket: the Unix user of the same name, no password (Ubuntu's root);
+    # password: the honeytoken named in `password`; locked: never.
+    auth: Literal["auth_socket", "password", "locked"]
+    password: str | None = None  # a honeytoken name
+    databases: tuple[str, ...] = ()  # the databases it sees ("*": all)
+    admin: bool = False  # global privileges (mysql.user, CREATE USER ...)
+
+    @model_validator(mode="after")
+    def _password(self) -> MysqlAccount:
+        if (self.auth == "password") != (self.password is not None):
+            raise ValueError(f"mysql account {self.user}: a password iff auth is password")
+        return self
+
+
+class DatadirFile(_Model):
+    name: str  # relative to the data directory ("mysql/general_log.CSV")
+    type: Literal["file", "dir"] = "file"
+    size: int = Field(default=0, ge=0)
+    mode: str | None = None  # default 0640 file, 0750 dir
+    mtime: datetime | None = None  # default: the server's start
+
+    @field_validator("name")
+    @classmethod
+    def _relative(cls, value: str) -> str:
+        parts = PurePosixPath(value).parts
+        if not parts or value.startswith("/") or ".." in parts:
+            raise ValueError(f"datadir file must be a relative path: {value!r}")
+        return value
+
+
+class MysqlDatadir(_Model):
+    """The server's data directory. load_persona() adds it to the file system: one
+    directory per database (information_schema has none), <table>.ibd per table of an
+    application database, and MySQL's own files below; SHOW DATABASES, SHOW TABLES and
+    ls agree because they come from the same facts."""
+
+    path: str = "/var/lib/mysql"
+    created: datetime  # the package's first start (install)
+    started: datetime  # this boot's start
+    table_size: int = Field(default=114688, ge=0)  # an InnoDB table with a few rows
+    files: tuple[DatadirFile, ...] = ()
+
+
+SYSTEM_DATABASES = frozenset({"information_schema", "mysql", "performance_schema", "sys"})
+
+
+class MysqlFacts(_Model):
+    version: str  # SELECT VERSION()
+    # database -> its tables (SHOW TABLES); None: not modelled (an empty list, every table exists)
+    databases: dict[str, tuple[str, ...] | None]
+    accounts: tuple[MysqlAccount, ...] = ()
+    datadir: MysqlDatadir | None = None
+
+    def account(self, user: str) -> MysqlAccount | None:
+        return next((a for a in self.accounts if a.user == user), None)
+
+
 class Persona(_Model):
     hostname: str
     motd: str = ""
@@ -437,6 +520,8 @@ class Persona(_Model):
     # Debian package of each installed program, by path (programs.tsv; "-": none).
     packages: dict[str, str] = Field(default_factory=dict)
     llm: LLMPrompt = Field(default_factory=LLMPrompt)
+    honeytokens: tuple[HoneytokenFact, ...] = ()
+    mysql: MysqlFacts | None = None
 
     @field_validator("hostname")
     @classmethod
@@ -478,6 +563,18 @@ class Persona(_Model):
                 raise ValueError(f"{entry.path}: unknown owner {entry.owner!r}")
             if entry.group not in group_names:
                 raise ValueError(f"{entry.path}: unknown group {entry.group!r}")
+        tokens = {t.name for t in self.honeytokens}
+        if len(tokens) != len(self.honeytokens):
+            raise ValueError("honeytoken names must be unique")
+        if self.mysql is not None:
+            for account in self.mysql.accounts:
+                if account.password is not None and account.password not in tokens:
+                    raise ValueError(
+                        f"mysql account {account.user}: unknown honeytoken {account.password!r}"
+                    )
+                unknown = set(account.databases) - {"*", *self.mysql.databases}
+                if unknown:
+                    raise ValueError(f"mysql account {account.user}: unknown {sorted(unknown)}")
         for command in self.llm.examples:
             example = self.outputs.get(command)
             if example is None or example.template or example.derive is not None:
@@ -485,6 +582,14 @@ class Persona(_Model):
                     f"llm.examples: {command!r} must be a plain prepared output (outputs/)"
                 )
         return self
+
+    @property
+    def token_values(self) -> dict[str, str]:
+        """Honeytoken name -> value."""
+        return {t.name: t.value for t in self.honeytokens}
+
+    def honeytoken(self, name: str) -> HoneytokenFact | None:
+        return next((t for t in self.honeytokens if t.name == name), None)
 
     def user(self, name: str) -> User | None:
         return next((u for u in self.users if u.name == name), None)
@@ -643,8 +748,114 @@ def _read_service_status(root: Path, services: object) -> object:
     return filled
 
 
-def load_persona(directory: Path) -> Persona:
-    """Load ``<directory>/persona.yaml`` and ``<directory>/files/``."""
+TokenSource = Callable[[Mapping[str, str]], Mapping[str, str]]
+
+
+def _with_datadir(persona: Persona) -> Persona:
+    """Add the MySQL data directory's contents (MysqlDatadir) to the file system."""
+    facts = persona.mysql
+    if facts is None or facts.datadir is None:
+        return persona
+    datadir = facts.datadir
+    if persona.user("mysql") is None or "mysql" not in {g.name for g in persona.groups}:
+        raise PersonaError("mysql.datadir: the persona needs a mysql user and group")
+    own = {"owner": "mysql", "group": "mysql"}
+    entries: list[FsEntry] = []
+    for database, tables in facts.databases.items():
+        if database == "information_schema":
+            continue  # a view of the data dictionary, no directory
+        base = f"{datadir.path}/{database}"
+        entries.append(FsEntry(path=base, mode="0750", mtime=datadir.created, **own))
+        if database not in SYSTEM_DATABASES:
+            entries += [
+                FsEntry(
+                    path=f"{base}/{table}.ibd",
+                    type="file",
+                    mode="0640",
+                    size=datadir.table_size,
+                    mtime=datadir.started,
+                    **own,
+                )
+                for table in tables or ()
+            ]
+    for item in datadir.files:
+        is_dir = item.type == "dir"
+        entries.append(
+            FsEntry(
+                path=f"{datadir.path}/{item.name}",
+                type=item.type,
+                mode=item.mode or ("0750" if is_dir else "0640"),
+                size=None if is_dir else item.size,
+                mtime=item.mtime or datadir.started,
+                **own,
+            )
+        )
+    declared = {e.path for e in persona.filesystem.entries}
+    if datadir.path not in declared:
+        raise PersonaError(f"mysql.datadir: {datadir.path} is not in the filesystem")
+    twice = sorted(declared.intersection(e.path for e in entries))
+    if twice or len({e.path for e in entries}) != len(entries):
+        raise PersonaError(f"mysql.datadir: defined twice: {', '.join(twice[:5])}")
+    filesystem = persona.filesystem.model_copy(
+        update={"entries": (*persona.filesystem.entries, *entries)}
+    )
+    return persona.model_copy(update={"filesystem": filesystem})
+
+
+def _with_honeytokens(
+    data: dict, files: dict[str, bytes], source: TokenSource | None, path: Path
+) -> tuple[dict, dict[str, bytes]]:
+    """Give each declared honeytoken its value (``source``: name -> kind gives values;
+    None: fresh throwaway values, e.g. ``serve --check`` and tests), fill the
+    placeholders of files/ and note which files hold each token."""
+    declared = data.get("honeytokens") or []
+    if not isinstance(declared, list):
+        return data, files  # the model reports it
+    wanted: dict[str, str] = {}
+    for entry in declared:
+        if not isinstance(entry, dict):
+            return data, files
+        if "value" in entry or "where" in entry:
+            raise PersonaError(f"{path}: honeytoken values come from the installation")
+        name, kind = entry.get("name"), entry.get("kind")
+        if isinstance(name, str) and kind in honeytokens.KINDS:
+            wanted[name] = kind
+    try:
+        values = dict(source(wanted)) if source is not None else honeytokens.generate(wanted)
+    except honeytokens.HoneytokenError as exc:
+        raise PersonaError(str(exc)) from exc
+    mark = honeytokens.PLACEHOLDER_MARK.encode()
+    filled = dict(files)
+    for virtual, content in files.items():
+        if mark not in content:
+            continue
+        text = content.decode("utf-8")
+        unknown = honeytokens.placeholders(text) - set(values)
+        if unknown:
+            raise PersonaError(f"{virtual}: unknown honeytoken {sorted(unknown)[0]!r}")
+        filled[virtual] = honeytokens.fill(text, values).encode("utf-8")
+    where: dict[str, list[str]] = {name: [] for name in values}
+    for virtual, content in sorted(filled.items()):
+        for name in honeytokens.find(content.decode("utf-8", "replace"), values):
+            where[name].append(virtual)
+    entries = [
+        {
+            **entry,
+            "value": values.get(entry.get("name"), ""),
+            "where": where.get(entry.get("name"), []),
+        }
+        for entry in declared
+    ]
+    return {**data, "honeytokens": entries}, filled
+
+
+def load_persona(directory: Path, honeytoken_values: TokenSource | None = None) -> Persona:
+    """Load ``<directory>/persona.yaml`` and ``<directory>/files/``.
+
+    ``honeytoken_values`` gives the installation's honeytoken values (name -> kind in,
+    name -> value out; :func:`mirage.honeytokens.load_or_create`); without it the
+    placeholders get fresh throwaway values.
+    """
     directory = Path(directory)
     path = directory / PERSONA_FILE
     try:
@@ -661,7 +872,12 @@ def load_persona(directory: Path) -> Persona:
         raise PersonaError(f"{path}: 'outputs' comes from {OUTPUTS_DIR}/{OUTPUT_INDEX}")
     try:
         files = _read_files(directory / FILES_DIR)
+        data, files = _with_honeytokens(data, files, honeytoken_values, path)
         outputs = _read_outputs(directory / OUTPUTS_DIR)
+        # honeytokens are filled in files/ only: elsewhere a placeholder would ship raw
+        raw = repr(data) + "".join(o.text for o in outputs.values())  # not yaml comments
+        if honeytokens.PLACEHOLDER_MARK in raw:
+            raise PersonaError(f"{path}: honeytoken placeholders belong in {FILES_DIR}/ only")
         programs, packages = _read_programs(directory / PROGRAMS_FILE)
         if programs:
             data = _with_programs(data, programs)
@@ -673,9 +889,10 @@ def load_persona(directory: Path) -> Persona:
                 **data,
                 "services": _read_service_status(directory / OUTPUTS_DIR, data["services"]),
             }
-        return Persona.model_validate(
+        persona = Persona.model_validate(
             {**data, "files": files, "outputs": outputs, "packages": packages}
         )
+        return _with_datadir(persona)
     except ValidationError as exc:
         raise PersonaError(f"invalid persona {path}:\n{exc}") from exc
     except OSError as exc:

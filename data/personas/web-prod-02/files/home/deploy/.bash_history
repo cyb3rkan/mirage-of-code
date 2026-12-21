@@ -7,7 +7,7 @@ df -h
 free -m
 sudo apt update
 sudo apt upgrade
-mysql -u shopfront -p shopfront
+mysql -u shopfront -p'{{honeytoken:db_shopfront}}' shopfront
 cd /var/www/html
 ls -la
 sudo chown -R www-data:www-data /var/www/html

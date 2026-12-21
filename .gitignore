@@ -23,6 +23,8 @@ config.yaml
 data/host_keys/
 data/logs/
 data/raw/
+data/honeytokens.json
+data/honeytokens.json.tmp
 
 # Agent instruction copies for other tools (CLAUDE.md is the source)
 AGENTS.md

@@ -40,6 +40,9 @@ class EventId(StrEnum):
     LOG_TRUNCATED = "mirage.log.truncated"
     CONNECTION_DROPPED = "mirage.connection.dropped"  # MaxStartups / connection limit summary
     SYNTAX_UNSUPPORTED = "mirage.syntax.unsupported"  # valid bash mirage does not model
+    # A honeytoken was used (login, mysql, a command) or shown (docs/SPEC.md §11 M6).
+    HONEYTOKEN_TRIGGERED = "mirage.honeytoken.triggered"
+    HONEYTOKEN_READ = "mirage.honeytoken.read"
 
 
 class Route(StrEnum):

@@ -50,6 +50,8 @@ EVENT_TIERS: dict[str, Tier] = {
     EventId.COMMAND_INPUT: Tier.CRITICAL,
     EventId.FILE_DOWNLOAD: Tier.CRITICAL,
     EventId.IOC_DECODED: Tier.CRITICAL,
+    EventId.HONEYTOKEN_TRIGGERED: Tier.CRITICAL,
+    EventId.HONEYTOKEN_READ: Tier.CRITICAL,
     EventId.INPUT_RAW: Tier.RAW,
     EventId.CLIENT_SIZE: Tier.RAW,
 }

@@ -1,0 +1,93 @@
+"""Honeytokens in an input line (docs/SPEC.md §11 M6).
+
+Per input line, a token gives ``mirage.honeytoken.triggered`` events:
+- ``mysql``: a program that judged it (the mysql client), once per distinct answer
+  (``accepted``, ``user``): ``for u in root debian-sys-maint; do mysql -u $u ...``
+  logs the rejection and the success;
+- else at most one ``command``, in the expanded arguments of a command
+  (``curl -u x:$DB_PASSWORD`` after ``source .env``), or ``command_line``, in the typed
+  line only (an assignment, a comment, a here-string); not for a token the session
+  already used on an earlier line (the attacker's own ``echo $KEY``: nothing new);
+and one ``mirage.honeytoken.read`` when its value is in the line's output but the
+attacker did not type it and had not used it before (the attacker saw it:
+``cat .env``, ``grep PASS /var/www/html/.env``).
+"""
+
+from __future__ import annotations
+
+from mirage import honeytokens
+from mirage.engine.state import ShellState
+from mirage.engine.vfs import name_of
+from mirage.models import EventId
+
+MAX_ARGV_CHARS = 1 << 16  # expanded arguments searched per command
+MAX_USES_PER_LINE = 16  # distinct mysql answers logged per token and line
+
+
+def reset(state: ShellState) -> None:
+    state.honeytokens_noted.clear()
+    state.honeytokens_in_argv.clear()
+    state.honeytokens_known_before = frozenset(state.honeytokens_known)
+
+
+def note_used(
+    state: ShellState,
+    name: str,
+    how: str,
+    *,
+    accepted: bool | None = None,
+    user: str | None = None,
+    program: str | None = None,
+) -> None:
+    """Log a use of the token ``name``: once per input line and answer."""
+    user = user[:256] if user is not None else None
+    noted = state.honeytokens_noted.setdefault(name, set())
+    key = (how, accepted, user)
+    if key in noted or len(noted) >= MAX_USES_PER_LINE:
+        return
+    noted.add(key)
+    state.honeytokens_known.add(name)
+    fact = state.persona.honeytoken(name)
+    fields: dict[str, object] = {
+        "token": name,
+        "how": how,
+        "accepted": accepted,
+        "where": list(fact.where) if fact is not None else [],
+    }
+    if user is not None:
+        fields["user"] = user
+    if program is not None:
+        fields["program"] = program[:64]
+    state.emit(EventId.HONEYTOKEN_TRIGGERED, **fields)
+
+
+def scan_argv(state: ShellState, argv: list[str]) -> None:
+    """A command's expanded words: remembered until the end of the line (a program
+    that judges the token, like mysql, logs it as its own use first)."""
+    values = state.persona.token_values
+    if not values or not argv:
+        return
+    text = "\n".join(argv)[:MAX_ARGV_CHARS]
+    for name in honeytokens.find(text, values):
+        state.honeytokens_in_argv.setdefault(name, name_of(argv[0]))
+
+
+def finish_line(state: ShellState, line: str, output: str) -> None:
+    """End of an input line: the remaining uses, then what the output showed."""
+    values = state.persona.token_values
+    if not values:
+        return
+    before = state.honeytokens_known_before
+    typed = honeytokens.find(line, values)
+    for name, program in list(state.honeytokens_in_argv.items()):
+        if name not in state.honeytokens_noted and name not in before:
+            note_used(state, name, "command", program=program)
+    for name in typed:
+        if name not in state.honeytokens_noted and name not in before:
+            note_used(state, name, "command_line")
+    for name in honeytokens.find(output, values):
+        # what the attacker typed (in this line or before: `history`) teaches nothing
+        if name not in typed and name not in before:
+            fact = state.persona.honeytoken(name)
+            where = list(fact.where) if fact is not None else []
+            state.emit(EventId.HONEYTOKEN_READ, token=name, where=where)

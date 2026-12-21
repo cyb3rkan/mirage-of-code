@@ -11,14 +11,20 @@ from typing import Annotated
 
 import typer
 
-from mirage import __version__
+from mirage import __version__, honeytokens
 from mirage.analysis import report as report_view
-from mirage.analysis.features import MAX_SESSIONS, build_sessions, read_events
+from mirage.analysis.features import (
+    MAX_SESSIONS,
+    build_sessions,
+    honeytoken_sessions,
+    read_events,
+    token_index,
+)
 from mirage.config import ConfigError, MirageConfig, load_config
 from mirage.engine.llm import LLMService
 from mirage.engine.ollama import OllamaBackend
 from mirage.engine.router import Engine
-from mirage.persona.loader import PersonaError, load_persona
+from mirage.persona.loader import Persona, PersonaError, load_persona
 from mirage.render import SafeFormatter, escape_terminal
 from mirage.ssh.server import FingerprintError, Honeypot
 from mirage.storage.events import EventLog, LogLimits
@@ -84,8 +90,7 @@ def _setup_logging(level: str) -> None:
     logging.getLogger("httpx2").setLevel(logging.DEBUG if level == "DEBUG" else logging.WARNING)
 
 
-async def _serve(cfg: MirageConfig) -> None:
-    persona = load_persona(cfg.persona.path)
+async def _serve(cfg: MirageConfig, persona: Persona) -> None:
     llm = None
     if cfg.llm.enabled:
         llm = LLMService(OllamaBackend.from_config(cfg.llm), cfg.llm, persona)
@@ -127,7 +132,14 @@ def serve(
     """Run the SSH honeypot."""
     cfg = _load(config)
     try:
-        persona = load_persona(cfg.persona.path)
+        # the installation's honeytokens: made on the first start, then kept
+        # (--check reads the file if there is one and writes nothing)
+        persona = load_persona(
+            cfg.persona.path,
+            lambda wanted: honeytokens.load_or_create(
+                cfg.honeytokens.file, wanted, create=not check
+            ),
+        )
     except PersonaError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=2) from exc
@@ -139,7 +151,7 @@ def serve(
         return
     _setup_logging(cfg.logging.level)
     try:
-        asyncio.run(_serve(cfg))
+        asyncio.run(_serve(cfg, persona))
     except KeyboardInterrupt:
         typer.echo("stopped")
     except FingerprintError as exc:
@@ -174,20 +186,27 @@ def report(
     if list_ == (session_id is not None):
         typer.echo("error: give a session id or --list", err=True)
         raise typer.Exit(code=2)
-    try:
-        sessions = build_sessions(read_events(path), prefix=session_id or "")
-    except (OSError, EOFError, zlib.error) as exc:  # unreadable, a broken .gz
+    read_errors = (OSError, EOFError, zlib.error)  # unreadable, a broken .gz
+
+    def cannot_read(exc: Exception) -> typer.Exit:
         typer.echo(
             f"error: cannot read {escape_terminal(str(path))}: "
             f"{escape_terminal(str(exc), max_len=200)}",
             err=True,
         )
-        raise typer.Exit(code=2) from None
+        return typer.Exit(code=2)
+
+    try:
+        sessions = build_sessions(read_events(path), prefix=session_id or "")
+    except read_errors as exc:
+        raise cannot_read(exc) from None
     if len(sessions) >= MAX_SESSIONS:
         typer.echo(f"note: only the first {MAX_SESSIONS} sessions of the log were read", err=True)
     if list_:
         recent = sorted(sessions.values(), key=lambda s: s.start or 0.0, reverse=True)[:limit]
-        rows = report_view.list_rows(recent, cfg.analysis)
+        # honeytoken links over the whole log, not only the listed sessions
+        index = token_index(sessions.values())
+        rows = report_view.list_rows(recent, cfg.analysis, index)
         typer.echo(report_view.dumps(rows) if as_json else report_view.render_list(rows), nl=False)
         return
     assert session_id is not None  # noqa: S101 - checked above
@@ -198,7 +217,15 @@ def report(
         problem = "is ambiguous" if sessions else "not found"
         typer.echo(f"error: session {escape_terminal(session_id)} {problem}", err=True)
         raise typer.Exit(code=1)
+    linked = None
+    if match.honeytokens:
+        # the other sessions that read or used its tokens: a second, light pass over
+        # the whole log (the first one built only the sessions with this prefix)
+        try:
+            linked = token_index(honeytoken_sessions(read_events(path)))
+        except read_errors as exc:
+            raise cannot_read(exc) from None
     if as_json:
-        typer.echo(report_view.dumps(report_view.to_dict(match, cfg.analysis)))
+        typer.echo(report_view.dumps(report_view.to_dict(match, cfg.analysis, linked)))
     else:
-        typer.echo(report_view.render_text(match, cfg.analysis), nl=False)
+        typer.echo(report_view.render_text(match, cfg.analysis, linked), nl=False)

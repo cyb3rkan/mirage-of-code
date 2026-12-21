@@ -1,11 +1,14 @@
 <?php
-// Shop front configuration. Do not commit to git.
-define('DB_HOST', '127.0.0.1');
-define('DB_PORT', 3306);
-define('DB_NAME', 'shopfront');
-define('DB_USER', 'shopfront');
-define('DB_PASS', 'Sh0pfr0nt!2024');
+// Shop front configuration. Secrets live in .env (not in git).
+$env = parse_ini_file(__DIR__ . '/.env');
 
-define('APP_ENV', 'production');
-define('APP_DEBUG', false);
-define('SESSION_LIFETIME', 7200);
+define('DB_HOST', $env['DB_HOST']);
+define('DB_PORT', (int) $env['DB_PORT']);
+define('DB_NAME', $env['DB_DATABASE']);
+define('DB_USER', $env['DB_USERNAME']);
+define('DB_PASS', $env['DB_PASSWORD']);
+define('API_KEY', $env['API_KEY']);
+
+define('APP_ENV', $env['APP_ENV']);
+define('APP_DEBUG', filter_var($env['APP_DEBUG'], FILTER_VALIDATE_BOOLEAN));
+define('SESSION_LIFETIME', (int) $env['SESSION_LIFETIME']);

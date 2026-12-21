@@ -78,6 +78,11 @@ logging:
   event_log: data/logs/mirage.json
   level: INFO
 
+# Local honeytokens (docs/SPEC.md §11 M6): fake credentials in the persona's files.
+# Values are made on the first `mirage serve` and kept in this file (gitignored, 0600).
+honeytokens:
+  file: data/honeytokens.json
+
 analysis:
   # Offline classifier (`mirage report`, docs/SPEC.md §7). Equal weights by default;
   # thresholds are starting values (R1 calibrated on two CyberLab days, see SPEC).

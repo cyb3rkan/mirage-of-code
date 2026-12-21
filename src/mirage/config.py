@@ -194,6 +194,13 @@ class LimitsConfig(_Section):
         return self
 
 
+class HoneytokensConfig(_Section):
+    """Local honeytokens (docs/SPEC.md §11 M6): the persona declares them; their values
+    are made once per installation and kept here (gitignored, 0600 on POSIX)."""
+
+    file: Path = Path("data/honeytokens.json")
+
+
 class LoggingConfig(_Section):
     event_log: Path = Path("data/logs/mirage.json")
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
@@ -277,6 +284,7 @@ class MirageConfig(_Section):
     limits: LimitsConfig = LimitsConfig()
     logging: LoggingConfig = LoggingConfig()
     analysis: AnalysisConfig = AnalysisConfig()
+    honeytokens: HoneytokensConfig = HoneytokensConfig()
 
     def with_base_dir(self, base: Path) -> MirageConfig:
         """Return a copy whose relative paths are resolved against ``base``."""
@@ -303,6 +311,9 @@ class MirageConfig(_Section):
                 ),
                 "logging": self.logging.model_copy(
                     update={"event_log": resolve(self.logging.event_log)}
+                ),
+                "honeytokens": self.honeytokens.model_copy(
+                    update={"file": resolve(self.honeytokens.file)}
                 ),
             }
         )

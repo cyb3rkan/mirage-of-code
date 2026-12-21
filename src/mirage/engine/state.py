@@ -172,6 +172,15 @@ class ShellState:
     work: int = 0  # CPU-heavy steps of the input line (find), bounded
     events: list[tuple[str, dict[str, object]]] = field(default_factory=list)
     crontabs: dict[str, str] = field(default_factory=dict)  # user -> crontab text
+    # Honeytokens (mirage.engine.tokenwatch). Of the input line being run: the logged uses
+    # (token -> their (how, accepted, user)), those seen in expanded arguments
+    # (token -> program). Of the session: tokens used so far, and before this line.
+    honeytokens_noted: dict[str, set[tuple[str, bool | None, str | None]]] = field(
+        default_factory=dict
+    )
+    honeytokens_in_argv: dict[str, str] = field(default_factory=dict)
+    honeytokens_known: set[str] = field(default_factory=set)
+    honeytokens_known_before: frozenset[str] = frozenset()
     # The SSH session as ps/w/who see it.
     pid: int = 0  # the login shell
     login_time: float = 0.0

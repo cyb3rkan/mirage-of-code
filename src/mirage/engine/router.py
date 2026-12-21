@@ -42,9 +42,19 @@ from mirage.engine import (
     sortutils,
     testcmd,
     textutils,
+    tokenwatch,
 )
 from mirage.engine.expand import Expander
-from mirage.engine.handlers import Unhandled, motd, net, procs, services, sockets, system
+from mirage.engine.handlers import (
+    Unhandled,
+    motd,
+    mysql,
+    net,
+    procs,
+    services,
+    sockets,
+    system,
+)
 from mirage.engine.lexer import Incomplete, ShellSyntaxError, UnsupportedSyntax
 from mirage.engine.llm import LLMService, LLMSession, Request
 from mirage.engine.llmpolicy import LLMUse, llm_use
@@ -138,6 +148,7 @@ PROGRAMS: dict[str, tuple[Program, Route]] = {
     "ip": (net.ip, Route.HANDLER),
     "lsb_release": (system.lsb_release, Route.HANDLER),
     "lscpu": (system.lscpu, Route.HANDLER),
+    "mysql": (mysql.mysql, Route.HANDLER),
     "ps": (procs.ps, Route.HANDLER),
     "ss": (sockets.ss, Route.HANDLER),
     "systemctl": (services.systemctl, Route.HANDLER),
@@ -295,6 +306,7 @@ class EngineShell:
         self._cancelled: CommandResult | None = None
         self._pending_start = 1
         self._routes: list[Route] = []
+        self._line = ""  # the input line being run (honeytokens)
         self._sub_status: int | None = None  # status of the last $(...) of a command
         self._jobs = 0
         self._llm = engine.llm_session(ctx.connection)
@@ -341,6 +353,7 @@ class EngineShell:
         """
         state = self.state
         state.events.clear()
+        tokenwatch.reset(state)
         state.commands_run = 0
         state.work = 0
         self._routes = []
@@ -348,6 +361,7 @@ class EngineShell:
         out = Out(tty=state.mode == "interactive", sink=sink)
         state.terminal = sink
         text = line[: self.engine.max_input_length]
+        self._line = text
         pattern = injection.suspected(text)
         if pattern is not None:  # a classifier signal (docs/SPEC.md §5.4): only logged
             state.emit(EventId.INJECTION_SUSPECTED, input=text[:MAX_LOGGED_INPUT], pattern=pattern)
@@ -435,6 +449,9 @@ class EngineShell:
         state = self.state
         routes = self._routes
         route = next((r for r in _ROUTE_PRIORITY if r in routes), routes[-1] if routes else None)
+        output = "".join(text for fd, text in out.chunks if fd in (STDOUT, STDERR))
+        tokenwatch.finish_line(state, self._line, output)
+        self._line = ""
         events = tuple(state.events)
         state.events.clear()
         return CommandResult(
@@ -726,6 +743,7 @@ class EngineShell:
         """Run one expanded command: shell builtin, else a program from $PATH."""
         state = self.state
         name, args = argv[0], argv[1:]
+        tokenwatch.scan_argv(state, argv)
         special = self._special_builtin(name)
         if special is not None:
             self._routes.append(Route.BUILTIN)
