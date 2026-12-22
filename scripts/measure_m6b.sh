@@ -10,9 +10,11 @@
 # sudo's cached authentication.
 #
 #   scp scripts/measure_m6b.sh ubuntu@10.40.40.10:measure_m6b.sh
-#   ssh -t ubuntu@10.40.40.10 'bash ~/measure_m6b.sh'        # -> ~/m6b-measure.tar.gz
-#   scp ubuntu@10.40.40.10:m6b-measure.tar.gz data/raw/
-#   ssh ubuntu@10.40.40.10 'rm -rf ~/m6b-measure ~/m6b-measure.tar.gz ~/measure_m6b.sh'
+#   ssh -t ubuntu@10.40.40.10 'bash ~/measure_m6b.sh'        # -> ~/m6b-measure-2.tar.gz
+#   scp ubuntu@10.40.40.10:m6b-measure-2.tar.gz data/raw/
+#   ssh ubuntu@10.40.40.10 'rm -rf ~/m6b-measure ~/m6b-measure*.tar.gz ~/measure_m6b.sh'
+#
+# An archive that is already there is never overwritten: the script stops instead.
 #
 # The archive holds unmasked data of the reference VM (IPv4 addresses in env outputs are
 # replaced by <ip>): it stays in data/raw/ (gitignored).
@@ -23,8 +25,12 @@ set -u
 umask 077
 export LC_ALL=C.UTF-8 COLUMNS=80
 OUT="$HOME/m6b-measure"
-ARCHIVE="$HOME/m6b-measure.tar.gz"
-rm -rf "$OUT" "$ARCHIVE" || exit 1
+ARCHIVE="$HOME/m6b-measure-2.tar.gz"
+if [ -e "$ARCHIVE" ]; then
+  echo "$ARCHIVE is already there: copy it away and remove it first" >&2
+  exit 1
+fi
+rm -rf "$OUT" || exit 1
 mkdir -m 700 "$OUT" && mkdir "$OUT/cmd" "$OUT/pty" || exit 1
 MANIFEST="$OUT/manifest.tsv"
 printf 'name\tstatus\tcommand\n' > "$MANIFEST"
@@ -128,7 +134,10 @@ PY
 spec() {
   printf '%s' "$2" > "$OUT/pty/$1.json"
   sudo timeout 120 python3 -I "$OUT/ptydrive.py" "$OUT/pty/$1.json" "$OUT/pty/$1.jsonl"
-  printf '%s\t%s\t%s\n' "pty_$1" "$?" "$2" >> "$MANIFEST"
+  local status=$?
+  # root wrote the recording (0600 under umask 077): give it back for tar
+  sudo chown "$(id -u):$(id -g)" "$OUT/pty/$1.jsonl"
+  printf '%s\t%s\t%s\n' "pty_$1" "$status" "$2" >> "$MANIFEST"
 }
 
 # the monitor: banner, results, Query OK, Empty set, an error (bell), continuation prompts,
@@ -166,5 +175,9 @@ spec mysql_q_noauto '{"argv": ["mysql", "-A", "mysql"], "steps": [{"wait": 1.5},
 spec nobody_sudo '{"argv": ["runuser", "-u", "nobody", "--", "sudo", "id"], "steps": [{"wait": 3.0}, {"send": "\u0003", "wait": 1.0}]}'
 
 sudo -k
-tar -C "$HOME" -czf "$ARCHIVE" m6b-measure
+if ! tar -C "$HOME" -czf "$ARCHIVE" m6b-measure; then
+  rm -f "$ARCHIVE"  # incomplete: a rerun may write it again
+  echo "tar failed: no archive written" >&2
+  exit 1
+fi
 echo "done: $ARCHIVE ($(wc -l < "$MANIFEST") lines in the manifest)"
