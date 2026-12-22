@@ -206,6 +206,7 @@ class MirageServer(asyncssh.SSHServer):
         self.logger = logger
         self.info: SessionInfo | None = None
         self.username: str | None = None
+        self.password: str | None = None  # the accepted one: sudo asks for it again
         self._conn: asyncssh.SSHServerConnection | None = None
         self._accepted = False
         self._preauth = False
@@ -396,7 +397,7 @@ class MirageServer(asyncssh.SSHServer):
             and (username != "root" or root_password_ok)
             and self.honeypot.policy.check(self.info.src_ip, username, password)
         ):
-            self.username = username
+            self.username, self.password = username, password
             self._end_preauth()  # no longer counts against MaxStartups
             await self.emit(EventId.LOGIN_SUCCESS, username=username, password=password)
             return True

@@ -1,4 +1,4 @@
-"""mysql, the MySQL client (docs/SPEC.md §11 M6): logins and a few recon queries.
+r"""mysql, the MySQL client (docs/SPEC.md §11 M6): logins and a few recon queries.
 
 The persona's ``mysql`` section is the server. Its accounts decide who gets in: Ubuntu's
 root by auth_socket (the Unix root, no password), debian-sys-maint with the debian.cnf
@@ -9,25 +9,39 @@ Statements come from ``-e`` or stdin (batch mode). A handful of recon queries ge
 persona's answers; any other statement gets what a real server prints in batch mode:
 nothing for one it accepts (DDL and DML print nothing; a query we do not model gives an
 empty result), an error for what the account may not do or for what is not SQL. Never
-the LLM (an interpreter: docs/SPEC.md §5.4). The ``mysql>`` prompt and ``-p`` without a
-value need terminal input (M6b): not answered here.
+the LLM (an interpreter: docs/SPEC.md §5.4).
+
+With a terminal (M6b), ``-p`` without a value asks "Enter password: " (echo off, Ctrl+C
+ignored, as measured on ref-ubuntu) and no statements start the ``mysql>`` monitor: a
+banner, results as tables with "N rows in set", "Query OK", "Database changed", errors
+with a bell, "Bye" on exit, quit, \q or Ctrl+D. Each line typed there is logged
+(mirage.program.input). Texts from MySQL 8.4 knowledge (no account on ref to measure).
 """
 
 from __future__ import annotations
 
+import random
 import re
 from dataclasses import dataclass, field
 
 from mirage import honeytokens
 from mirage.engine import tokenwatch
-from mirage.engine.handlers import Unhandled
+from mirage.engine.handlers import Unhandled, mysql_schema
 from mirage.engine.state import Out, ShellState
+from mirage.engine.tty import read_line
 from mirage.engine.vfs import FSError, SessionFS, normalize
+from mirage.models import EventId, ReadRequest
 from mirage.persona.loader import MysqlAccount, MysqlFacts
 
 MAX_STATEMENTS = 200
 MAX_SQL_CHARS = 64 * 1024  # SQL read from -e or stdin; the rest is ignored
 WARNING = "mysql: [Warning] Using a password on the command line interface can be insecure.\n"
+PASSWORD_PROMPT = "Enter password: "  # noqa: S105 - the prompt text
+MAX_LOGGED_INPUT = 4096
+MAX_LOGGED_LINES = 1000  # mysql> lines logged per connection (it keeps running)
+MAX_BUFFER_CHARS = 64 * 1024  # a statement typed over several lines
+BELL = "\a"  # mysql rings after an error at the terminal (--no-beep: not modelled)
+COPYRIGHT = "Copyright (c) 2000, 2026, Oracle and/or its affiliates."
 _LOCAL = ("localhost", "127.0.0.1", "::1")
 _SYSTEM_DATABASES = ("information_schema", "performance_schema")  # every account sees them
 
@@ -266,6 +280,23 @@ def _login(state: ShellState, facts: MysqlFacts, opts: _Options) -> tuple[_Sessi
 def _statements(text: str) -> list[tuple[str, bool, int, bool]]:
     """(statement, vertical (\\G), line it starts on, quotes closed): split at ;, \\g and
     \\G outside quotes and comments."""
+    found, rest, quote, _ = _scan(text)
+    statement = rest.strip()
+    if statement and len(found) < MAX_STATEMENTS:
+        # an unclosed quote: the server gets the statement and answers a syntax error
+        found.append((statement, False, _first_line(text, rest), quote is None))
+    return found
+
+
+def _first_line(text: str, rest: str) -> int:
+    before = text[: len(text) - len(rest)] if rest else text
+    lead = len(rest) - len(rest.lstrip())
+    return before.count("\n") + rest[:lead].count("\n") + 1
+
+
+def _scan(text: str) -> tuple[list[tuple[str, bool, int, bool]], str, str | None, bool]:
+    """The terminated statements, the text after the last one, the quote it is in and
+    whether it is in a /* comment."""
     found: list[tuple[str, bool, int, bool]] = []
     current: list[str] = []
     quote: str | None = None
@@ -273,6 +304,8 @@ def _statements(text: str) -> list[tuple[str, bool, int, bool]]:
     started = False  # a non-space character since the last terminator
     text = text[:MAX_SQL_CHARS]
     i = 0
+    tail = 0  # where the text after the last terminator starts
+    in_comment = False
     while i < len(text) and len(found) < MAX_STATEMENTS:
         ch = text[i]
         if quote is not None:
@@ -294,6 +327,7 @@ def _statements(text: str) -> list[tuple[str, bool, int, bool]]:
             continue
         elif text.startswith("/*", i):
             end = text.find("*/", i + 2)
+            in_comment = end < 0
             i = len(text) if end < 0 else end + 2
             continue
         elif ch == ";" or text.startswith(("\\G", "\\g"), i):
@@ -302,6 +336,7 @@ def _statements(text: str) -> list[tuple[str, bool, int, bool]]:
                 found.append((statement, text.startswith("\\G", i), start, True))
             current, started = [], False
             i += 1 if ch == ";" else 2
+            tail = i
             continue
         else:
             if not started and not ch.isspace():
@@ -310,11 +345,7 @@ def _statements(text: str) -> list[tuple[str, bool, int, bool]]:
         if ch == "\n":
             line += 1
         i += 1
-    statement = "".join(current).strip()
-    if statement and len(found) < MAX_STATEMENTS:
-        # an unclosed quote: the server gets the statement and answers a syntax error
-        found.append((statement, False, start, quote is None))
-    return found
+    return found, text[tail:] if len(found) < MAX_STATEMENTS else "", quote, in_comment
 
 
 _KEYWORDS = frozenset(
@@ -385,6 +416,11 @@ def _execute(state: ShellState, s: _Session, statement: str) -> _Result | str | 
         tables = s.facts.databases.get(database) or ()
         return _Result([f"Tables_in_{database}"], [[t] for t in tables])
     if low.startswith("select "):
+        schema = mysql_schema.answer(s.facts, s.visible(), s.database, norm)
+        if isinstance(schema, tuple):
+            return _Result(*schema)
+        if schema is not None:
+            return schema
         expression = norm[7:].strip()
         value = _function(state, s, expression.lower())
         if value is not None:
@@ -577,7 +613,7 @@ def _format(result: _Result, style: str, header: bool) -> str:
 # --- the program -------------------------------------------------------------------------
 
 
-def mysql(state: ShellState, args: list[str], out: Out) -> int:
+async def mysql(state: ShellState, args: list[str], out: Out) -> int:
     facts = state.persona.mysql
     if facts is None:
         raise Unhandled
@@ -593,8 +629,17 @@ def mysql(state: ShellState, args: list[str], out: Out) -> int:
         return 1
     if opts.password is None and not opts.password_prompt:
         opts.password = state.env.get("MYSQL_PWD") or None
+    typed: str | None = None
     if opts.password_prompt:
-        raise Unhandled  # "Enter password: " reads the terminal (M6b)
+        if state.reader is None or state.mode != "interactive":
+            raise Unhandled  # no terminal to ask on
+        # ref-ubuntu: echo off, Ctrl+C ignored; Ctrl+D leaves the error on the prompt's line
+        request = ReadRequest("hidden", interrupt="ignore")
+        got = await read_line(state, out, PASSWORD_PROMPT, request)
+        if got.end == "line":
+            out.err("\n")
+            typed = got.text
+        opts.password = typed or None  # an empty password is no password
     statements = opts.execute if opts.execute is not None else out.stdin
     if statements is None and state.mode != "interactive":
         statements = ""  # exec without a PTY: stdin is the channel, at its end
@@ -602,8 +647,20 @@ def mysql(state: ShellState, args: list[str], out: Out) -> int:
         out.err(WARNING)
     session, error = _login(state, facts, opts)
     _note(state, opts, session)
+    if typed is not None:
+        state.emit(
+            EventId.PROMPT_PASSWORD,
+            program="mysql",
+            user=(opts.user if opts.user is not None else state.user.name)[:256],
+            password=typed[:256],
+            accepted=session is not None,
+            attempt=1,
+        )
+    monitor = statements is None and state.reader is not None
     if session is None:
         out.err(error + "\n")
+        if monitor:
+            out.out(BELL)
         return 1
     if opts.database is not None:
         error = session.access(opts.database)
@@ -612,7 +669,9 @@ def mysql(state: ShellState, args: list[str], out: Out) -> int:
             return 1
         session.database = opts.database
     if statements is None:
-        raise Unhandled  # the mysql> prompt (M6b)
+        if not monitor:
+            raise Unhandled  # no terminal for the mysql> prompt
+        return await _monitor(state, session, opts, out)
     return _run(state, session, statements, opts, out)
 
 
@@ -650,3 +709,121 @@ def _run(state: ShellState, session: _Session, text: str, opts: _Options, out: O
         elif result is not None:
             out.out(_format(result, "vertical" if vertical else style, header))
     return status
+
+
+# --- the mysql> monitor ----------------------------------------------------------------------
+
+_SELECT_LIKE = frozenset({"select", "show", "describe", "desc", "explain", "table", "with"})
+_CONTINUATION = {"'": "    '> ", '"': '    "> ', "`": "    `> "}
+
+
+def _banner(state: ShellState, s: _Session, opts: _Options) -> str:
+    state.mysql_connection = (
+        state.mysql_connection + 1
+        if state.mysql_connection
+        else (
+            random.randint(9, 60)  # noqa: S311 - a connection id, not a secret
+        )
+    )
+    lines = []
+    if s.database is not None and s.facts.databases.get(s.database) and "A" not in opts.flags:
+        lines += [_REHASH, ""]
+    lines += [
+        "Welcome to the MySQL monitor.  Commands end with ; or \\g.",
+        f"Your MySQL connection id is {state.mysql_connection}",
+        f"Server version: {s.facts.version} (Ubuntu)",
+        "",
+        COPYRIGHT,
+        "",
+        "Oracle is a registered trademark of Oracle Corporation and/or its",
+        "affiliates. Other names may be trademarks of their respective",
+        "owners.",
+        "",
+        "Type 'help;' or '\\h' for help. Type '\\c' to clear the current input statement.",
+        "",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+_REHASH = (
+    "Reading table information for completion of table and column names\n"
+    "You can turn off this feature to get a quicker startup with -A"
+)
+
+
+def _rows(count: int) -> str:
+    return f"{count} row{'' if count == 1 else 's'} in set (0.00 sec)\n\n"
+
+
+def _answer(
+    state: ShellState, s: _Session, statement: str, vertical: bool, out: Out, opts: _Options
+) -> None:
+    result = _execute(state, s, statement)
+    word = " ".join(statement.split()).lower().split(" ", 1)[0]
+    if isinstance(result, str):
+        out.err(result + "\n")
+        out.out(BELL)
+    elif result is not None and result.rows:
+        out.out(_format(result, "vertical" if vertical else "table", True))
+        out.out(_rows(len(result.rows)))
+    elif result is not None or word in _SELECT_LIKE:
+        out.out("Empty set (0.00 sec)\n\n")
+    elif word == "use":
+        if s.facts.databases.get(s.database or "") and "A" not in opts.flags:
+            out.out(_REHASH + "\n\n")
+        out.out("Database changed\n")
+    else:
+        out.out("Query OK, 0 rows affected (0.00 sec)\n\n")
+
+
+def _client_command(line: str) -> str | None:
+    """mysql's own commands, first on a line: exit/quit/\\q, \\c (clear)."""
+    word = line.strip().rstrip(";").strip().lower()
+    if word in ("exit", "quit", "\\q"):
+        return "quit"
+    if line.rstrip().endswith("\\c"):
+        return "clear"
+    return None
+
+
+async def _monitor(state: ShellState, s: _Session, opts: _Options, out: Out) -> int:
+    """The mysql> prompt: statements read line by line until exit, quit, \\q or Ctrl+D."""
+    out.out(_banner(state, s, opts))
+    buffer = ""
+    logged = 0
+    while True:
+        _, _, quote, in_comment = _scan(buffer)
+        if not buffer.strip():
+            prompt = "mysql> "
+        elif quote is not None:
+            prompt = _CONTINUATION[quote]
+        else:
+            prompt = "   /*> " if in_comment else "    -> "
+        got = await read_line(state, out, prompt, ReadRequest("line"))
+        if got.end in ("eof", "timeout"):
+            out.out("Bye\n")
+            return 0
+        if got.end == "interrupt":  # mysql 8.4: ^C (the tty) clears the statement
+            out.out("\n")
+            buffer = ""
+            continue
+        line = got.text
+        if logged < MAX_LOGGED_LINES and line.strip():
+            logged += 1
+            state.emit(EventId.PROGRAM_INPUT, program="mysql", input=line[:MAX_LOGGED_INPUT])
+            tokenwatch.scan_argv(state, ["mysql", line])
+        command = _client_command(line) if quote is None and not in_comment else None
+        if command == "quit" and not buffer.strip():
+            out.out("Bye\n")
+            return 0
+        if command == "clear":
+            buffer = ""
+            continue
+        buffer = (buffer + "\n" + line if buffer else line)[:MAX_BUFFER_CHARS]
+        found, rest, _, _ = _scan(buffer)
+        for statement, vertical, _, _ in found:
+            if statement.lower() in ("exit", "quit", "\\q"):
+                out.out("Bye\n")
+                return 0
+            _answer(state, s, statement, vertical, out, opts)
+        buffer = rest if rest.strip() else ""

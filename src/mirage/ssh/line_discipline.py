@@ -117,12 +117,33 @@ class LineDiscipline:
     def buffer(self) -> str:
         return "".join(self._buf)
 
+    @property
+    def last_cr(self) -> bool:
+        """The last key was a CR: an LF right after it is the same Enter (CR LF).
+        Shared with a program that read the line in between (sudo's password)."""
+        return self._last_cr
+
+    @last_cr.setter
+    def last_cr(self, value: bool) -> None:
+        self._last_cr = value
+
     def reset(self) -> None:
         self._buf.clear()
         self._pasted = False
         self._region = False
 
     def feed(self, text: str) -> tuple[list[Action], ChunkStats]:
+        actions, stats, _ = self._feed(text, stop=False)
+        return actions, stats
+
+    def feed_line(self, text: str) -> tuple[list[Action], ChunkStats, str]:
+        """Like ``feed``, but stop after the first complete line: the keys after it
+        come back unread, for what that line runs (sudo reads its password from the
+        same tty buffer) or for the next prompt. ``stats`` counts the consumed keys
+        only (``chars`` is the whole text)."""
+        return self._feed(text, stop=True)
+
+    def _feed(self, text: str, *, stop: bool) -> tuple[list[Action], ChunkStats, str]:
         out = _Output()
         stats = ChunkStats(chars=len(text))
         cut = text.rfind("\x03")
@@ -130,11 +151,11 @@ class LineDiscipline:
             # The tty driver flushes unread input when ^C arrives (ISIG): keystrokes
             # that came in the same chunk before ^C never reach readline (seen on
             # ref-ubuntu: "sleep 5^C" shows only ^C). Count them, don't echo them.
-            self._count_only(text[:cut], stats)
+            self.count_keys(text[:cut], stats)
             self._esc = ""
             self._in_paste = False
             text = text[cut:]
-        for ch in text:
+        for i, ch in enumerate(text):
             if self._esc:
                 self._escape(ch, out, stats)
             elif ch == "\x1b":
@@ -145,11 +166,14 @@ class LineDiscipline:
                 self._key(ch, out, stats)
             if ch != "\r":
                 self._last_cr = False
+            if stop and out.actions and isinstance(out.actions[-1], Line):
+                return out.actions, stats, text[i + 1 :]
         out.flush()
-        return out.actions, stats
+        return out.actions, stats, ""
 
     @staticmethod
-    def _count_only(text: str, stats: ChunkStats) -> None:
+    def count_keys(text: str, stats: ChunkStats) -> None:
+        """Count keys that are not edited (flushed by ^C, or left for a program)."""
         stats.backspaces += sum(text.count(c) for c in "\x7f\x08")
         stats.tabs += text.count("\t")
         stats.arrows += sum(text.count(s) for s in ("\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"))

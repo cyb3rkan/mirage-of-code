@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from mirage.engine.vfs import SessionFS
-from mirage.models import DELAY, STDERR, STDOUT, Sink
+from mirage.models import DELAY, STDERR, STDOUT, Reader, Sink
 from mirage.persona.loader import Persona, User
 
 Mode = Literal["interactive", "login", "exec"]
@@ -91,6 +91,19 @@ class Out:
             self._sent += 1
             await self.sink(fd, text)
 
+    def release(self) -> None:
+        """A program that reads the terminal (mysql>) may print without end: what
+        already reached the terminal is let go, so MAX_OUTPUT_CHARS bounds what is
+        held, not the whole session (its text is no longer in the result)."""
+        node: Out | None = self
+        while node is not None:
+            if node._size > MAX_OUTPUT_CHARS // 2 and node._sent:
+                gone = node.chunks[: node._sent]
+                node._size -= sum(len(t) for fd, t in gone if fd != DELAY)
+                del node.chunks[: node._sent]
+                node._sent = 0
+            node = node.parent
+
     def drop_unsent(self) -> None:
         """Ctrl+C: what never reached the terminal is not part of the result."""
         del self.chunks[self._sent :]
@@ -168,6 +181,8 @@ class ShellState:
     command_string: bool = False  # bash -c "...": syntax errors say "-c: line N"
     stdout_tty: bool = False  # stdout of the current command is the terminal
     depth: int = 0  # nesting of $(...), bash -c, | sh
+    forks: int = 0  # subshells around the command: ( ), $( ), a pipeline stage, bash -c
+    script_depth: int = 0  # nesting of shells running a script (bash -c, | sh)
     commands_run: int = 0  # per input line, bounded
     work: int = 0  # CPU-heavy steps of the input line (find), bounded
     events: list[tuple[str, dict[str, object]]] = field(default_factory=list)
@@ -199,10 +214,24 @@ class ShellState:
     # the current command is buffered (pipe, $(...)): a slow command watches it for
     # Ctrl+C (models.WATCH).
     terminal: Sink | None = None
+    # Reads a line from the terminal for a running program (password prompts,
+    # mysql>); None without one (exec, tests): the program sees no terminal input.
+    reader: Reader | None = None
+    # The password the SSH login was accepted with: the account's own password,
+    # which sudo asks for (docs/SPEC.md §11 M6b). Never logged or shown.
+    login_password: str | None = field(default=None, repr=False)
+    login_user: str = ""
+    mysql_connection: int = 0  # the last mysql> connection id shown
+    sudo_until: float = 0.0  # sudo's cached authentication (timestamp_timeout)
+    # Shells started from the terminal on top of the login shell (sudo -i, su): what
+    # to restore on exit (mirage.engine.identity). ``top_shell``: how the shell at the
+    # top names itself ("-bash" login shell, "bash" a nested interactive one).
+    frames: list[object] = field(default_factory=list)
+    top_shell: str = "-bash"
 
     @property
     def interactive(self) -> bool:
-        return self.mode == "interactive" and self.shell_name == "-bash"
+        return self.mode == "interactive" and self.script_depth == 0
 
     @property
     def tty(self) -> bool:
@@ -267,14 +296,14 @@ class ShellState:
         "-bash: line N: ", exec (bash -c) "bash: line N: ".
         """
         if self.interactive:
-            return "-bash: "
+            return f"{self.top_shell}: "
         if self.dialect == "dash":
             return f"sh: {self.line_no}: "
         return f"{self.shell_name}: line {self.line_no}: "
 
     def syntax_prefix(self, line: int) -> str:
         if self.interactive:
-            return "-bash: "
+            return f"{self.top_shell}: "
         if self.dialect == "dash":
             return f"sh: {line}: "
         c = "-c: " if self.command_string else ""

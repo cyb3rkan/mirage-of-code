@@ -425,6 +425,29 @@ class HoneytokenFact(_Model):
         return value
 
 
+class SudoFacts(_Model):
+    """sudo as installed (ref-ubuntu 26.04: sudo-rs 0.2.13, measured, docs/SPEC.md §11
+    M6b). Who may use it: the members of ``group`` (Ubuntu's ``%sudo ALL=(ALL:ALL)
+    ALL``) and root; the password is the user's own."""
+
+    version: str = "sudo-rs 0.2.13-0ubuntu1.3"  # sudo -V
+    group: str = "sudo"
+    secure_path: str  # Defaults secure_path: the PATH of the command sudo runs
+    tries: int = Field(default=3, ge=1, le=10)  # passwd_tries
+    timeout: float = Field(default=300.0, gt=0)  # passwd_timeout: "sudo: timed out"
+    fail_delay: tuple[float, float] = (1.7, 2.7)  # seconds after a wrong password
+    cache: float = Field(default=900.0, ge=0)  # timestamp_timeout: no prompt again
+    sudoers_mtime: datetime | None = None  # /etc/sudoers (made from these facts)
+
+
+class SuFacts(_Model):
+    """su (util-linux, measured on ref-ubuntu): a wrong password fails after
+    ``fail_delay``; Ctrl+D (no password) after ``eof_delay``; no prompt timeout."""
+
+    fail_delay: tuple[float, float] = (2.7, 3.0)
+    eof_delay: float = 1.0
+
+
 class MysqlAccount(_Model):
     """A MySQL account and the real server's answer to it (docs/SPEC.md §11 M6)."""
 
@@ -522,6 +545,8 @@ class Persona(_Model):
     llm: LLMPrompt = Field(default_factory=LLMPrompt)
     honeytokens: tuple[HoneytokenFact, ...] = ()
     mysql: MysqlFacts | None = None
+    sudo: SudoFacts | None = None
+    su: SuFacts = SuFacts()
 
     @field_validator("hostname")
     @classmethod
@@ -537,6 +562,8 @@ class Persona(_Model):
             raise ValueError("user names and uids must be unique")
         if "root" not in names:
             raise ValueError("a root user is required")
+        if self.sudo is not None and self.sudo.group not in {g.name for g in self.groups}:
+            raise ValueError(f"sudo.group {self.sudo.group!r} is not a group")
         gids = {g.gid for g in self.groups}
         if len(gids) != len(self.groups) or len({g.name for g in self.groups}) != len(gids):
             raise ValueError("group names and gids must be unique")
@@ -751,6 +778,124 @@ def _read_service_status(root: Path, services: object) -> object:
 TokenSource = Callable[[Mapping[str, str]], Mapping[str, str]]
 
 
+SUDOERS_PATH = "/etc/sudoers"
+SUDOERS_DIR = "/etc/sudoers.d"
+# Ubuntu's /etc/sudoers (package sudo; sudo-rs reads the same file). From knowledge, to be
+# checked with scripts/measure_m6b.sh; the secure_path and the group come from the persona.
+_SUDOERS = """\
+#
+# This file MUST be edited with the 'visudo' command as root.
+#
+# Please consider adding local content in /etc/sudoers.d/ instead of
+# directly modifying this file.
+#
+# See the man page for details on how to write a sudoers file.
+#
+Defaults\tenv_reset
+Defaults\tmail_badpass
+Defaults\tsecure_path="{secure_path}"
+
+# This fixes CVE-2005-4890 and possibly breaks some versions of kdesu
+# (#1011624, https://bugs.kali.org/view.php?id=6259)
+Defaults\tuse_pty
+
+# This preserves proxy settings from user environments of root
+# equivalent users (group sudo)
+#Defaults:%sudo env_keep += "http_proxy https_proxy ftp_proxy all_proxy no_proxy"
+
+# This allows running arbitrary commands, but so does ALL, and it means
+# different sudoers have their choice of editor respected.
+#Defaults:%sudo env_keep += "EDITOR"
+
+# Completely harmless preservation of a user preference.
+#Defaults:%sudo env_keep += "GREP_COLOR"
+
+# While you shouldn't normally run git as root, you need to with etckeeper
+#Defaults:%sudo env_keep += "GIT_AUTHOR_* GIT_COMMITTER_*"
+
+# Per-user preferences; root won't have sensible values for them.
+#Defaults:%sudo env_keep += "EMAIL DEBEMAIL DEBFULLNAME"
+
+# "sudo scp" or "sudo rsync" should be able to use your SSH agent.
+#Defaults:%sudo env_keep += "SSH_AGENT_PID SSH_AUTH_SOCK"
+
+# Ditto for GPG agent
+#Defaults:%sudo env_keep += "GPG_AGENT_INFO"
+
+# Host alias specification
+
+# User alias specification
+
+# Cmnd alias specification
+
+# User privilege specification
+root\tALL=(ALL:ALL) ALL
+
+# Members of the admin group may gain root privileges
+%admin ALL=(ALL) ALL
+
+# Allow members of group {group} to execute any command
+%{group}\tALL=(ALL:ALL) ALL
+
+# See sudoers(5) for more information on "@include" directives:
+
+@includedir /etc/sudoers.d
+"""
+_SUDOERS_README = """\
+#
+# The default /etc/sudoers file created on installation of the
+# sudo  package now includes the directive:
+#
+# \t@includedir /etc/sudoers.d
+#
+# This will cause sudo to read and parse any files in the /etc/sudoers.d
+# directory that do not end in '~' or contain a '.' character.
+#
+# Note that there must be at least one file in the sudoers.d directory (this
+# one will do).
+#
+# Note also, that because sudoers contents can vary widely, no attempt is
+# made to add this directive to existing sudoers files on upgrade.  Feel free
+# to add the above directive to the end of your /etc/sudoers file to enable
+# this functionality for existing installations if you wish! Sudo
+# versions older than the one in Debian 1.7.2p1-1 do not support this, but
+# there are no Debian releases with them.
+#
+# Finally, please note that using the visudo command is the recommended way
+# to update sudoers content, since it protects against many failure modes.
+# See the man page for visudo and sudoers for more information.
+#
+"""
+
+
+def _with_sudoers(persona: Persona) -> Persona:
+    """/etc/sudoers and /etc/sudoers.d from the sudo facts (who may sudo, secure_path),
+    so ``sudo cat /etc/sudoers`` agrees with ``sudo -l`` and with what sudo does."""
+    facts = persona.sudo
+    if facts is None:
+        return persona
+    declared = {e.path for e in persona.filesystem.entries}
+    twice = sorted(declared & {SUDOERS_PATH, SUDOERS_DIR, f"{SUDOERS_DIR}/README"})
+    if twice or SUDOERS_PATH in persona.files:
+        raise PersonaError(f"sudo: {', '.join(twice) or SUDOERS_PATH} comes from the sudo section")
+    when = facts.sudoers_mtime
+    entries = (
+        FsEntry(path=SUDOERS_PATH, type="file", mode="0440", mtime=when),
+        FsEntry(path=SUDOERS_DIR, mode="0750", mtime=when),
+        FsEntry(path=f"{SUDOERS_DIR}/README", type="file", mode="0440", mtime=when),
+    )
+    text = _SUDOERS.format(secure_path=facts.secure_path, group=facts.group)
+    files = {
+        **persona.files,
+        SUDOERS_PATH: text.encode("utf-8"),
+        f"{SUDOERS_DIR}/README": _SUDOERS_README.encode("utf-8"),
+    }
+    filesystem = persona.filesystem.model_copy(
+        update={"entries": (*persona.filesystem.entries, *entries)}
+    )
+    return persona.model_copy(update={"filesystem": filesystem, "files": files})
+
+
 def _with_datadir(persona: Persona) -> Persona:
     """Add the MySQL data directory's contents (MysqlDatadir) to the file system."""
     facts = persona.mysql
@@ -892,7 +1037,7 @@ def load_persona(directory: Path, honeytoken_values: TokenSource | None = None) 
         persona = Persona.model_validate(
             {**data, "files": files, "outputs": outputs, "packages": packages}
         )
-        return _with_datadir(persona)
+        return _with_sudoers(_with_datadir(persona))
     except ValidationError as exc:
         raise PersonaError(f"invalid persona {path}:\n{exc}") from exc
     except OSError as exc:

@@ -34,8 +34,10 @@ from mirage.engine import (
     clap,
     findutils,
     fsutils,
+    identity,
     injection,
     llmstate,
+    privilege,
     programs,
     prompt,
     prompts,
@@ -76,6 +78,7 @@ from mirage.models import (
     CommandResult,
     EventId,
     Interrupted,
+    Reader,
     Route,
     ShellContext,
     Sink,
@@ -317,6 +320,7 @@ class EngineShell:
         state.client_port = ctx.src_port
         state.tty_name = "pts/0" if ctx.term is not None else None
         state.boot_id = engine.boot_id
+        state.login_user, state.login_password = user.name, ctx.password
         fs.dynamic = self._dynamic_file
 
     # --- Shell protocol (mirage.ssh.commands) ----------------------------------------
@@ -338,10 +342,19 @@ class EngineShell:
         self._pending.clear()
         self.state.last_status = 130
 
+    def leave(self) -> str | None:
+        """Ctrl+D in a nested shell (sudo -i, su): back to the shell below."""
+        if not self.state.frames:
+            return None
+        self._pending.clear()
+        return identity.pop(self.state)
+
     def resize(self, width: int, height: int) -> None:
         self.state.width, self.state.height = width, height
 
-    async def run(self, line: str, sink: Sink | None = None) -> CommandResult:
+    async def run(
+        self, line: str, sink: Sink | None = None, reader: Reader | None = None
+    ) -> CommandResult:
         """Run one input line: a typed/pasted line (PTY), a stdin line, or an exec command.
 
         Commands run one after the other. With a ``sink`` (the SSH session) each
@@ -360,6 +373,7 @@ class EngineShell:
         self._ps0_sent = False
         out = Out(tty=state.mode == "interactive", sink=sink)
         state.terminal = sink
+        state.reader = reader
         text = line[: self.engine.max_input_length]
         self._line = text
         pattern = injection.suspected(text)
@@ -368,6 +382,7 @@ class EngineShell:
         end_status: int | None = None
         end_signal: str | None = None
         interrupted = False
+        interrupt_echo = True
         self._cancelled = None
         try:
             if state.mode == "exec":
@@ -378,8 +393,9 @@ class EngineShell:
                     if state.mode == "login":
                         state.line_no += 1
                     await self._feed(raw.rstrip("\r"), out)
-        except Interrupted:
+        except Interrupted as exc:
             interrupted = True
+            interrupt_echo = exc.echo
             self._pending.clear()
             state.last_status = 130
         except asyncio.CancelledError:  # the client went away during a pause
@@ -388,12 +404,20 @@ class EngineShell:
             self._cancelled = self._result(out, None, interrupted=True)
             raise
         except builtins.ExitShell as exc:
-            end_status = exc.status
             self._pending.clear()
+            if state.frames:  # a nested shell (sudo -i, su) ends: back to the one below
+                out.err(identity.pop(state) + "\n")
+                state.last_status = exc.status
+            else:
+                end_status = exc.status
         except procs.ShellKilled as exc:  # kill -9 $$: the session ends, no "logout"
-            end_status = 128 + exc.signal
-            end_signal = procs.signal_name(exc.signal)
             self._pending.clear()
+            if state.frames:  # a nested shell dies: back to the one below, $? = 137
+                identity.pop(state)
+                state.last_status = 128 + exc.signal
+            else:
+                end_status = 128 + exc.signal
+                end_signal = procs.signal_name(exc.signal)
         except _Budget:
             self._pending.clear()  # a loop of nested shells: stop quietly
         except Exception:
@@ -404,6 +428,7 @@ class EngineShell:
         finally:
             self._reset_nesting()
             state.terminal = None
+            state.reader = None
         if not interrupted:
             try:
                 await out.flush()  # the rest: syntax errors, output before exit / kill -9 $$
@@ -412,7 +437,9 @@ class EngineShell:
                 state.last_status = 130
         if interrupted:
             out.drop_unsent()  # buffered output after the pause was never shown
-        return self._result(out, end_status, end_signal, interrupted=interrupted)
+        return self._result(
+            out, end_status, end_signal, interrupted=interrupted, interrupt_echo=interrupt_echo
+        )
 
     def cancelled(self) -> CommandResult | None:
         """The part of the last line that ran before its task was cancelled (a
@@ -422,8 +449,8 @@ class EngineShell:
     def _reset_nesting(self) -> None:
         """Back to the login shell (subshell context managers restore this too)."""
         state = self.state
-        state.depth = 0
-        state.shell_name = "bash" if state.mode == "exec" else "-bash"
+        state.depth = state.script_depth = state.forks = 0
+        state.shell_name = "bash" if state.mode == "exec" else state.top_shell
         state.dialect = "bash"
         state.command_string = False
 
@@ -445,6 +472,7 @@ class EngineShell:
         end_signal: str | None = None,
         *,
         interrupted: bool = False,
+        interrupt_echo: bool = True,
     ) -> CommandResult:
         state = self.state
         routes = self._routes
@@ -462,6 +490,7 @@ class EngineShell:
             exit_signal=end_signal,
             continuation=bool(self._pending) and state.mode == "interactive",
             interrupted=interrupted,
+            interrupt_echo=interrupt_echo,
             events=events,
         )
 
@@ -824,7 +853,7 @@ class EngineShell:
             return await self._call(COREUTILS[program], args, out, Route.VFS, physical)
         wrapper = (
             self._wrapper(program)
-            if in_coreutils or program in ("bash", "dash", "sudo", "busybox", "kill")
+            if in_coreutils or program in ("bash", "dash", "sudo", "su", "busybox", "kill")
             else None
         )
         if wrapper is not None:
@@ -1095,12 +1124,15 @@ class EngineShell:
         """A copy of the shell state; the file system is shared (like a forked shell)."""
         s = self.state
         saved = (s.cwd, dict(s.env), dict(s.variables), dict(s.aliases), s.shell_name, s.dialect,
-                 s.command_string, s.line_no, s.depth, s.stdout_tty, s.umask)  # fmt: skip
+                 s.command_string, s.line_no, s.depth, s.stdout_tty, s.umask,
+                 s.script_depth, s.forks)  # fmt: skip
+        s.forks += 1
         try:
             yield
         finally:
             (s.cwd, s.env, s.variables, s.aliases, s.shell_name, s.dialect,
-             s.command_string, s.line_no, s.depth, s.stdout_tty, s.umask) = saved  # fmt: skip
+             s.command_string, s.line_no, s.depth, s.stdout_tty, s.umask,
+             s.script_depth, s.forks) = saved  # fmt: skip
 
     # --- builtins that need the executor ----------------------------------------------------
 
@@ -1180,6 +1212,7 @@ class EngineShell:
             "bash": self._bash,
             "dash": self._dash,
             "sudo": self._sudo,
+            "su": self._su,
             "env": self._env,
             "nohup": self._nohup,
             "timeout": self._timeout,
@@ -1224,7 +1257,13 @@ class EngineShell:
         stdin = out.stdin
         if script is None:
             if stdin is None:
-                return 0  # an interactive sub-shell: mirage keeps the current one
+                # an interactive sub-shell: a new shell on top of this one (bash), or
+                # nothing (dash's prompt is not modelled: mirage keeps the current one)
+                if dialect == "bash" and self._nestable(out):
+                    env = dict(state.env)
+                    env["SHLVL"] = privilege.shell_level(env)
+                    identity.push(state, state.user, login=False, env=env, cwd=state.cwd)
+                return 0
             script, stdin = stdin, None  # the script is what the shell reads from stdin
         if state.depth >= MAX_DEPTH:
             state.bash_error(out, "fork: retry: Resource temporarily unavailable")
@@ -1237,6 +1276,7 @@ class EngineShell:
             state.dialect = dialect  # type: ignore[assignment]
             state.command_string = command_string
             state.depth += 1
+            state.script_depth += 1
             try:
                 await self._run_text(script, inner, start_line=1, at_eof=True)
                 status = state.last_status
@@ -1265,31 +1305,168 @@ class EngineShell:
         return self.state.fs.text(node)
 
     async def _sudo(self, name: str, args: list[str], out: Out) -> int:
+        """sudo-rs as on ref-ubuntu (mirage.engine.privilege): options, the password
+        prompt, then the command (or a shell) as the target user."""
         state = self.state
-        rest = list(args)
-        non_interactive = False
-        while rest and rest[0].startswith("-"):
-            option = rest.pop(0)
-            if option in ("-u", "-g", "-C", "-D", "-p", "-r", "-t", "-U", "-h") and rest:
-                rest.pop(0)
-            if option == "-n" or (not option.startswith("--") and "n" in option[1:]):
-                non_interactive = True
-            if option == "--":
-                break
-        if state.uid == 0:
-            if not rest:
-                self._routes.append(Route.BUILTIN)
-                return 0
-            return await self._dispatch(rest, out)
         self._routes.append(Route.HANDLER)
-        if non_interactive:
-            out.err("sudo: interactive authentication is required\n")
+        opts = privilege.parse_sudo(args)
+        if opts is None:
+            out.err("invalid option provided\n" + privilege.SUDO_USAGE)
             return 1
-        if state.mode != "interactive":
-            out.err("sudo: A terminal is required to authenticate\n")
+        flags = opts.flags
+        if "h" in flags:
+            out.out(privilege.SUDO_HELP)
+            return 0
+        if "V" in flags:
+            facts = state.persona.sudo
+            out.out((facts.version if facts else "sudo-rs") + "\n")
+            return 0
+        if flags & {"k", "K"}:
+            state.sudo_until = 0.0
+        actions = flags & {"e", "i", "l", "s", "v"}
+        if not actions and not opts.command:
+            if flags & {"k", "K"}:
+                return 0
+            out.err(privilege.SUDO_NO_ACTION + privilege.SUDO_USAGE)
             return 1
-        self._routes[-1] = Route.PENDING  # password prompt: later milestone
-        return 1
+        wanted = opts.values.get("u", "root")
+        target = state.persona.user(wanted)
+        if target is None and wanted.startswith("#") and wanted[1:].isdigit():
+            target = next((u for u in state.persona.users if u.uid == int(wanted[1:])), None)
+        if target is None:
+            out.err(f"sudo: user '{wanted}' not found\n")
+            return 1
+        invoker = state.user
+        if invoker.uid != 0 and self.engine.clock() >= state.sudo_until:
+            if "n" in flags:
+                out.err("sudo: interactive authentication is required\n")
+                return 1
+            if "S" not in flags and state.mode != "interactive":
+                out.err("sudo: A terminal is required to authenticate\n")
+                return 1
+            prompt = privilege.sudo_prompt(state, opts, invoker, target)
+            # -S: stdin (a pipe; in exec, the channel at its end); at a terminal, the tty
+            from_stdin = "S" in flags and (out.stdin is not None or state.reader is None)
+            status = await privilege.authenticate_sudo(
+                state, out, invoker, prompt, from_stdin=from_stdin
+            )
+            if status is not None:
+                return status
+            if not privilege.is_sudoer(state, invoker):
+                # assumption (not measured): sudo-rs's refusal after the password
+                out.err(
+                    f"sudo: I'm sorry {invoker.name}. You do not have permission to run "
+                    f"sudo on {state.persona.hostname}.\n"
+                )
+                return 1
+            facts = state.persona.sudo
+            state.sudo_until = self.engine.clock() + (facts.cache if facts else 900.0)
+        if "v" in flags:
+            return 0
+        if "l" in flags:
+            return self._sudo_list(invoker, out)
+        if "e" in flags:
+            self._routes[-1] = Route.UNMODELLED  # sudoedit: an editor
+            return 1
+        env = privilege.sudo_env(state, invoker, target, opts.command)
+        login = "i" in flags
+        if login or "s" in flags:
+            refused = privilege.unavailable(target)  # nologin: no shell to run
+            if refused is not None:
+                out.out(refused)
+                return 1
+        if not opts.command and (login or "s" in flags):
+            env["SHLVL"] = "1"
+            if self._nestable(out):
+                cwd = target.home if login and state.fs.exists(target.home) else state.cwd
+                identity.push(state, target, login=login, env=env, cwd=cwd)
+                return 0
+        command = opts.command or ["bash"]  # in a pipe, $(...): the shell reads stdin
+        if opts.command and (login or "s" in flags):  # the target's shell runs it
+            command = ["bash", "-c", " ".join(command)]
+        with identity.running_as(state, target, env):
+            if login and state.fs.exists(target.home):
+                state.cwd = target.home
+            return await self._dispatch(command, out)
+
+    def _nestable(self, out: Out) -> bool:
+        """Can a command start an interactive shell on this terminal (sudo -i, su,
+        bash)? Only from the shell the attacker types to: not in a subshell, a pipe,
+        $(...) or a script, and not with stdin that is not the terminal."""
+        s = self.state
+        return (
+            s.mode == "interactive" and s.script_depth == 0 and s.forks == 0 and out.stdin is None
+        )
+
+    def _sudo_list(self, user: User, out: Out) -> int:
+        """sudo -l (assumption, not measured: the classic sudo layout, which sudo-rs
+        follows) for Ubuntu's %sudo rule."""
+        state = self.state
+        host = state.persona.hostname
+        facts = state.persona.sudo
+        path = facts.secure_path if facts else state.persona.system.path
+        out.out(
+            f"Matching Defaults entries for {user.name} on {host}:\n"
+            f"    env_reset, mail_badpass, secure_path={path}, use_pty\n\n"
+            f"User {user.name} may run the following commands on {host}:\n"
+            "    (ALL : ALL) ALL\n"
+        )
+        return 0
+
+    async def _su(self, name: str, args: list[str], out: Out) -> int:
+        """util-linux su as on ref-ubuntu: the target's password (mirage.engine.privilege),
+        then a shell (or -c command) as the target."""
+        state = self.state
+        self._routes.append(Route.HANDLER)
+        login, command, rest, words = False, None, list(args), []
+        while rest:  # getopt: options may follow the user name (su - deploy -c cmd)
+            option = rest.pop(0)
+            if not option.startswith("-") or option == "--":
+                if option == "--":
+                    words += rest
+                    break
+                words.append(option)
+            elif option in ("-", "-l", "--login"):
+                login = True
+            elif option in ("-c", "--command") and rest:
+                command = rest.pop(0)
+            elif option.startswith("--command="):
+                command = option.split("=", 1)[1]
+            elif option in ("-s", "--shell", "-g", "--group", "-G", "--supp-group") and rest:
+                rest.pop(0)
+            elif option in ("-m", "-p", "--preserve-environment", "-P", "--pty", "-f"):
+                pass
+            else:
+                self._routes[-1] = Route.UNMODELLED
+                return 1
+        wanted = words[0] if words else "root"
+        target = state.persona.user(wanted)
+        if target is None:
+            out.err(
+                f"su: user {wanted} does not exist or the user entry does not contain all "
+                "the required fields\n"
+            )
+            return 1
+        if state.user.uid != 0:
+            status = await privilege.authenticate_su(state, out, target)
+            if status is not None:
+                return status
+        refused = privilege.unavailable(target)
+        if refused is not None:
+            out.out(refused)
+            return 1
+        env = privilege.su_env(state, target, login=login)
+        cwd = target.home if login and state.fs.exists(target.home) else state.cwd
+        if command is not None:
+            with identity.running_as(state, target, env):
+                state.cwd = cwd
+                return await self._dispatch(["bash", "-c", command], out)
+        if not self._nestable(out):  # a pipe, $(...): the shell reads stdin and ends
+            with identity.running_as(state, target, env):
+                state.cwd = cwd
+                return await self._dispatch(["bash"], out)
+        identity.push(state, target, login=login, env=env, cwd=cwd)
+        return 0
 
     async def _env(self, name: str, args: list[str], out: Out) -> int:
         state = self.state

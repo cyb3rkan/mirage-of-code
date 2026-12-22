@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import secrets
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from enum import StrEnum
 from typing import Literal
 
@@ -43,6 +43,10 @@ class EventId(StrEnum):
     # A honeytoken was used (login, mysql, a command) or shown (docs/SPEC.md §11 M6).
     HONEYTOKEN_TRIGGERED = "mirage.honeytoken.triggered"
     HONEYTOKEN_READ = "mirage.honeytoken.read"
+    # A password typed at a program's prompt (sudo, su, mysql -p): the only place it
+    # is logged (never in mirage.input.raw), docs/SPEC.md §11 M6b.
+    PROMPT_PASSWORD = "mirage.prompt.password"  # noqa: S105 - an event name
+    PROGRAM_INPUT = "mirage.program.input"  # a line typed to a program (mysql>)
 
 
 class Route(StrEnum):
@@ -84,7 +88,47 @@ Sink = Callable[[int, str], Awaitable[None]]
 
 
 class Interrupted(Exception):
-    """Raised by a sink: the terminal interrupted the running command (Ctrl+C)."""
+    """Raised by a sink: the terminal interrupted the running command (Ctrl+C).
+
+    ``echo``: the terminal shows ``^C`` (a running command, ECHOCTL). False when the
+    program had turned echo off and showed the interruption itself (a password
+    prompt: sudo prints a new line, no ``^C``).
+    """
+
+    def __init__(self, *, echo: bool = True) -> None:
+        super().__init__()
+        self.echo = echo
+
+
+@dataclass(frozen=True, slots=True)
+class ReadRequest:
+    """A program reads one line from the terminal (sudo's password, ``mysql>``).
+
+    ``echo``: "hidden" (password, nothing shown), "stars" (sudo-rs pwfeedback: ``*``
+    per key) or "line" (normal echo and line editing). ``timeout``: seconds without a
+    complete line before the program gives up (sudo: 300), None for none (the
+    session's idle timeout still applies). ``interrupt``: Ctrl+C ends the read
+    ("end") or is ignored ("ignore": mysql's password prompt).
+    """
+
+    echo: Literal["hidden", "stars", "line"] = "hidden"
+    timeout: float | None = None
+    interrupt: Literal["end", "ignore"] = "end"
+    # the events the program queued before this read: the SSH layer writes them
+    # now (a long mysql> session or three sudo tries are logged as they happen)
+    events: tuple[tuple[str, dict[str, object]], ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class LineInput:
+    """What a ReadRequest got: ``text`` (without the newline) when ``end`` is "line"."""
+
+    end: Literal["line", "eof", "interrupt", "timeout"]
+    text: str = ""
+
+
+# Reads a line from the terminal for a running program (the SSH session; tests fake it).
+Reader = Callable[[ReadRequest], Awaitable[LineInput]]
 
 
 @dataclass(frozen=True, slots=True)
@@ -99,6 +143,7 @@ class CommandResult:
     # The line is incomplete (open quote, trailing |): show PS2 and read more.
     continuation: bool = False
     interrupted: bool = False  # Ctrl+C during a pause stopped the rest of the line
+    interrupt_echo: bool = True  # the terminal shows ^C (False: the program showed it)
     events: tuple[tuple[str, dict[str, object]], ...] = ()  # (EventId, fields) to log
 
     @property
@@ -134,6 +179,9 @@ class ShellContext:
     height: int = 24
     # the SSH connection (SessionInfo.session): its channels share one LLM budget
     connection: str | None = None
+    # the password this SSH login was accepted with: sudo asks for it (persona rule:
+    # the account's own password). Never logged or shown; repr hides it.
+    password: str | None = field(default=None, repr=False)
 
 
 def new_session_id() -> str:

@@ -224,6 +224,42 @@ class TokenEvent:
     channel: int | None = None
 
 
+MAX_PROMPT_PASSWORD = 256  # characters of a password typed at a prompt (mirage logs as many)
+PRIVILEGE_PROGRAMS = frozenset({"sudo", "su"})  # prompts that ask to become another user
+
+
+@dataclass(frozen=True, slots=True)
+class PromptEvent:
+    """A password typed at a program's prompt inside the shell (``mirage.prompt.password``:
+    sudo, su, ``mysql -p``). Every field is attacker text or None when the log had none
+    or a malformed one."""
+
+    ts: float
+    program: str | None  # sudo | su | mysql
+    user: str | None  # the account whose password was checked
+    password: str | None  # "" when only Enter was pressed
+    accepted: bool | None
+    attempt: int | None  # 1-based, within one run of the prompt
+    channel: int | None = None
+
+
+MAX_PROGRAM_INPUT = 4096  # characters of a line typed to a program (mirage logs as many)
+MAX_PROGRAM_NAME = 64
+
+
+@dataclass(frozen=True, slots=True)
+class ProgramInput:
+    """A line typed at an interactive program's own prompt inside the shell
+    (``mirage.program.input``: the ``mysql>`` monitor). Not a shell command: never in
+    :attr:`Session.commands`. Every text field is attacker text or None when the log had
+    none or a malformed one."""
+
+    ts: float
+    channel: int | None
+    program: str | None  # mysql
+    input: str | None
+
+
 @dataclass
 class Session:
     id: str
@@ -256,6 +292,8 @@ class Session:
     llm_blocked: list[str] = field(default_factory=list)
     truncated: list[str] = field(default_factory=list)  # log tiers that hit their limit
     honeytokens: list[TokenEvent] = field(default_factory=list)  # mirage only
+    prompts: list[PromptEvent] = field(default_factory=list)  # mirage only
+    program_inputs: list[ProgramInput] = field(default_factory=list)  # mirage only
     closed: bool = False
 
     @property
@@ -468,6 +506,12 @@ class _Builder:
         if event is not None:
             _add(self.session.honeytokens, event)
 
+    def prompt(self, e: dict[str, Any], ts: float, channel_id: int | None) -> None:
+        _add(self.session.prompts, prompt_event(e, ts, channel_id))
+
+    def program_input(self, e: dict[str, Any], ts: float, channel_id: int | None) -> None:
+        _add(self.session.program_inputs, program_input(e, ts, channel_id))
+
     def closed(self, e: dict[str, Any], ts: float, _: int | None) -> None:
         s = self.session
         s.closed = True
@@ -505,6 +549,8 @@ _HANDLERS = {
     "mirage.log.truncated": _Builder.truncated,
     "mirage.honeytoken.triggered": _Builder.honeytoken,
     "mirage.honeytoken.read": _Builder.honeytoken,
+    "mirage.prompt.password": _Builder.prompt,
+    "mirage.program.input": _Builder.program_input,
     "cowrie.session.closed": _Builder.closed,
 }
 
@@ -539,6 +585,34 @@ def token_event(e: dict[str, Any], ts: float, channel_id: int | None) -> TokenEv
         user=_optional_text(e.get("user"), 256),
         program=_optional_text(e.get("program"), 128),
         channel=channel_id,
+    )
+
+
+def prompt_event(e: dict[str, Any], ts: float, channel_id: int | None) -> PromptEvent:
+    """A password prompt event of the log, type-checked and bounded: a malformed field
+    becomes None (the event itself is kept)."""
+    password = e.get("password")
+    accepted = e.get("accepted")
+    attempt = _int(e.get("attempt"))
+    return PromptEvent(
+        ts,
+        program=_optional_text(e.get("program"), 32),
+        user=_optional_text(e.get("user"), 256),
+        password=password[:MAX_PROMPT_PASSWORD] if isinstance(password, str) else None,
+        accepted=accepted if isinstance(accepted, bool) else None,
+        attempt=attempt if attempt is not None and 1 <= attempt <= 1000 else None,
+        channel=channel_id,
+    )
+
+
+def program_input(e: dict[str, Any], ts: float, channel_id: int | None) -> ProgramInput:
+    """A program input event of the log, type-checked and bounded: a malformed field
+    becomes None (the event itself is kept)."""
+    return ProgramInput(
+        ts,
+        channel_id,
+        program=_optional_text(e.get("program"), MAX_PROGRAM_NAME),
+        input=_optional_text(e.get("input"), MAX_PROGRAM_INPUT),
     )
 
 
@@ -804,6 +878,7 @@ class Features:
     forwarding: bool
     injection: bool
     honeytoken: bool = False  # a honeytoken was used (not only read)
+    privilege_attempt: bool = False  # a password was typed at a sudo or su prompt
 
     @property
     def median_gap(self) -> float | None:
@@ -875,6 +950,7 @@ def extract(session: Session, *, bulk_chunk_chars: int = 10) -> Features:
         forwarding=bool(session.forwards),
         injection=bool(session.injections),
         honeytoken=any(e.kind == USED for e in session.honeytokens),
+        privilege_attempt=any(p.program in PRIVILEGE_PROGRAMS for p in session.prompts),
     )
 
 

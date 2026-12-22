@@ -291,6 +291,22 @@ honeytokens:
   - {name: db_shopfront, kind: db_password}    # .env DB_PASSWORD, deploy's .bash_history
   - {name: shop_api_key, kind: api_key}        # .env API_KEY: accepted nowhere
 
+# sudo-rs 0.2.13 (ref-ubuntu 26.04, measured 2026-12-21): the sudo group may run anything with
+# its own password; three tries, 1.7-2.7 s after a wrong one, "sudo: timed out" after 300 s.
+sudo:
+  version: sudo-rs 0.2.13-0ubuntu1.3
+  group: sudo
+  secure_path: /usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/snap/bin
+  tries: 3
+  timeout: 300
+  fail_delay: [1.7, 2.7]
+  cache: 900
+  sudoers_mtime: 2026-10-06T13:13:36Z
+# util-linux su (ref-ubuntu): "su: Authentication failure" 2.7-3.0 s after a wrong password.
+su:
+  fail_delay: [2.7, 3.0]
+  eof_delay: 1.0
+
 # MySQL 8.4 as Ubuntu installs it (ref: mysql-server 8.4.13): root by auth_socket (the Unix
 # root, no password), debian-sys-maint with the debian.cnf password, the shop's own account.
 mysql:

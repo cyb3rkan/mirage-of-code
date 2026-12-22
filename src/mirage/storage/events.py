@@ -52,6 +52,8 @@ EVENT_TIERS: dict[str, Tier] = {
     EventId.IOC_DECODED: Tier.CRITICAL,
     EventId.HONEYTOKEN_TRIGGERED: Tier.CRITICAL,
     EventId.HONEYTOKEN_READ: Tier.CRITICAL,
+    EventId.PROMPT_PASSWORD: Tier.CRITICAL,
+    EventId.PROGRAM_INPUT: Tier.CRITICAL,
     EventId.INPUT_RAW: Tier.RAW,
     EventId.CLIENT_SIZE: Tier.RAW,
 }

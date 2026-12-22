@@ -12,7 +12,8 @@ import math
 import shlex
 import time
 from collections import deque
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
 
 import asyncssh
@@ -25,10 +26,14 @@ from mirage.models import (
     CommandResult,
     EventId,
     Interrupted,
+    LineInput,
+    ReadRequest,
+    Route,
     ShellContext,
 )
 from mirage.ssh.commands import Shell
 from mirage.ssh.line_discipline import (
+    ERASE_EOL,
     Bell,
     ChunkStats,
     ClearScreen,
@@ -45,6 +50,7 @@ if TYPE_CHECKING:
 
 MAX_ENV_LOGGED = 64
 MAX_PENDING = 65536  # unterminated input kept in non-PTY mode
+MAX_READ_LINE = 4096  # a line a program reads (the tty's canonical buffer)
 MAX_TYPEAHEAD = 4096  # keys kept while a command runs (Linux N_TTY buffer)
 _QUEUE_PAUSE = 64
 _QUEUE_RESUME = 16
@@ -90,6 +96,9 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         self._kind = "shell"
         self._inbox: asyncio.Queue[Any] = asyncio.Queue()
         self._held: deque[Any] = deque()  # typed ahead while a command ran
+        self._rest = ""  # keys after the line just read (decoded, already counted)
+        self._line_now: tuple[str, bool] | None = None  # the line being run
+        self._input_logged = False  # its cowrie.command.input is written already
         self._paused = False
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
         self._ld = LineDiscipline()
@@ -190,6 +199,7 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
             width=width or 80,
             height=height or 24,
             connection=info.session if info else None,
+            password=self._server.password,
         )
 
     @property
@@ -296,8 +306,11 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
     async def _execute(self, line: str, *, pasted: bool = False) -> bool:
         """Run one input line and write its output. Returns True if the shell ended."""
         start = time.monotonic()
+        self._line_now, self._input_logged = (line, pasted), False
         try:
-            result = await self.shell.run(line, sink=self._sink)  # output streams via _sink
+            result = await self.shell.run(  # output streams via _sink
+                line, sink=self._sink, reader=self._read_line if self._pty else None
+            )
         except asyncio.CancelledError:
             # The client left during a pause: still log the line and what it did
             # (a bot's last payload, its download URLs).
@@ -339,7 +352,9 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         if not sent:
             for fd, text in result.chunks:
                 await self._sink(fd, text)
-        if result.interrupted:  # Ctrl+C killed the running command and the rest of the line
+        if result.interrupted and result.interrupt_echo:
+            # Ctrl+C killed the running command and the rest of the line (a program
+            # reading a password with echo off printed its own new line instead)
             self._write_raw("^C\r\n")
         await self._log(line, result, latency_ms=latency_ms, pasted=pasted)
         if result.end_session and not result.interrupted:
@@ -356,7 +371,8 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         self, line: str, result: CommandResult, *, latency_ms: int, pasted: bool
     ) -> None:
         """The events of one input line: the input, what it did, its output summary."""
-        if line.strip():
+        logged, self._input_logged, self._line_now = self._input_logged, False, None
+        if line.strip() and not logged:
             await self._server.emit(
                 EventId.COMMAND_INPUT,
                 channel_id=self._channel_id,
@@ -386,7 +402,7 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         """
         loop = asyncio.get_running_loop()
         end = loop.time() + min(seconds, self._server.remaining())
-        held = sum(len(i[0]) for i in self._held if i is not _EOF)
+        held = len(self._rest) + sum(len(i[0]) for i in self._held if i is not _EOF)
         with self._server.busy():
             while (left := end - loop.time()) > 0:
                 if not self._pty:
@@ -403,6 +419,7 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                 data, received = item
                 if b"\x03" in data:
                     self._held.clear()
+                    self._rest = ""
                     rest = data.rsplit(b"\x03", 1)[1]
                     if rest:
                         self._held.append((rest, received))
@@ -413,6 +430,80 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                 self._write_raw(_tty_echo(data.decode("utf-8", "replace")))
                 self._held.append(item)
         return True
+
+    # --- a program reads the terminal (sudo, su, mysql) ------------------------------
+
+    async def _read_line(self, request: ReadRequest) -> LineInput:
+        """Read one line for a running program (mirage.engine.tty), like the tty does
+        with the program's settings: echo off (``hidden``), a ``*`` per key (sudo-rs
+        pwfeedback) or a plain echoed line (``mysql>``). A hidden line is not logged as
+        ``mirage.input.raw``: the program logs what it read in its own event.
+
+        Ctrl+C ends the read (``interrupt``) unless the program ignores SIGINT
+        (``mysql -p``); Ctrl+D on an empty line is ``eof``; a program timeout
+        (sudo-rs: 300 s) keeps the session's idle timer off until it expires.
+        """
+        await self._log_early(request.events)
+        state = _Reading(request, last_cr=self._ld.last_cr)
+        try:
+            return await self._read_keys(state)
+        finally:
+            self._ld.last_cr = state.last_cr  # CR LF: the LF is not the next line
+
+    async def _read_keys(self, state: _Reading) -> LineInput:
+        request = state.request
+        loop = asyncio.get_running_loop()
+        end = None if request.timeout is None else loop.time() + request.timeout
+        end = (
+            loop.time() + self._server.remaining()
+            if end is None
+            else min(end, loop.time() + self._server.remaining())
+        )
+        with self._server.busy() if request.timeout is not None else _nothing():
+            while True:
+                fresh: float | None = None  # keys from the channel, not counted yet
+                if self._rest:
+                    text, self._rest = self._rest, ""
+                else:
+                    left = end - loop.time()
+                    if left <= 0:
+                        return state.finish(self, "timeout")
+                    try:
+                        item = await asyncio.wait_for(self._next_input(), left)
+                    except TimeoutError:
+                        return state.finish(self, "timeout")
+                    if item is _EOF:
+                        self._held.appendleft(item)  # the session ends after the program
+                        return state.finish(self, "eof")
+                    data, fresh = item
+                    text = self._decoder.decode(data)
+                used, done = state.feed(text, self)
+                rest = text[used:] if done is not None else ""
+                # a typed line (mysql>) counts as typing; a password's keys never do
+                counted = text if request.echo == "line" else rest
+                if fresh is not None and counted:
+                    await self._emit_raw(state.stats_of(counted), fresh)
+                if done is not None:
+                    self._rest = rest
+                    return state.finish(self, done)
+
+    async def _log_early(self, events: tuple[tuple[str, dict[str, object]], ...]) -> None:
+        """A program reads the terminal: the line that started it and what it did so
+        far are logged now, not when it ends (a mysql> session may last; its lines
+        and a sudo password typed get their real time)."""
+        if self._line_now is not None and not self._input_logged:
+            line, pasted = self._line_now
+            self._input_logged = True
+            if line.strip():
+                await self._server.emit(
+                    EventId.COMMAND_INPUT,
+                    channel_id=self._channel_id,
+                    input=line,
+                    route=str(Route.HANDLER),  # a program that reads the tty
+                    pasted=pasted,
+                )
+        for eventid, fields in events:
+            await self._server.emit(EventId(eventid), channel_id=self._channel_id, **fields)
 
     async def _run_exec(self, command: str) -> None:
         if await self._reject_scp(command):
@@ -447,14 +538,22 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
             self._write(banner)
         self._prompt()
         while True:
-            item = await self._next_input()
-            if item is _EOF:
-                self._exit(0)
-                return
-            data, received = item
-            text = self._decoder.decode(data)
-            actions, stats = self._ld.feed(text)
-            await self._emit_raw(stats, received)
+            fresh: float | None = None  # keys from the channel: counted once, now
+            if self._rest:  # typed after the line just run (counted already)
+                text, self._rest = self._rest, ""
+            else:
+                item = await self._next_input()
+                if item is _EOF:
+                    self._exit(0)
+                    return
+                data, fresh = item
+                text = self._decoder.decode(data)
+            # up to the first Enter: the keys after it stay in the "tty buffer" for
+            # the program that line runs (sudo's password) or for the next line
+            actions, stats, self._rest = self._ld.feed_line(text)
+            if fresh is not None:  # one event per chunk received, whole (R2)
+                LineDiscipline.count_keys(self._rest, stats)
+                await self._emit_raw(stats, fresh)
             for action in actions:
                 if isinstance(action, Echo):
                     self._write_raw(action.text)
@@ -473,6 +572,11 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
                     self._prompt()
                 elif isinstance(action, EndOfFile):
                     self._write_raw(BRACKETED_PASTE_OFF + "\r\n")
+                    left = self.shell.leave()
+                    if left is not None:  # a nested shell (sudo -i, su) ends
+                        self._write_raw(left + "\r\n")
+                        self._prompt()
+                        continue
                     final = self.shell.finish()
                     if final is not None:
                         await self._show("", final)
@@ -517,3 +621,91 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
             for line in lines:
                 if await self._execute(line.rstrip("\r")):
                     return
+
+
+@contextmanager
+def _nothing() -> Iterator[None]:
+    yield
+
+
+class _Reading:
+    """The keys of one line a program reads (echo, editing, the end of the line)."""
+
+    def __init__(self, request: ReadRequest, *, last_cr: bool = False) -> None:
+        self.request = request
+        self.chars: list[str] = []
+        self.esc = ""
+        self.last_cr = last_cr
+
+    def _echo(self, session: MirageSession, text: str) -> None:
+        if text:
+            session._write_raw(text)
+
+    def _add(self, ch: str, session: MirageSession) -> None:
+        if len(self.chars) >= MAX_READ_LINE:
+            return
+        self.chars.append(ch)
+        mode = self.request.echo
+        self._echo(session, "*" if mode == "stars" else ch if mode == "line" else "")
+
+    def _erase(self, count: int, session: MirageSession) -> None:
+        mode = self.request.echo
+        if count and mode == "stars":
+            self._echo(session, "\b \b" * count)
+        elif count and mode == "line":
+            self._echo(session, "\b" * count + ERASE_EOL)
+
+    def feed(self, text: str, session: MirageSession) -> tuple[int, str | None]:
+        """Take keys until the line ends: (keys used, how it ended or None)."""
+        for i, ch in enumerate(text):
+            if self.esc:  # an escape sequence (arrows...): not part of the line
+                self.esc += ch
+                size = len(self.esc)
+                csi_done = size > 2 and "\x40" <= ch <= "\x7e"
+                if csi_done or size > 16 or (size == 2 and ch not in "[O"):
+                    self.esc = ""
+                continue
+            if ch == "\n" and self.last_cr:
+                self.last_cr = False
+                continue
+            self.last_cr = ch == "\r"
+            if ch in "\r\n":
+                return i + 1, "line"
+            if ch == "\x03":
+                if self.request.interrupt == "end":
+                    return i + 1, "interrupt"
+            elif ch == "\x04":
+                if not self.chars:
+                    return i + 1, "eof"
+            elif ch in "\x7f\x08":
+                if self.chars:
+                    self.chars.pop()
+                    self._erase(1, session)
+            elif ch == "\x15":  # Ctrl+U
+                self._erase(len(self.chars), session)
+                self.chars.clear()
+            elif ch == "\x1b":
+                self.esc = ch
+            elif ch >= " " or ch == "\t":
+                self._add(ch, session)
+        return len(text), None
+
+    def finish(self, session: MirageSession, end: str) -> LineInput:
+        text = "".join(self.chars)
+        if end == "line":
+            if self.request.echo == "stars":  # sudo-rs erases the stars
+                self._erase(len(self.chars), session)
+            elif self.request.echo == "line":
+                self._echo(session, "\r\n")
+        elif end == "interrupt" and self.request.echo == "line":
+            self._echo(session, "^C")
+        return LineInput(end, text)  # type: ignore[arg-type]
+
+    @staticmethod
+    def stats_of(text: str) -> ChunkStats:
+        stats = ChunkStats(chars=len(text))
+        stats.backspaces = sum(text.count(c) for c in "\x7f\x08")
+        stats.tabs = text.count("\t")
+        stats.arrows = sum(text.count(s) for s in ("\x1b[A", "\x1b[B", "\x1b[C", "\x1b[D"))
+        stats.controls = sum(1 for c in text if c < " " and c not in "\x7f\x08\t\r\n\x1b")
+        return stats

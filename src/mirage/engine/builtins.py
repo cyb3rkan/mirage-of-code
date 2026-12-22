@@ -228,7 +228,9 @@ def exit_(state: ShellState, args: list[str], out: Out) -> int:
 
 
 def logout(state: ShellState, args: list[str], out: Out) -> int:
-    if state.mode == "exec":  # bash -c is not a login shell
+    nested = state.frames[-1] if state.frames else None
+    if state.mode == "exec" or (nested is not None and not getattr(nested, "login", True)):
+        # bash -c, and a nested shell started without login (sudo -s, su), is not a login shell
         state.bash_error(out, "logout: not login shell: use `exit'")
         return 1
     return exit_(state, args, out)

@@ -9,16 +9,19 @@ from __future__ import annotations
 
 from typing import Protocol
 
-from mirage.models import STDOUT, CommandResult, Route, ShellContext, Sink
+from mirage.models import STDOUT, CommandResult, Reader, Route, ShellContext, Sink
 
 
 class Shell(Protocol):
     """One attacker shell (one SSH channel)."""
 
-    async def run(self, line: str, sink: Sink | None = None) -> CommandResult:
+    async def run(
+        self, line: str, sink: Sink | None = None, reader: Reader | None = None
+    ) -> CommandResult:
         """Run one line. With a ``sink`` the output goes there while the line runs
         (pauses included; the sink raises Interrupted on Ctrl+C); the result keeps
-        all of it for the log."""
+        all of it for the log. A ``reader`` gives a running program a line typed
+        at the terminal (sudo's password prompt, ``mysql>``)."""
         ...
 
     def cancelled(self) -> CommandResult | None:
@@ -45,6 +48,12 @@ class Shell(Protocol):
         """Ctrl+C at the prompt: bash sets $? to 130."""
         ...
 
+    def leave(self) -> str | None:
+        """Ctrl+D at the prompt of a nested shell (``sudo -i``, ``su``): back to the
+        shell that started it; returns what bash prints ("logout" / "exit").
+        None: this is the login shell, the session ends."""
+        ...
+
     def resize(self, width: int, height: int) -> None: ...
 
 
@@ -58,7 +67,9 @@ class EchoShell:
     def __init__(self, ctx: ShellContext) -> None:
         self.ctx = ctx
 
-    async def run(self, line: str, sink: Sink | None = None) -> CommandResult:
+    async def run(
+        self, line: str, sink: Sink | None = None, reader: Reader | None = None
+    ) -> CommandResult:
         words = line.split()
         if words and words[0] in ("exit", "logout"):
             return CommandResult((), 0, Route.BUILTIN, end_session=True)
@@ -84,6 +95,9 @@ class EchoShell:
 
     def interrupted(self) -> None:
         pass
+
+    def leave(self) -> str | None:
+        return None
 
     def resize(self, width: int, height: int) -> None:
         pass

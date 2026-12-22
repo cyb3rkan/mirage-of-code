@@ -19,6 +19,7 @@ from mirage.analysis.features import (
     MAX_ITEMS,
     USED,
     Features,
+    PromptEvent,
     Session,
     TokenEvent,
     TokenIndex,
@@ -31,6 +32,8 @@ from mirage.render import escape_terminal
 MAX_SHOWN = 200  # command lines, logins... listed in the text report
 SHORT = 160  # characters of an attacker string on one report line
 MAX_WHERE_SHOWN = 4  # bait file paths on one report line
+PASSWORD_SHOWN = 40  # characters of a prompt password on one report line (JSON: all)
+MAX_PROGRAMS_SHOWN = 8  # programs in the password prompt summary
 
 
 def safe(text: object, limit: int | None = SHORT) -> str:
@@ -96,6 +99,8 @@ def render_text(
     add("Flags: " + (", ".join(verdict.flags) if verdict.flags else "-"))
     _attack_section(lines, session, cfg)
     _honeytoken_section(lines, session, index)
+    _prompt_section(lines, session)
+    _program_input_section(lines, session)
 
     if session.commands:
         add("")
@@ -261,6 +266,71 @@ def _did(events: list[TokenEvent]) -> str:
     ) + (f"; +{more} more token(s)" if more > 0 else "")
 
 
+def _prompt_section(lines: list[str], session: Session) -> None:
+    """Passwords typed at a program's prompt (sudo, su, mysql -p), with their answer."""
+    events = session.prompts
+    if not events:
+        return
+    add = lines.append
+    add("")
+    add(f"Password prompts ({len(events)} attempt(s))")
+    add(f"  {_prompt_summary(events)}")
+    add("  time       ch  program  user                 try  accepted  password")
+    base = session.start
+    for event in events[:MAX_SHOWN]:
+        when = "-" if base is None else f"+{event.ts - base:.2f}s"
+        ch = "-" if event.channel is None else str(event.channel)
+        attempt = "-" if event.attempt is None else str(event.attempt)
+        add(
+            f"  {when:<10} {ch:<3} {safe(event.program or '-', 8):<8} "
+            f"{safe(event.user or '-', 20):<20} {attempt:<4} {_yes_no(event.accepted):<9} "
+            f"{_password(event.password)}"
+        )
+    if len(events) > MAX_SHOWN:
+        add(f"  ... {len(events) - MAX_SHOWN} more")
+
+
+def _program_input_section(lines: list[str], session: Session) -> None:
+    """Lines typed at a program's own prompt (``mysql>``): not shell commands."""
+    events = session.program_inputs
+    if not events:
+        return
+    add = lines.append
+    add("")
+    add(f"Program input ({len(events)} line(s))")
+    add("  time       ch  input")
+    base = session.start or events[0].ts
+    for event in events[:MAX_SHOWN]:
+        when = f"+{event.ts - base:.2f}s"
+        ch = "-" if event.channel is None else str(event.channel)
+        add(f"  {when:<10} {ch:<3} {safe(event.program or '?', 16)}> {safe(event.input or '')}")
+    if len(events) > MAX_SHOWN:
+        add(f"  ... {len(events) - MAX_SHOWN} more")
+
+
+def _password(password: str | None) -> str:
+    if password is None:
+        return "-"
+    return safe(password, PASSWORD_SHOWN) if password else "(empty)"
+
+
+def _prompt_summary(events: list[PromptEvent]) -> str:
+    """``sudo: 3 attempt(s), 1 accepted; su: 1 attempt(s), none accepted``."""
+    tried: Counter[str] = Counter()
+    accepted: Counter[str] = Counter()
+    for event in events:
+        program = event.program or "?"
+        tried[program] += 1
+        accepted[program] += event.accepted is True
+    shown = list(tried.items())[:MAX_PROGRAMS_SHOWN]
+    more = len(tried) - len(shown)
+    return "; ".join(
+        f"{safe(program, 32)}: {n} attempt(s), "
+        + (f"{accepted[program]} accepted" if accepted[program] else "none accepted")
+        for program, n in shown
+    ) + (f"; +{more} more program(s)" if more > 0 else "")
+
+
 def _section(lines: list[str], title: str, items: list[str]) -> None:
     if not items:
         return
@@ -390,6 +460,27 @@ def to_dict(
         "classification": _verdict(verdict),
         "attack": _attack(session, cfg),
         "honeytokens": _honeytokens(session, index),
+        "prompts": [
+            {
+                "timestamp": _iso(p.ts),
+                "channel_id": p.channel,
+                "program": p.program,
+                "user": p.user,
+                "attempt": p.attempt,
+                "accepted": p.accepted,
+                "password": p.password,
+            }
+            for p in session.prompts
+        ],
+        "program_inputs": [
+            {
+                "timestamp": _iso(p.ts),
+                "channel_id": p.channel,
+                "program": p.program,
+                "input": p.input,
+            }
+            for p in session.program_inputs
+        ],
     }
 
 
