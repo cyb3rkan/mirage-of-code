@@ -16,7 +16,7 @@ from dataclasses import dataclass, field
 
 from mirage import honeytokens
 from mirage.engine import tokenwatch
-from mirage.engine.state import Out, ShellState
+from mirage.engine.state import LOGIN_PROFILE_ENV, Out, ShellState
 from mirage.engine.tty import read_line, show, wait
 from mirage.models import EventId, Interrupted, LineInput, ReadRequest
 from mirage.persona.loader import User
@@ -111,6 +111,8 @@ def parse_sudo(args: list[str]) -> SudoOptions | None:
             elif eq:
                 return None
             else:
+                if short == "l" and "l" in opts.flags:
+                    opts.flags.add("L")
                 opts.flags.add(short)
             continue
         for i, char in enumerate(word[1:], 1):
@@ -124,9 +126,15 @@ def parse_sudo(args: list[str]) -> SudoOptions | None:
                 break
             if char not in _SUDO_FLAGS:
                 return None
+            if char == "l" and "l" in opts.flags:
+                opts.flags.add("L")  # -ll: the long list
             opts.flags.add(char)
     opts.command = rest
     return opts
+
+
+# measured: a user outside the sudo group is refused before any password, -n too
+NOT_SUDOER = "sudo: I'm sorry {user}. I'm afraid I can't do that\n"
 
 
 def is_sudoer(state: ShellState, user: User) -> bool:
@@ -259,7 +267,10 @@ async def authenticate_su(state: ShellState, out: Out, target: User) -> int | No
 def sudo_env(
     state: ShellState, invoker: User, target: User, command: list[str]
 ) -> dict[str, str | None]:
-    """sudo's env_reset: a few variables kept, the target's identity, SUDO_*."""
+    """sudo-rs's env_reset as measured (``sudo env``): TERM, LANG and LC_ALL kept (the
+    other kept names are sudo's documented defaults, not measured), the target's
+    identity, secure_path, SUDO_* with sudo-rs's SUDO_HOME. No MAIL. ``command`` is
+    what sudo runs, its path resolved (SUDO_COMMAND=/usr/bin/env)."""
     facts = state.persona.sudo
     kept = ("TERM", "DISPLAY", "COLORTERM", "LANG", "LANGUAGE", "LC_ALL", "LS_COLORS", "XAUTHORITY")
     env: dict[str, str | None] = {k: state.env[k] for k in kept if state.env.get(k) is not None}
@@ -269,14 +280,25 @@ def sudo_env(
             "LOGNAME": target.name,
             "USER": target.name,
             "SHELL": target.shell,
-            "MAIL": f"/var/mail/{target.name}",
             "PATH": facts.secure_path if facts is not None else state.persona.system.path,
             "SUDO_COMMAND": " ".join(command)[:4096] if command else target.shell,
             "SUDO_USER": invoker.name,
             "SUDO_UID": str(invoker.uid),
             "SUDO_GID": str(invoker.gid),
+            "SUDO_HOME": invoker.home,
         }
     )
+    return env
+
+
+def command_env(env: dict[str, str | None], cwd: str) -> dict[str, str | None]:
+    """What a command sees when the target's shell runs it with -c (sudo -i/-s cmd,
+    su -c), measured: bash sets PWD and runs the last simple command by exec, which
+    takes back its own SHLVL increment (sudo's cleared environment: SHLVL=0)."""
+    env = dict(env)
+    env["PWD"] = cwd
+    level = env.get("SHLVL") or "0"
+    env["SHLVL"] = level if level.isdigit() and len(level) < 6 else "0"
     return env
 
 
@@ -287,7 +309,8 @@ def shell_level(env: dict[str, str | None]) -> str:
 
 def su_env(state: ShellState, target: User, *, login: bool) -> dict[str, str | None]:
     """util-linux su: ``-`` starts from a clean login environment (TERM kept); without
-    it only HOME and SHELL change (and USER, LOGNAME for a non-root target)."""
+    it HOME and SHELL change (and USER, LOGNAME for a non-root target), and PAM sets
+    PATH and MAIL. SHLVL is the caller's to set: a shell adds one, ``-c`` does not."""
     if login:
         env: dict[str, str | None] = {
             k: state.env[k] for k in ("TERM", "LANG") if state.env.get(k) is not None
@@ -300,7 +323,7 @@ def su_env(state: ShellState, target: User, *, login: bool) -> dict[str, str | N
                 "LOGNAME": target.name,
                 "PATH": state.persona.system.path,
                 "MAIL": f"/var/mail/{target.name}",
-                "SHLVL": "1",
+                **LOGIN_PROFILE_ENV,  # a login shell reads /etc/profile.d
             }
         )
         return env
@@ -308,7 +331,9 @@ def su_env(state: ShellState, target: User, *, login: bool) -> dict[str, str | N
     env["HOME"], env["SHELL"] = target.home, target.shell
     if target.uid != 0:
         env["USER"], env["LOGNAME"] = target.name, target.name
-    env["SHLVL"] = shell_level(env)
+    # su's PAM session (measured: sudo su -c env): pam_env's /etc/environment, pam_mail
+    env["PATH"] = state.persona.system.path
+    env["MAIL"] = f"/var/mail/{target.name}"
     return env
 
 

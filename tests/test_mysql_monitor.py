@@ -1,5 +1,5 @@
-"""mysql -p and the mysql> monitor (docs/SPEC.md §11 M6b). The prompt texts are
-ref-ubuntu measurements; the monitor's texts are MySQL 8.4 knowledge (no account on ref).
+"""mysql -p and the mysql> monitor (docs/SPEC.md §11 M6b). The texts are ref-ubuntu
+measurements (the monitor's: as root, scripts/measure_m6b.sh).
 """
 
 import time
@@ -82,8 +82,7 @@ async def test_the_monitor(engine, token):
         "select * from shopfront.nosuch;",
         "insert into shopfront.orders values (1);",
         "select 1 from shopfront.orders;",
-        "use shopfront",
-        ";",
+        "use shopfront",  # a client command: no ; needed (measured)
         "exit",
     ]
     result, terminal = await run(shell(engine), "mysql -u shopfront -p", *typed)
@@ -92,16 +91,16 @@ async def test_the_monitor(engine, token):
     assert "Server version: 8.4.13-0ubuntu0.26.04.1 (Ubuntu)\n" in text
     assert "mysql> +--------------------+\n| Database           |\n" in text
     assert "| shopfront          |\n+--------------------+\n3 rows in set (0.00 sec)\n\n" in text
-    assert "mysql>     -> +------------+\n| table_name |\n" in text
+    assert "mysql>     -> +------------+\n| TABLE_NAME |\n" in text  # measured: upper case
     assert "| cart_items |\n| categories |\n+------------+\n2 rows in set (0.00 sec)\n" in text
     # errors have no "at line N" at the prompt, and ring the bell
     assert "mysql> ERROR 1146 (42S02): Table 'shopfront.nosuch' doesn't exist\n\amysql> " in text
     assert "Query OK, 0 rows affected (0.00 sec)\n\nmysql> " in text
     assert "Empty set (0.00 sec)\n\nmysql> " in text
-    assert "    -> Reading table information" in text
+    assert "mysql> Reading table information" in text
     assert "Database changed\nmysql> Bye\n" in text
     assert result.exit_status == 0
-    assert [r.echo for r in terminal.requests] == ["hidden"] + ["line"] * 9
+    assert [r.echo for r in terminal.requests] == ["hidden"] + ["line"] * 8
     inputs = [e["input"] for e in events(result, "mirage.program.input")]
     assert inputs == typed[1:]
 
@@ -189,3 +188,34 @@ async def test_every_monitor_line_is_logged_and_scanned_for_tokens(engine, token
     assert len(events(result, "mirage.program.input")) == len(lines)
     [used] = events(result, "mirage.honeytoken.triggered")
     assert used["program"] == "mysql"
+
+
+async def test_client_commands_as_measured(engine):
+    sh = engine.open_shell(ShellContext("root", "interactive", "198.51.100.7", 4, "127.0.0.1"))
+    result, _ = await run(sh, "mysql", "use information_schema", "help", "status", "\\q")
+    text = result.text
+    # use: a client command (no ;); every database with tables is read for completion
+    assert "mysql> Reading table information for completion" in text
+    assert "Database changed\nmysql> \nFor information about MySQL products" in text
+    assert "use       (\\u) Use another database. Takes database name as argument.\n" in text
+    assert "For server side help, type 'help contents'\n\nmysql> --------------\n" in text
+    assert "Current database:\tinformation_schema\nCurrent user:\t\troot@localhost\n" in text
+    assert "Db     characterset:\tutf8mb3\n" in text
+    assert "Connection:\t\tLocalhost via UNIX socket\n" in text
+    assert "\nThreads: 2  Questions: " in text and "--------------\n\nmysql> Bye\n" in text
+
+
+async def test_results_as_measured(engine):
+    sh = engine.open_shell(ShellContext("root", "interactive", "198.51.100.7", 4, "127.0.0.1"))
+    lines = [
+        "select 1 as a, 2 as b\\G",
+        "select count(*) from information_schema.schemata;",
+        "select schema_name from information_schema.schemata limit 2;",
+        "quit",
+    ]
+    result, _ = await run(sh, "mysql", *lines)
+    text = result.text
+    assert "*************************** 1. row ***************************\na: 1\nb: 2\n" in text
+    assert "| count(*) |\n+----------+\n|        5 |\n" in text  # numbers: right-aligned
+    assert "| SCHEMA_NAME        |\n+--------------------+\n| mysql              |\n" in text
+    assert "| information_schema |\n+--------------------+\n2 rows in set" in text

@@ -225,3 +225,20 @@ async def test_every_mysql_line_is_logged_when_typed(make_honeypot):
     assert inputs.count("mysql -u shopfront -p") == 1  # logged once, early
     first = events_of(log, "mirage.program.input")[0]
     assert started["timestamp"] <= first["timestamp"]
+
+
+async def test_ctrl_d_at_the_mysql_prompt_as_measured(make_honeypot):
+    hp, _, conn, proc = await open_shell(make_honeypot)
+    token = hp.persona.honeytoken("db_shopfront").value
+    async with conn:
+        proc.stdin.write("mysql -u shopfront -p\r")
+        await read_until(proc.stdout, "Enter password: ")
+        proc.stdin.write(token + "\r")
+        await read_until(proc.stdout, "mysql> ")
+        proc.stdin.write("sel\x04")  # text on the line: libedit rings twice and keeps it
+        out = await read_until(proc.stdout, "\a\a")
+        proc.stdin.write("\x15\x04")  # an empty line: "^DBye"
+        out += await read_until(proc.stdout, PROMPT)
+        assert "sel\a\a" in out and "^DBye\r\n" in out
+        proc.stdin.write("exit\r")
+        await read_until(proc.stdout, "logout")

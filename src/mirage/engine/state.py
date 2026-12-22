@@ -313,6 +313,13 @@ class ShellState:
         out.err(f"{self.error_prefix()}{message}\n")
 
 
+# what a login shell's /etc/profile.d adds (ref-ubuntu: SSH login, sudo -i, su -)
+LOGIN_PROFILE_ENV: dict[str, str | None] = {
+    "XDG_DATA_DIRS": "/usr/local/share:/usr/share:/var/lib/snapd/desktop",
+    "DEBUGINFOD_URLS": "https://debuginfod.ubuntu.com ",
+}
+
+
 def initial_env(
     persona: Persona,
     user: User,
@@ -343,13 +350,13 @@ def initial_env(
         "XDG_SESSION_ID": str(session_id),
         "XDG_SESSION_TYPE": "tty",
         "DBUS_SESSION_BUS_ADDRESS": f"unix:path=/run/user/{user.uid}/bus",
-        "XDG_DATA_DIRS": "/usr/local/share:/usr/share:/var/lib/snapd/desktop",
+        "XDG_DATA_DIRS": LOGIN_PROFILE_ENV["XDG_DATA_DIRS"],
     }
     # pam_env reads /etc/default/locale for every SSH session, exec included (ref:
     # /etc/pam.d/sshd "pam_env.so envfile=/etc/default/locale").
     env["LANG"] = persona.system.lang
     if mode != "exec":
-        env["DEBUGINFOD_URLS"] = "https://debuginfod.ubuntu.com "  # /etc/profile.d (login)
+        env["DEBUGINFOD_URLS"] = LOGIN_PROFILE_ENV["DEBUGINFOD_URLS"]  # /etc/profile.d
     if term is not None:
         env["TERM"] = term
         env["SSH_TTY"] = "/dev/pts/0"

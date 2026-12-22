@@ -437,7 +437,10 @@ class SudoFacts(_Model):
     timeout: float = Field(default=300.0, gt=0)  # passwd_timeout: "sudo: timed out"
     fail_delay: tuple[float, float] = (1.7, 2.7)  # seconds after a wrong password
     cache: float = Field(default=900.0, ge=0)  # timestamp_timeout: no prompt again
-    sudoers_mtime: datetime | None = None  # /etc/sudoers (made from these facts)
+    # /etc/sudoers (made from these facts), /etc/sudoers.d and its README
+    sudoers_mtime: datetime | None = None
+    sudoers_dir_mtime: datetime | None = None
+    readme_mtime: datetime | None = None
 
 
 class SuFacts(_Model):
@@ -782,90 +785,90 @@ SUDOERS_PATH = "/etc/sudoers"
 SUDOERS_DIR = "/etc/sudoers.d"
 # Ubuntu's /etc/sudoers (package sudo; sudo-rs reads the same file). From knowledge, to be
 # checked with scripts/measure_m6b.sh; the secure_path and the group come from the persona.
-_SUDOERS = """\
-#
-# This file MUST be edited with the 'visudo' command as root.
-#
-# Please consider adding local content in /etc/sudoers.d/ instead of
-# directly modifying this file.
-#
-# See the man page for details on how to write a sudoers file.
-#
-Defaults\tenv_reset
-Defaults\tmail_badpass
-Defaults\tsecure_path="{secure_path}"
+# /etc/sudoers and /etc/sudoers.d/README as measured on ref-ubuntu (scripts/measure_m6b.sh;
+# sudoers: {secure_path} and {group} from the sudo facts). One string per line: the
+# files keep their trailing spaces.
+_SUDOERS = (
+    "#\n"
+    "# This file MUST be edited with the 'visudo' command as root.\n"
+    "#\n"
+    "# Please consider adding local content in /etc/sudoers.d/ instead of\n"
+    "# directly modifying this file.\n"
+    "#\n"
+    "# See the man page for details on how to write a sudoers file.\n"
+    "#\n"
+    "Defaults\tenv_reset\n"
+    "Defaults\tmail_badpass\n"
+    'Defaults\tsecure_path="{secure_path}"\n'
+    "\n"
+    "# This fixes CVE-2005-4890 and possibly breaks some versions of kdesu\n"
+    "# (#1011624, https://bugs.kde.org/show_bug.cgi?id=452532)\n"
+    "Defaults\tuse_pty\n"
+    "\n"
+    "# This preserves proxy settings from user environments of root\n"
+    "# equivalent users (group sudo)\n"
+    '#Defaults:%sudo env_keep += "http_proxy https_proxy ftp_proxy all_proxy no_proxy"\n'
+    "\n"
+    "# This allows running arbitrary commands, but so does ALL, and it means\n"
+    "# different sudoers have their choice of editor respected.\n"
+    '#Defaults:%sudo env_keep += "EDITOR"\n'
+    "\n"
+    "# Completely harmless preservation of a user preference.\n"
+    '#Defaults:%sudo env_keep += "GREP_COLOR"\n'
+    "\n"
+    "# While you shouldn't normally run git as root, you need to with etckeeper\n"
+    '#Defaults:%sudo env_keep += "GIT_AUTHOR_* GIT_COMMITTER_*"\n'
+    "\n"
+    "# Per-user preferences; root won't have sensible values for them.\n"
+    '#Defaults:%sudo env_keep += "EMAIL DEBEMAIL DEBFULLNAME"\n'
+    "\n"
+    '# "sudo scp" or "sudo rsync" should be able to use your SSH agent.\n'
+    '#Defaults:%sudo env_keep += "SSH_AGENT_PID SSH_AUTH_SOCK"\n'
+    "\n"
+    "# Ditto for GPG agent\n"
+    '#Defaults:%sudo env_keep += "GPG_AGENT_INFO"\n'
+    "\n"
+    "# Host alias specification\n"
+    "\n"
+    "# User alias specification\n"
+    "\n"
+    "# Cmnd alias specification\n"
+    "\n"
+    "# User privilege specification\n"
+    "root\tALL=(ALL:ALL) ALL\n"
+    "\n"
+    "# Members of the admin group may gain root privileges\n"
+    "%admin ALL=(ALL) ALL\n"
+    "\n"
+    "# Allow members of group {group} to execute any command\n"
+    "%{group}\tALL=(ALL:ALL) ALL\n"
+    "\n"
+    '# See sudoers(5) for more information on "@include" directives:\n'
+    "\n"
+    "@includedir /etc/sudoers.d\n"
+)
 
-# This fixes CVE-2005-4890 and possibly breaks some versions of kdesu
-# (#1011624, https://bugs.kali.org/view.php?id=6259)
-Defaults\tuse_pty
-
-# This preserves proxy settings from user environments of root
-# equivalent users (group sudo)
-#Defaults:%sudo env_keep += "http_proxy https_proxy ftp_proxy all_proxy no_proxy"
-
-# This allows running arbitrary commands, but so does ALL, and it means
-# different sudoers have their choice of editor respected.
-#Defaults:%sudo env_keep += "EDITOR"
-
-# Completely harmless preservation of a user preference.
-#Defaults:%sudo env_keep += "GREP_COLOR"
-
-# While you shouldn't normally run git as root, you need to with etckeeper
-#Defaults:%sudo env_keep += "GIT_AUTHOR_* GIT_COMMITTER_*"
-
-# Per-user preferences; root won't have sensible values for them.
-#Defaults:%sudo env_keep += "EMAIL DEBEMAIL DEBFULLNAME"
-
-# "sudo scp" or "sudo rsync" should be able to use your SSH agent.
-#Defaults:%sudo env_keep += "SSH_AGENT_PID SSH_AUTH_SOCK"
-
-# Ditto for GPG agent
-#Defaults:%sudo env_keep += "GPG_AGENT_INFO"
-
-# Host alias specification
-
-# User alias specification
-
-# Cmnd alias specification
-
-# User privilege specification
-root\tALL=(ALL:ALL) ALL
-
-# Members of the admin group may gain root privileges
-%admin ALL=(ALL) ALL
-
-# Allow members of group {group} to execute any command
-%{group}\tALL=(ALL:ALL) ALL
-
-# See sudoers(5) for more information on "@include" directives:
-
-@includedir /etc/sudoers.d
-"""
-_SUDOERS_README = """\
-#
-# The default /etc/sudoers file created on installation of the
-# sudo  package now includes the directive:
-#
-# \t@includedir /etc/sudoers.d
-#
-# This will cause sudo to read and parse any files in the /etc/sudoers.d
-# directory that do not end in '~' or contain a '.' character.
-#
-# Note that there must be at least one file in the sudoers.d directory (this
-# one will do).
-#
-# Note also, that because sudoers contents can vary widely, no attempt is
-# made to add this directive to existing sudoers files on upgrade.  Feel free
-# to add the above directive to the end of your /etc/sudoers file to enable
-# this functionality for existing installations if you wish! Sudo
-# versions older than the one in Debian 1.7.2p1-1 do not support this, but
-# there are no Debian releases with them.
-#
-# Finally, please note that using the visudo command is the recommended way
-# to update sudoers content, since it protects against many failure modes.
-# See the man page for visudo and sudoers for more information.
-#
-"""
+_SUDOERS_README = (
+    "#\n"
+    "# The default /etc/sudoers file created on installation of the\n"
+    "# sudo  package now includes the directive:\n"
+    "# \n"
+    "# \t@includedir /etc/sudoers.d\n"
+    "# \n"
+    "# This will cause sudo to read and parse any files in the /etc/sudoers.d \n"
+    "# directory that do not end in '~' or contain a '.' character, if it\n"
+    "# exists. It is not an error if the directory does not exist.\n"
+    "# \n"
+    "# Note also, that because sudoers contents can vary widely, no attempt is \n"
+    "# made to add this directive to existing sudoers files on upgrade.  Feel free\n"
+    "# to add the above directive to the end of your /etc/sudoers file to enable \n"
+    "# this functionality for existing installations if you wish!\n"
+    "#\n"
+    "# Finally, please note that using the visudo command is the recommended way\n"
+    "# to update sudoers content, since it protects against many failure modes.\n"
+    "# See the man page for visudo and sudoers for more information.\n"
+    "#\n"
+)
 
 
 def _with_sudoers(persona: Persona) -> Persona:
@@ -878,11 +881,10 @@ def _with_sudoers(persona: Persona) -> Persona:
     twice = sorted(declared & {SUDOERS_PATH, SUDOERS_DIR, f"{SUDOERS_DIR}/README"})
     if twice or SUDOERS_PATH in persona.files:
         raise PersonaError(f"sudo: {', '.join(twice) or SUDOERS_PATH} comes from the sudo section")
-    when = facts.sudoers_mtime
     entries = (
-        FsEntry(path=SUDOERS_PATH, type="file", mode="0440", mtime=when),
-        FsEntry(path=SUDOERS_DIR, mode="0750", mtime=when),
-        FsEntry(path=f"{SUDOERS_DIR}/README", type="file", mode="0440", mtime=when),
+        FsEntry(path=SUDOERS_PATH, type="file", mode="0440", mtime=facts.sudoers_mtime),
+        FsEntry(path=SUDOERS_DIR, mode="0755", mtime=facts.sudoers_dir_mtime),
+        FsEntry(path=f"{SUDOERS_DIR}/README", type="file", mode="0440", mtime=facts.readme_mtime),
     )
     text = _SUDOERS.format(secure_path=facts.secure_path, group=facts.group)
     files = {

@@ -9,19 +9,24 @@ are not modelled (None: information_schema, performance_schema, sys) has no TABL
 with a hand-written tokenizer (no regex, so no backtracking) and returns None for any
 shape it does not model; the caller then falls back to its own logic.
 
+Measured on ref-ubuntu (MySQL 8.4.13, scripts/measure_m6b.sh):
+
+- Without ORDER BY, SCHEMATA comes in the data dictionary's order: mysql,
+  information_schema, performance_schema, sys, then the databases as created. TABLES
+  follows the same schema order, each schema's tables by name (assumption).
+- A column without an alias is headed by its upper-case name (``select table_name``:
+  TABLE_NAME); an alias and ``count(...)`` are headed as typed.
+- Character sets: utf8mb3 / utf8mb3_general_ci for information_schema only; utf8mb4 /
+  utf8mb4_0900_ai_ci for every other database, performance_schema included.
+
 Assumptions (MySQL 8.4 on Linux, lower_case_table_names=0):
 
-- Without ORDER BY, rows come by schema, then table name, ascending (a real server's
-  order is the data dictionary's, which for these few rows is the same in practice).
 - SCHEMA_NAME, TABLE_SCHEMA and TABLE_NAME compare case-sensitively (the data dictionary
   uses a binary collation when names are case-sensitive on disk); the other columns
   compare case-insensitively. ``=`` and ``IN`` ignore trailing spaces (PAD SPACE).
-- Character sets: utf8mb4 / utf8mb4_0900_ai_ci for application databases, mysql and sys;
-  utf8mb3 / utf8mb3_general_ci for information_schema and performance_schema.
 - Every modelled table is an InnoDB BASE TABLE.
-- A column header is the column as typed (or its alias); ``SELECT *`` gives the
-  upper-case names. ``SELECT *`` on TABLES and the TABLES columns we do not model
-  (TABLE_ROWS, CREATE_TIME, ...) return None.
+- ``SELECT *`` on TABLES and the TABLES columns we do not model (TABLE_ROWS,
+  CREATE_TIME, ...) return None.
 """
 
 from __future__ import annotations
@@ -59,7 +64,9 @@ _TABLES_UNMODELLED = frozenset(
 )  # fmt: skip
 # columns compared case-sensitively (identifiers on a case-sensitive file system)
 _NAME_COLUMNS = frozenset({"schema_name", "table_schema", "table_name"})
-_UTF8MB3 = frozenset({"information_schema", "performance_schema"})
+_UTF8MB3 = frozenset({"information_schema"})
+# the data dictionary's schema order (SCHEMATA without ORDER BY), measured
+_DD_ORDER = ("mysql", "information_schema", "performance_schema", "sys")
 # words that end a FROM clause instead of naming an alias
 _CLAUSE_WORDS = frozenset(
     {
@@ -171,8 +178,9 @@ class _Column:
 @dataclass
 class _Item:
     kind: str  # "star", "column", "count"
-    header: str
+    header: str  # as typed (the alias, or the column's name)
     column: _Column | None = None  # column, or count(column)
+    aliased: bool = False  # the header is an alias
 
 
 @dataclass
@@ -295,7 +303,8 @@ class _Parser:
             header = self.text[token.start : closing.end]
             return _Item("count", self.alias() or header, column)
         column = self.column()
-        return _Item("column", self.alias() or column.name, column)
+        alias = self.alias()
+        return _Item("column", alias or column.name, column, aliased=alias is not None)
 
     def column(self) -> _Column:
         first = self.identifier()
@@ -437,7 +446,11 @@ _Row = list[str | None]  # None: NULL
 
 
 def _rows(facts: MysqlFacts, visible: Sequence[str], table: str) -> list[_Row]:
-    shown = sorted(d for d in set(visible) if d in facts.databases)
+    created = list(facts.databases)  # the persona's order: as the databases were made
+    shown = sorted(
+        (d for d in set(visible) if d in facts.databases),
+        key=lambda d: (_DD_ORDER.index(d) if d in _DD_ORDER else len(_DD_ORDER), created.index(d)),
+    )
     rows: list[_Row] = []
     if table == "schemata":
         for name in shown:
@@ -605,7 +618,10 @@ def _evaluate(facts: MysqlFacts, visible: Sequence[str], query: _Query) -> Answe
             -1 if item.column is None else _resolve(query, item.column, "field list")
             for item in query.items
         ]
-        header = [item.header for item in query.items]
+        header = [
+            columns[pick] if item.kind == "column" and not item.aliased else item.header
+            for item, pick in zip(query.items, picks, strict=True)
+        ]
     tests = [_test(query, c) for c in query.conditions]
     keys = _order_keys(query, picks)
 

@@ -14,8 +14,9 @@ the LLM (an interpreter: docs/SPEC.md §5.4).
 With a terminal (M6b), ``-p`` without a value asks "Enter password: " (echo off, Ctrl+C
 ignored, as measured on ref-ubuntu) and no statements start the ``mysql>`` monitor: a
 banner, results as tables with "N rows in set", "Query OK", "Database changed", errors
-with a bell, "Bye" on exit, quit, \q or Ctrl+D. Each line typed there is logged
-(mirage.program.input). Texts from MySQL 8.4 knowledge (no account on ref to measure).
+with a bell, "Bye" on exit, quit, \q or Ctrl+D; use, help and status as client
+commands. Each line typed there is logged (mirage.program.input). The texts were
+measured on ref-ubuntu as root (``sudo mysql``, scripts/measure_m6b.sh).
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from mirage.engine.state import Out, ShellState
 from mirage.engine.tty import read_line
 from mirage.engine.vfs import FSError, SessionFS, normalize
 from mirage.models import EventId, ReadRequest
+from mirage.persona import facts as persona_facts
 from mirage.persona.loader import MysqlAccount, MysqlFacts
 
 MAX_STATEMENTS = 200
@@ -407,6 +409,14 @@ _DYNAMIC_PRIVILEGES = (
     "TELEMETRY_LOG_ADMIN,TRANSACTION_GTID_TAG,XA_RECOVER_ADMIN"
 )
 _LITERAL = re.compile(r"""-?\d+(?:\.\d+)?|'([^'\\]*)'|"([^"\\]*)\"""")
+# one item of a select list of literals: the literal, an optional alias, then , or the end
+_LITERAL_ITEM = re.compile(
+    r"""\s*(-?\d{1,20}(?:\.\d{1,20})?|'([^'\\]*)'|"([^"\\]*)")"""
+    r"""(?:\s+as\s+(?:(\w{1,64})|`([^`]{1,64})`|'([^']{1,64})'|"([^"]{1,64})"))?\s*(,|$)""",
+    re.IGNORECASE,
+)
+MAX_LITERALS = 64
+_NUMBER = re.compile(r"-?\d+(?:\.\d+)?")
 _USER_HOST = re.compile(r"^select\s+(user|host)\s*,\s*(user|host)\s+from\s+mysql\s*\.\s*user$")
 
 
@@ -414,6 +424,26 @@ _USER_HOST = re.compile(r"^select\s+(user|host)\s*,\s*(user|host)\s+from\s+mysql
 class _Result:
     header: list[str]
     rows: list[list[str]]
+
+
+def _literals(expression: str) -> _Result | None:
+    """``select 1, 'x' as b``: one row of literals, each headed by its alias or by the
+    value (the text of a string). None for anything else."""
+    header: list[str] = []
+    row: list[str] = []
+    pos = 0
+    while pos < len(expression) and len(row) < MAX_LITERALS:
+        match = _LITERAL_ITEM.match(expression, pos)
+        if match is None or match.end() == pos:
+            return None
+        number, single, double, *alias, comma = match.groups()
+        value = next(v for v in (single, double, number) if v is not None)
+        row.append(value)
+        header.append(next((a for a in alias if a is not None), value))
+        pos = match.end()
+        if not comma:
+            return _Result(header, [row]) if pos >= len(expression) else None
+    return None
 
 
 def _execute(state: ShellState, s: _Session, statement: str) -> _Result | str | None:
@@ -445,10 +475,9 @@ def _execute(state: ShellState, s: _Session, statement: str) -> _Result | str | 
         value = _function(state, s, expression.lower())
         if value is not None:
             return _Result([expression], [[value]])
-        literal = _LITERAL.fullmatch(expression)
-        if literal is not None:  # select 1, select 'x': the value names its column
-            text = next((g for g in literal.groups() if g is not None), expression)
-            return _Result([text], [[text]])
+        literals = _literals(expression)
+        if literals is not None:  # select 1, select 'x' as a: the value or alias names it
+            return literals
         match = _USER_HOST.match(low)
         if match:
             if not s.account.admin:
@@ -616,14 +645,25 @@ def _format(result: _Result, style: str, header: bool) -> str:
             max(len(h), *(len(r[i]) for r in result.rows)) for i, h in enumerate(result.header)
         ]
         rule = "+" + "+".join("-" * (w + 2) for w in widths) + "+"
+        # mysql right-aligns numeric columns (measured: count(*)); without column types a
+        # column whose every value is a number counts as numeric
+        numeric = [
+            all(_NUMBER.fullmatch(r[i]) or r[i] == "NULL" for r in result.rows)
+            and any(r[i] != "NULL" for r in result.rows)
+            for i in range(len(widths))
+        ]
 
-        def row(cells: list[str]) -> str:
-            return "| " + " | ".join(c.ljust(w) for c, w in zip(cells, widths, strict=True)) + " |"
+        def row(cells: list[str], align: list[bool]) -> str:
+            padded = (
+                c.rjust(w) if right else c.ljust(w)
+                for c, w, right in zip(cells, widths, align, strict=True)
+            )
+            return "| " + " | ".join(padded) + " |"
 
         lines = [rule]
         if header:
-            lines += [row(result.header), rule]
-        lines += [row(r) for r in result.rows] + [rule]
+            lines += [row(result.header, [False] * len(widths)), rule]
+        lines += [row(r, numeric) for r in result.rows] + [rule]
         return "\n".join(lines) + "\n"
     lines = ["\t".join(result.header)] if header else []
     lines += ["\t".join(_escape(v) for v in r) for r in result.rows]
@@ -746,7 +786,7 @@ def _banner(state: ShellState, s: _Session, opts: _Options) -> str:
         )
     )
     lines = []
-    if s.database is not None and s.facts.databases.get(s.database) and "A" not in opts.flags:
+    if _rehash(s, opts):
         lines += [_REHASH, ""]
     lines += [
         "Welcome to the MySQL monitor.  Commands end with ; or \\g.",
@@ -771,6 +811,15 @@ _REHASH = (
 )
 
 
+def _rehash(s: _Session, opts: _Options) -> bool:
+    """mysql reads the table names for completion when it enters a database (not with
+    -A). Measured for mysql and information_schema; a database without tables: no."""
+    if s.database is None or s.database not in s.facts.databases or "A" in opts.flags:
+        return False
+    tables = s.facts.databases[s.database]
+    return tables is None or len(tables) > 0  # None: not modelled, but there are tables
+
+
 def _rows(count: int) -> str:
     return f"{count} row{'' if count == 1 else 's'} in set (0.00 sec)\n\n"
 
@@ -789,20 +838,29 @@ def _answer(
     elif result is not None or word in _SELECT_LIKE:
         out.out("Empty set (0.00 sec)\n\n")
     elif word == "use":
-        if s.facts.databases.get(s.database or "") and "A" not in opts.flags:
+        if _rehash(s, opts):
             out.out(_REHASH + "\n\n")
         out.out("Database changed\n")
     else:
         out.out("Query OK, 0 rows affected (0.00 sec)\n\n")
 
 
-def _client_command(line: str) -> str | None:
-    """mysql's own commands, first on a line: exit/quit/\\q, \\c (clear)."""
-    word = line.strip().rstrip(";").strip().lower()
-    if word in ("exit", "quit", "\\q"):
-        return "quit"
+def _client_command(line: str) -> tuple[str, str] | None:
+    """mysql's own commands, first on a line (a ; may end them): exit/quit/\\q,
+    help/\\h/?, status/\\s, use/\\u db; \\c (clear) at the end of any line."""
+    text = line.strip().rstrip(";").strip()
+    word, _, rest = text.partition(" ")
+    word = word.lower()
+    if text.lower() in ("exit", "quit", "\\q"):
+        return "quit", ""
+    if text.lower() in ("help", "\\h", "?", "\\?"):
+        return "help", ""
+    if text.lower() in ("status", "\\s"):
+        return "status", ""
+    if word in ("use", "\\u") and rest.strip() and " " not in rest.strip():
+        return "use", rest.strip().strip("`")
     if line.rstrip().endswith("\\c"):
-        return "clear"
+        return "clear", ""
     return None
 
 
@@ -832,12 +890,20 @@ async def _monitor(state: ShellState, s: _Session, opts: _Options, out: Out) -> 
             state.emit(EventId.PROGRAM_INPUT, program="mysql", input=line[:MAX_LOGGED_INPUT])
             tokenwatch.scan_argv(state, ["mysql", line])
         plain = scanner.quote is None and not scanner.in_comment
-        command = _client_command(line) if plain else None
-        if command == "quit" and not scanner.started:
-            out.out("Bye\n")
-            return 0
+        command, argument = (_client_command(line) if plain else None) or ("", "")
         if command == "clear":
             scanner = _Scanner(limit=MAX_BUFFER_CHARS)
+            continue
+        if command and not scanner.started:  # named commands: only on an empty buffer
+            if command == "quit":
+                out.out("Bye\n")
+                return 0
+            if command == "help":
+                out.out(_HELP)
+            elif command == "status":
+                out.out(_status(state, s))
+            else:
+                _answer(state, s, f"use {argument}", False, out, opts)
             continue
         scanner.feed(line + "\n")
         for statement, vertical, _, _ in scanner.take():
@@ -845,3 +911,99 @@ async def _monitor(state: ShellState, s: _Session, opts: _Options, out: Out) -> 
                 out.out("Bye\n")
                 return 0
             _answer(state, s, statement, vertical, out, opts)
+
+
+# mysql 8.4's client help (measured on ref-ubuntu)
+_HELP = """
+For information about MySQL products and services, visit:
+   http://www.mysql.com/
+For developer information, including the MySQL Reference Manual, visit:
+   http://dev.mysql.com/
+To buy MySQL Enterprise support, training, or other products, visit:
+   https://shop.mysql.com/
+
+List of all MySQL commands:
+Note that all text commands must be first on line and end with ';'
+?         (\\?) Synonym for `help'.
+clear     (\\c) Clear the current input statement.
+connect   (\\r) Reconnect to the server. Optional arguments are db and host.
+delimiter (\\d) Set statement delimiter.
+edit      (\\e) Edit command with $EDITOR.
+ego       (\\G) Send command to mysql server, display result vertically.
+exit      (\\q) Exit mysql. Same as quit.
+go        (\\g) Send command to mysql server.
+help      (\\h) Display this help.
+nopager   (\\n) Disable pager, print to stdout.
+notee     (\\t) Don't write into outfile.
+pager     (\\P) Set PAGER [to_pager]. Print the query results via PAGER.
+print     (\\p) Print current command.
+prompt    (\\R) Change your mysql prompt.
+quit      (\\q) Quit mysql.
+rehash    (\\#) Rebuild completion hash.
+source    (\\.) Execute an SQL script file. Takes a file name as an argument.
+status    (\\s) Get status information from the server.
+system    (\\!) Execute a system shell command, if enabled
+tee       (\\T) Set outfile [to_outfile]. Append everything into given outfile.
+use       (\\u) Use another database. Takes database name as argument.
+charset   (\\C) Switch to another charset. Might be needed for processing binlog with \
+multi-byte charsets.
+warnings  (\\W) Show warnings after every statement.
+nowarning (\\w) Don't show warnings after every statement.
+resetconnection(\\x) Clean session context.
+query_attributes Sets string parameters (name1 value1 name2 value2 ...) for the next query \
+to pick up.
+ssl_session_data_print Serializes the current SSL session data to stdout or file
+
+For server side help, type 'help contents'
+
+"""
+
+
+def _nice_time(seconds: int) -> str:
+    """mysql's uptime: "1 day 2 hours 43 min 31 sec" (leading zero units left out)."""
+    days, rest = divmod(seconds, 86400)
+    hours, rest = divmod(rest, 3600)
+    minutes, secs = divmod(rest, 60)
+    parts = []
+    if days:
+        parts.append(f"{days} day{'s' if days != 1 else ''}")
+    if days or hours:
+        parts.append(f"{hours} hour{'s' if hours != 1 else ''}")
+    if days or hours or minutes:
+        parts.append(f"{minutes} min")
+    parts.append(f"{secs} sec")
+    return " ".join(parts)
+
+
+def _status(state: ShellState, s: _Session) -> str:
+    """``status`` (\\s) as measured for a socket connection; the counters are made from
+    the server's uptime (the measured server: 337 questions in 26.7 hours)."""
+    uptime = int(persona_facts.uptime_seconds(state.persona, state.fs.now()))
+    questions = 50 + uptime * 337 // 96211
+    database = s.database or ""
+    db_charset = "utf8mb3" if database == "information_schema" else "utf8mb4"
+    version = s.facts.version
+    return (
+        "--------------\n"
+        f"mysql  Ver {version} for Linux on x86_64 ((Ubuntu))\n\n"
+        f"Connection id:\t\t{state.mysql_connection}\n"
+        f"Current database:\t{database}\n"
+        f"Current user:\t\t{s.account.user}@localhost\n"
+        "SSL:\t\t\tNot in use\n"
+        "Current pager:\t\tstdout\n"
+        "Using outfile:\t\t''\n"
+        "Using delimiter:\t;\n"
+        f"Server version:\t\t{version} (Ubuntu)\n"
+        "Protocol version:\t10\n"
+        "Connection:\t\tLocalhost via UNIX socket\n"
+        "Server characterset:\tutf8mb4\n"
+        f"Db     characterset:\t{db_charset}\n"
+        "Client characterset:\tutf8mb4\n"
+        "Conn.  characterset:\tutf8mb4\n"
+        "UNIX socket:\t\t/var/run/mysqld/mysqld.sock\n"
+        "Binary data as:\t\tHexadecimal\n"
+        f"Uptime:\t\t\t{_nice_time(uptime)}\n\n"
+        f"Threads: 2  Questions: {questions}  Slow queries: 0  Opens: 313  Flush tables: 3  "
+        f"Open tables: 232  Queries per second avg: {questions / max(uptime, 1):.3f}\n"
+        "--------------\n\n"
+    )

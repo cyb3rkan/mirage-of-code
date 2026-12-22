@@ -676,7 +676,11 @@ class _Reading:
                     return i + 1, "interrupt"
             elif ch == "\x04":
                 if not self.chars:
+                    if self.request.echo == "line":  # mysql> Ctrl+D: "^DBye" (measured)
+                        self._echo(session, "^D")
                     return i + 1, "eof"
+                if self.request.echo == "line":  # mysql (libedit) rings twice, keeps the line
+                    self._echo(session, "\a\a")
             elif ch in "\x7f\x08":
                 if self.chars:
                     self.chars.pop()

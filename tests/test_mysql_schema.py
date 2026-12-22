@@ -30,6 +30,16 @@ def limited() -> list[str]:
     return ["information_schema", "performance_schema", "shopfront"]
 
 
+DD_ORDER = ("mysql", "information_schema", "performance_schema", "sys")
+
+
+def dd(names) -> list[str]:
+    """SCHEMATA's order without ORDER BY (measured): the system schemas in the data
+    dictionary's order, then the databases as created."""
+    names = list(names)
+    return [n for n in DD_ORDER if n in names] + [n for n in names if n not in DD_ORDER]
+
+
 def column(result, index: int = 0) -> list[str]:
     assert isinstance(result, tuple), result
     return [row[index] for row in result[1]]
@@ -44,7 +54,8 @@ def known_tables(facts: MysqlFacts, visible: list[str]) -> list[tuple[str, str]]
 
 def test_schemata_matches_show_databases(facts, admin):
     result = answer(facts, admin, None, "SELECT schema_name FROM information_schema.schemata")
-    assert result == (["schema_name"], [[d] for d in sorted(facts.databases)])
+    # measured: the column is headed by its upper-case name, rows in dictionary order
+    assert result == (["SCHEMA_NAME"], [[d] for d in dd(facts.databases)])
 
 
 def test_schemata_star_has_mysql_columns_and_charsets(facts, admin):
@@ -58,19 +69,19 @@ def test_schemata_star_has_mysql_columns_and_charsets(facts, admin):
         "DEFAULT_ENCRYPTION",
     ]
     by_name = {row[1]: row for row in rows}
-    assert list(by_name) == sorted(facts.databases)
+    assert list(by_name) == dd(facts.databases)
     assert by_name["shopfront"] == [
         "def", "shopfront", "utf8mb4", "utf8mb4_0900_ai_ci", "NULL", "NO",
     ]  # fmt: skip
     assert by_name["mysql"][2:4] == ["utf8mb4", "utf8mb4_0900_ai_ci"]
     assert by_name["sys"][2:4] == ["utf8mb4", "utf8mb4_0900_ai_ci"]
-    for name in ("information_schema", "performance_schema"):
-        assert by_name[name][2:4] == ["utf8mb3", "utf8mb3_general_ci"]
+    assert by_name["performance_schema"][2:4] == ["utf8mb4", "utf8mb4_0900_ai_ci"]  # measured
+    assert by_name["information_schema"][2:4] == ["utf8mb3", "utf8mb3_general_ci"]
 
 
 def test_limited_account_does_not_see_other_databases(facts, limited):
     result = answer(facts, limited, None, "select schema_name from information_schema.schemata")
-    assert column(result) == limited
+    assert column(result) == dd(limited)
     result = answer(
         facts, limited, None, "select distinct table_schema from information_schema.tables"
     )
@@ -81,7 +92,7 @@ def test_limited_account_does_not_see_other_databases(facts, limited):
         None,
         "select table_name from information_schema.tables where table_schema='mysql'",
     )
-    assert result == (["table_name"], [])
+    assert result == (["TABLE_NAME"], [])
 
 
 # --- TABLES --------------------------------------------------------------------------------
@@ -113,16 +124,16 @@ def test_tables_fixed_columns(facts, admin):
         None,
         "select table_catalog, table_type, engine from information_schema.tables limit 1",
     )
-    assert result == (["table_catalog", "table_type", "engine"], [["def", "BASE TABLE", "InnoDB"]])
+    assert result == (["TABLE_CATALOG", "TABLE_TYPE", "ENGINE"], [["def", "BASE TABLE", "InnoDB"]])
 
 
 def test_database_function_and_plain_name_in_information_schema(facts, admin):
     query = "select table_name from information_schema.tables where table_schema = database()"
     assert column(answer(facts, admin, "shopfront", query)) == list(facts.databases["shopfront"])
-    assert answer(facts, admin, None, query) == (["table_name"], [])  # database() is NULL
+    assert answer(facts, admin, None, query) == (["TABLE_NAME"], [])  # database() is NULL
     # USE information_schema; then the bare table names work
     plain = answer(facts, admin, "information_schema", "select schema_name from schemata")
-    assert column(plain) == sorted(facts.databases)
+    assert column(plain) == dd(facts.databases)
     assert answer(facts, admin, "shopfront", "select schema_name from schemata") is None
 
 
@@ -135,7 +146,11 @@ def test_case_insensitive_keywords_and_backticks(facts, admin):
     ):
         assert column(answer(facts, admin, None, query)) == expected, query
     header, _ = answer(facts, admin, None, "select `Table_Name` from information_schema.tables")
-    assert header == ["Table_Name"]  # as typed
+    assert header == ["TABLE_NAME"]  # measured: the column's own name, whatever the case
+    header, _ = answer(
+        facts, admin, None, "select table_name as `Table_Name` from information_schema.tables"
+    )
+    assert header == ["Table_Name"]  # an alias: as typed
 
 
 def test_alias_on_table_and_column(facts, admin):
@@ -162,14 +177,14 @@ IS, PS = "information_schema", "performance_schema"
     [
         ("schema_name = 'mysql'", ["mysql"]),
         ("schema_name = 'MYSQL'", []),  # case-sensitive names (Linux)
-        ("schema_name != 'mysql'", [IS, PS, "shopfront", "sys"]),
+        ("schema_name != 'mysql'", [IS, PS, "sys", "shopfront"]),
         ("schema_name <> 'sys' and schema_name <> 'mysql'", [IS, PS, "shopfront"]),
-        ("schema_name in ('sys', 'shopfront', 'nope')", ["shopfront", "sys"]),
+        ("schema_name in ('sys', 'shopfront', 'nope')", ["sys", "shopfront"]),
         (f"schema_name not in ('{IS}','mysql','{PS}','sys')", ["shopfront"]),
         ("schema_name like '%schema'", [IS, PS]),
         ("schema_name like 's_s'", ["sys"]),
-        ("schema_name not like '%schema%'", ["mysql", "shopfront", "sys"]),
-        ("default_character_set_name = 'UTF8MB3'", [IS, PS]),
+        ("schema_name not like '%schema%'", ["mysql", "sys", "shopfront"]),
+        ("default_character_set_name = 'UTF8MB3'", [IS]),  # measured
         ("sql_path is null and schema_name like 'm%'", ["mysql"]),
         ("sql_path is not null", []),
         ("sql_path = 'x'", []),
@@ -258,9 +273,10 @@ def test_order_by_and_limit(facts, admin):
         column(answer(facts, admin, None, base + " order by 1 desc limit 2"))
         == everything[::-1][:2]
     )
-    assert column(answer(facts, admin, None, base + " limit 2")) == everything[:2]
-    assert column(answer(facts, admin, None, base + " limit 1, 2")) == everything[1:3]
-    assert column(answer(facts, admin, None, base + " limit 2 offset 3")) == everything[3:5]
+    natural = dd(facts.databases)  # without ORDER BY: the dictionary's order
+    assert column(answer(facts, admin, None, base + " limit 2")) == natural[:2]
+    assert column(answer(facts, admin, None, base + " limit 1, 2")) == natural[1:3]
+    assert column(answer(facts, admin, None, base + " limit 2 offset 3")) == natural[3:5]
     assert column(answer(facts, admin, None, base + " limit 0")) == []
     result = answer(
         facts,

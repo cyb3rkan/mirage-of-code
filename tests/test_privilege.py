@@ -218,14 +218,30 @@ async def test_only_the_login_password_opens_sudo(engine, persona):
     )
 
 
-async def test_a_user_outside_the_sudo_group_is_refused_after_the_password(engine, persona):
+async def test_a_user_outside_the_sudo_group_is_refused_before_the_password(engine, persona):
     assert not privilege.is_sudoer(
         engine_state(shell(engine, user="www-data")), persona.user("www-data")
     )
-    result, _, _ = await run(shell(engine, user="www-data", password="pw"), "sudo id", "pw")
-    assert result.text.endswith(
-        "sudo: I'm sorry www-data. You do not have permission to run sudo on web-prod-02.\n"
+    # measured (runuser -u nobody -- sudo id): no prompt, -n alike
+    for line in ("sudo id", "sudo -n true"):
+        result, terminal, _ = await run(shell(engine, user="www-data", password="pw"), line)
+        assert result.text == "sudo: I'm sorry www-data. I'm afraid I can't do that\n"
+        assert result.exit_status == 1 and terminal.requests == []
+
+
+async def test_sudo_list_as_measured(engine):
+    sh = shell(engine)
+    sh.state.sudo_until = float("inf")
+    heading = "User deploy may run the following commands on web-prod-02:\n"
+    assert (await sh.run("sudo -l")).text == heading + "    (ALL : ALL) ALL\n"
+    assert (await sh.run("sudo -ll")).text == (
+        heading + "\nSudoers entry:\n    RunAsUsers: ALL\n    RunAsGroups: ALL\n"
+        "    Commands:\n\tALL\n"
     )
+    assert (await sh.run("sudo -l -U nobody")).text == (
+        "User nobody is not allowed to run sudo on web-prod-02.\n"
+    )
+    assert (await sh.run("sudo -l id")).text == "/usr/bin/id\n"
 
 
 def engine_state(sh):
@@ -246,8 +262,30 @@ async def test_sudo_environment(engine):
     assert env["USER"] == env["LOGNAME"] == "root"
     assert env["HOME"] == "/root"
     assert env["SUDO_USER"] == "deploy" and env["SUDO_UID"] == "1000"
-    assert env["SUDO_COMMAND"] == "env"
+    # measured: the resolved path, sudo-rs's SUDO_HOME, no MAIL
+    assert env["SUDO_COMMAND"] == "/usr/bin/env"
+    assert env["SUDO_HOME"] == "/home/deploy" and "MAIL" not in env
     assert env["PATH"] == sh.state.persona.sudo.secure_path
+
+
+async def test_the_shell_of_sudo_i_and_su_runs_a_command_as_measured(engine):
+    sh = shell(engine)
+    result, _, _ = await run(sh, "cd /tmp; sudo -i env", PASSWORD)
+    env = dict(line.split("=", 1) for line in result.text.splitlines()[1:])
+    assert env["SUDO_COMMAND"] == "/usr/bin/bash -c env"
+    assert (env["PWD"], env["SHLVL"]) == ("/root", "0")
+    assert env["DEBUGINFOD_URLS"] == "https://debuginfod.ubuntu.com "  # profile.d
+    result, _, _ = await run(sh, "sudo -s env")
+    env = dict(line.split("=", 1) for line in result.text.splitlines())
+    assert (env["PWD"], env["SHLVL"]) == ("/tmp", "0") and "DEBUGINFOD_URLS" not in env
+    result, _, _ = await run(sh, "sudo su -c env")
+    env = dict(line.split("=", 1) for line in result.text.splitlines())
+    # su's PAM: /etc/environment's PATH, MAIL; the SUDO_* stay
+    assert env["PATH"] == sh.state.persona.system.path
+    assert env["MAIL"] == "/var/mail/root" and env["SUDO_USER"] == "deploy"
+    result, _, _ = await run(sh, "sudo su - -c env")
+    env = dict(line.split("=", 1) for line in result.text.splitlines())
+    assert "SUDO_USER" not in env and (env["PWD"], env["SHLVL"]) == ("/root", "0")
 
 
 async def test_sudo_l(engine):
@@ -415,14 +453,17 @@ async def test_no_shell_for_a_nologin_account(engine):
 async def test_sudoers_comes_from_the_sudo_facts(engine, persona):
     sh = shell(engine)
     assert (await sh.run("cat /etc/sudoers")).text == "cat: /etc/sudoers: Permission denied\n"
-    assert (await sh.run("ls /etc/sudoers.d")).exit_status == 2  # 0750 root
+    assert (await sh.run("ls /etc/sudoers.d")).text == "README\n"  # 0755 (measured)
     root = shell(engine, user="root", password="toor")
     text = (await root.run("cat /etc/sudoers")).text
     assert f'Defaults\tsecure_path="{persona.sudo.secure_path}"\n' in text
     assert f"%{persona.sudo.group}\tALL=(ALL:ALL) ALL\n" in text
     assert "@includedir /etc/sudoers.d\n" in text
+    # the measured file, byte for byte (1800 bytes), and its date
+    assert len(text.encode()) == 1800 and "https://bugs.kde.org/" in text
     listing = (await root.run("ls -l /etc/sudoers /etc/sudoers.d")).text
-    assert "-r--r----- 1 root root" in listing and "README" in listing
+    assert "-r--r----- 1 root root 1800 Jan 21  2026 /etc/sudoers\n" in listing
+    assert "-r--r----- 1 root root 863 Jan 14  2026 README\n" in listing
 
 
 async def test_out_lets_go_of_what_reached_the_terminal():

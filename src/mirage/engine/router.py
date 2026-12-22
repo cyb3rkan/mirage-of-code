@@ -63,6 +63,7 @@ from mirage.engine.llmpolicy import LLMUse, llm_use
 from mirage.engine.parser import AndOr, Group, Pipeline, Redirect, Simple, parse
 from mirage.engine.state import (
     HISTSIZE,
+    LOGIN_PROFILE_ENV,
     ROOT_ALIASES,
     SKEL_ALIASES,
     Out,
@@ -1337,6 +1338,9 @@ class EngineShell:
             out.err(f"sudo: user '{wanted}' not found\n")
             return 1
         invoker = state.user
+        if not privilege.is_sudoer(state, invoker):
+            out.err(privilege.NOT_SUDOER.format(user=invoker.name))
+            return 1
         if invoker.uid != 0 and self.engine.clock() >= state.sudo_until:
             if "n" in flags:
                 out.err("sudo: interactive authentication is required\n")
@@ -1352,42 +1356,64 @@ class EngineShell:
             )
             if status is not None:
                 return status
-            if not privilege.is_sudoer(state, invoker):
-                # assumption (not measured): sudo-rs's refusal after the password
-                out.err(
-                    f"sudo: I'm sorry {invoker.name}. You do not have permission to run "
-                    f"sudo on {state.persona.hostname}.\n"
-                )
-                return 1
             facts = state.persona.sudo
             state.sudo_until = self.engine.clock() + (facts.cache if facts else 900.0)
         if "v" in flags:
             return 0
         if "l" in flags:
-            return self._sudo_list(invoker, out)
+            return self._sudo_list(invoker, opts, out)
         if "e" in flags:
             self._routes[-1] = Route.UNMODELLED  # sudoedit: an editor
             return 1
-        env = privilege.sudo_env(state, invoker, target, opts.command)
         login = "i" in flags
-        if login or "s" in flags:
+        shell = login or "s" in flags
+        if shell:
             refused = privilege.unavailable(target)  # nologin: no shell to run
             if refused is not None:
                 out.out(refused)
                 return 1
-        if not opts.command and (login or "s" in flags):
+        env = privilege.sudo_env(
+            state, invoker, target, self._sudo_command(target, opts.command, shell=shell)
+        )
+        if login:
+            env.update(LOGIN_PROFILE_ENV)  # measured: sudo -i env
+        cwd = target.home if login and state.fs.exists(target.home) else state.cwd
+        if not opts.command and shell:
             env["SHLVL"] = "1"
             if self._nestable(out):
-                cwd = target.home if login and state.fs.exists(target.home) else state.cwd
                 identity.push(state, target, login=login, env=env, cwd=cwd)
                 return 0
         command = opts.command or ["bash"]  # in a pipe, $(...): the shell reads stdin
-        if opts.command and (login or "s" in flags):  # the target's shell runs it
+        if opts.command and shell:  # the target's shell runs it
             command = ["bash", "-c", " ".join(command)]
+            env = privilege.command_env(env, cwd)
         with identity.running_as(state, target, env):
-            if login and state.fs.exists(target.home):
-                state.cwd = target.home
+            state.cwd = cwd
             return await self._dispatch(command, out)
+
+    def _sudo_path(self, name: str) -> str | None:
+        """Where sudo finds a command: in secure_path (sudo -l id: /usr/bin/id)."""
+        state = self.state
+        if "/" in name:
+            path = normalize(name, state.cwd)
+            return path if state.fs.exists(path) else None
+        facts = state.persona.sudo
+        secure = facts.secure_path if facts else state.persona.system.path
+        return builtins.find_in_path(state, name, secure.split(":"))
+
+    def _sudo_command(self, target: User, command: list[str], *, shell: bool) -> list[str]:
+        """SUDO_COMMAND as measured: the resolved path and the arguments
+        (/usr/bin/env); with -i/-s the target's shell runs it (/usr/bin/bash -c env)."""
+        state = self.state
+        try:
+            shell_path = state.fs.resolve(target.shell)
+        except FSError:
+            shell_path = target.shell
+        if not command:
+            return [shell_path]
+        if shell:
+            return [shell_path, "-c", " ".join(command)]
+        return [self._sudo_path(command[0]) or command[0], *command[1:]]
 
     def _nestable(self, out: Out) -> bool:
         """Can a command start an interactive shell on this terminal (sudo -i, su,
@@ -1398,19 +1424,36 @@ class EngineShell:
             s.mode == "interactive" and s.script_depth == 0 and s.forks == 0 and out.stdin is None
         )
 
-    def _sudo_list(self, user: User, out: Out) -> int:
-        """sudo -l (assumption, not measured: the classic sudo layout, which sudo-rs
-        follows) for Ubuntu's %sudo rule."""
+    def _sudo_list(self, user: User, opts: privilege.SudoOptions, out: Out) -> int:
+        """sudo -l, -ll, -l -U user, -l command as measured (sudo-rs prints no
+        Defaults) for Ubuntu's rules: root and %sudo ALL=(ALL:ALL) ALL."""
         state = self.state
         host = state.persona.hostname
-        facts = state.persona.sudo
-        path = facts.secure_path if facts else state.persona.system.path
-        out.out(
-            f"Matching Defaults entries for {user.name} on {host}:\n"
-            f"    env_reset, mail_badpass, secure_path={path}, use_pty\n\n"
-            f"User {user.name} may run the following commands on {host}:\n"
-            "    (ALL : ALL) ALL\n"
-        )
+        other = opts.values.get("U")
+        if other is not None:
+            found = state.persona.user(other)
+            if found is None:
+                out.err(f"sudo: user '{other}' not found\n")  # assumption: as for -u
+                return 1
+            user = found
+        if not privilege.is_sudoer(state, user):
+            out.out(f"User {user.name} is not allowed to run sudo on {host}.\n")
+            return 0
+        if opts.command:
+            path = self._sudo_path(opts.command[0])
+            if path is None:  # assumption (not measured)
+                out.err(f"sudo: '{opts.command[0]}': command not found\n")
+                return 1
+            out.out(" ".join([path, *opts.command[1:]]) + "\n")
+            return 0
+        heading = f"User {user.name} may run the following commands on {host}:\n"
+        if "L" in opts.flags:  # -ll
+            out.out(
+                heading + "\nSudoers entry:\n    RunAsUsers: ALL\n    RunAsGroups: ALL\n"
+                "    Commands:\n\tALL\n"
+            )
+        else:
+            out.out(heading + "    (ALL : ALL) ALL\n")
         return 0
 
     async def _su(self, name: str, args: list[str], out: Out) -> int:
@@ -1458,9 +1501,11 @@ class EngineShell:
         env = privilege.su_env(state, target, login=login)
         cwd = target.home if login and state.fs.exists(target.home) else state.cwd
         if command is not None:
+            env = privilege.command_env(env, cwd)
             with identity.running_as(state, target, env):
                 state.cwd = cwd
                 return await self._dispatch(["bash", "-c", command], out)
+        env["SHLVL"] = privilege.shell_level(env)  # an interactive shell: one more
         if not self._nestable(out):  # a pipe, $(...): the shell reads stdin and ends
             with identity.running_as(state, target, env):
                 state.cwd = cwd
