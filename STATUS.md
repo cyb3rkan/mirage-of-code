@@ -66,8 +66,8 @@ parolasını ister, `su` başka hesaba açılmaz, token'lar reddedilip loglanır
 - **Olaylar ve rapor:** `mirage.prompt.password` (her deneme), `mirage.program.input` (`mysql>` satırı).
   Program okurken olaylar hemen yazılır. Raporda "Password prompts" ve "Program input" bölümleri,
   `privilege_attempt` bayrağı (alt ajanlar).
-- **Testler:** `test_privilege.py` 36, `test_mysql_monitor.py` 9, `test_tty_ssh.py` 11 (gerçek SSH),
-  `test_mysql_schema.py` 42, `test_prompt_report.py` 21. Tam paket: 2374 geçti, 3 atlandı.
+- **Testler:** `test_privilege.py` 36, `test_mysql_monitor.py` 14, `test_tty_ssh.py` 11 (gerçek SSH),
+  `test_mysql_schema.py` 42, `test_prompt_report.py` 21. Tam paket: 2379 geçti, 3 atlandı.
 - **Kararsız test (ayrı commit `b650e26`):** CPU'ya bağlı altı hız testi duvar saati yerine
   `time.process_time()` ile ölçülüyor; paralel yük artık onları düşürmüyor.
 - **Ölçülecekler:** `scripts/measure_m6b.sh` (salt okunur). Erkan ref'te çalıştıracak, çıktıya göre
@@ -90,6 +90,9 @@ Kodu yazmamış bir alt ajan güvenlik kurallarında ihlal bulmadı. Davranış 
 | L2 | düşük | nologin hesaba `sudo -i -u` kabuk açıyordu | düzeltildi |
 | L3 | düşük | bekleme sırasında Ctrl+C tampondaki tuşları silmiyordu | düzeltildi |
 | L5 | düşük | `mysql>`'de 1 MB'tan sonra istemler kayboluyordu | düzeltildi: terminale ulaşan çıktı bırakılır |
+| G1 | yüksek | (otomatik güvenlik incelemesi) `mysql>` her satırda tüm tamponu yeniden tarıyordu: açık tırnaklı uzun yapıştırma karesel CPU | düzeltildi (`d8570c0`): artımlı tarayıcı, her satırdan sonra döngüye dönüş |
+| G2 | orta | (otomatik) 1000. satırdan sonraki `mysql>` satırları loglanmıyor, token aranmıyordu | düzeltildi: her satır loglanır, sınırı olay log'unun bayt bütçesi koyar |
+| G3 | orta | (otomatik) ölçüm betiği root'la çalışan sürücüyü sabit `/tmp` yoluna yazıyordu | düzeltildi: `~/m6b-measure` (0700), `python3 -I` |
 | L4, L6–L8, küçükler | düşük/nit | aynı paketteki parolanın tuş sayımı, `sudo -i; id`, PTY'siz `sudo -S`, `mysql -p` Ctrl+C flush | BACKLOG |
 
 ## M6a: yerel honeytoken'lar (push edildi)
