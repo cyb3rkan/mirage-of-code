@@ -11,7 +11,7 @@ rule (and an `llm_agent_candidate` flag).
 - **Report:** `mirage report` classifies a session offline from the log (mirage, Cowrie and the
   CyberLab dataset format).
 
-Status: phase 1 is complete; phase 2 is in progress (ATT&CK mapping done, honeytokens in progress).
+Status: phase 1 is complete; phase 2 is in progress (ATT&CK mapping and honeytokens done).
 The full design is in [`docs/SPEC.md`](docs/SPEC.md), written in Turkish.
 
 ## Security warning
@@ -177,10 +177,15 @@ The persona carries fake credentials in the files attackers look at first:
 Their values are made on the first `mirage serve` and kept in `data/honeytokens.json`
 (gitignored), so no two installations share them. The honeypot answers their use as the
 real server would:
-- MySQL accepts the right account and password;
-- SSH rejects every token, whatever the auth policy.
+- MySQL accepts the right account and password, on the command line, at
+  `mysql -p`'s prompt or in the interactive `mysql>` monitor;
+- SSH rejects every token, whatever the auth policy;
+- `sudo` and `su` ask for a password like Ubuntu's sudo-rs and util-linux su (texts and
+  delays measured on the reference VM) and never accept a token. `sudo` accepts only
+  the password the SSH login was accepted with, then gives a root command or shell.
 
-Every use and every read of a token is logged. `mirage report` links all sessions that
+Every use and every read of a token is logged, and so is every password typed at a
+prompt (`mirage.prompt.password`); those keys are never logged as typed commands. `mirage report` links all sessions that
 touched the same token, even from different addresses (`links` in `--list`).
 
 ## Architecture

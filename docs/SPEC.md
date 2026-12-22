@@ -1237,8 +1237,8 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
       veritabanında tablo başına `<tablo>.ibd`. Dizin 0700 `mysql:mysql`; deploy listeleyemez. Test her üçünün
       eşitliğini denetler.
     - Durum tutulmaz: `CREATE`/`INSERT` sonraki sorguya yansımaz (BACKLOG).
-  - **M6b'ye kalanlar:** `mysql -p` (değersiz istem), `mysql>` istemi, `sudo`/`su` istemi. Bugün
-    cevaplanmaz (unmodelled), giriş başarısızlığı ve token olayı yine de loglanır.
+  - **M6b'ye kalanlar:** `mysql -p` (değersiz istem), `mysql>` istemi, `sudo`/`su` istemi. M6a'da
+    cevaplanmadı (unmodelled), giriş başarısızlığı ve token olayı yine de loglandı. M6b'de yapıldı (aşağıda).
   - **Rapor (alt ajan):**
     - `Honeytokens` bölümü ve "aynı token'ı kullanan diğer oturumlar". Bir token'ın oturumları yalnız
       biri onu **kullandıysa** bağlanır; okuyanlar kullanana bağlanır, birbirine değil (her bot
@@ -1247,6 +1247,72 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     - `--list`'te `links` sütunu (T1, T2… ve açıklama satırı); `--json`'da `honeytokens: {events,
       related}`.
     - Tek oturum raporu, ancak oturumda token olayı varsa log'u ikinci kez hafif bir geçişle okur.
+- **Uygulama (M6b'de yapılan, 2026-12-22):**
+  - **Ölçüm:** ref-ubuntu 26.04'te `sudo` = sudo-rs 0.2.13, `su` = util-linux, `mysql` = 8.4.13 istemcisi.
+    PTY sürücüsüyle (doğrudan ve `bash -i` içinde) ölçüldü; yalnız yanlış parolalar kullanıldı.
+    - `sudo`: istem `[sudo: authenticate] Password: `, tuş başına `*` (pwfeedback), Enter'da yıldızlar
+      silinir. Yanlış parolada 1,7–2,7 s sonra `sudo: Authentication failed, try again.`. Üç denemeden sonra
+      `sudo: maximum 3 incorrect authentication attempts` (rc 1). Ctrl+C: yeni satır, rc 130, `^C` yok.
+      Ctrl+D: `sudo: Authentication required but not attempted`. 300 s boşta: `sudo: timed out`.
+    - `su`: istem `Password: `, yankı yok. Yanlış parolada 2,7–3,0 s, Ctrl+D'de 1 s sonra
+      `su: Authentication failure`. Ctrl+C rc 130, `^C` yok. İstemde zaman aşımı yok. Terminal yoksa
+      stdin'den okur: `Password: su: Authentication failure`.
+    - `mysql -p`: `Enter password: `, yankı yok, **Ctrl+C yok sayılır**. Ctrl+D'de hata aynı satırda
+      (`using password: NO`). Terminalde hata satırından sonra zil (`\a`).
+  - **Mekanizma:** motor bir `Reader` ile terminalden satır okur (`engine/tty.py`, `ReadRequest`:
+    `hidden`/`stars`/`line`, zaman aşımı, Ctrl+C'nin bitirip bitirmediği). SSH katmanı (`_read_line`) tuşları
+    istenen yankıyla işler. Satır düzenleyici ilk Enter'da durur; kalan tuşlar "tty tamponunda" kalır.
+    Bu tamponu o satırın çalıştırdığı program (sudo'nun parolası) ya da sonraki satır okur, böylece aynı
+    paketteki ya da paketlere bölünmüş bir parola komut olmaz. CR LF tek Enter'dır. Parola okumaları
+    `mirage.input.raw` üretmez (R2 karışmaz). Program kendi Ctrl+C metnini bastığında kabuk `^C` yazmaz
+    (`Interrupted(echo=False)`).
+  - **Terminal mesajları:** istem, parolanın ardından gelen yeni satır, bekleme ve hata metinleri her zaman
+    terminale gider; boruda ya da `$(...)` içinde de (`sudo id | cat`) komut çıktısından önce görünür.
+  - **Olayların zamanı:** bir program terminalden okumaya başlayınca satırın `cowrie.command.input`'u
+    (`route: handler`) ve o ana kadarki olaylar hemen yazılır. Sonrakiler her okumada yazılır (uzun bir
+    `mysql>` oturumunun satırları yazıldıkları anda loglanır). Terminale ulaşan çıktı bellekten bırakılır;
+    1 MB çıktı sınırı tüm oturuma değil, bellekte tutulana uygulanır.
+  - **Kural (Erkan'ın kararı):**
+    - `sudo` kullanıcının kendi parolasını ister: bu SSH bağlantısının kabul edildiği parola. Doğruysa komut
+      root olarak çalışır.
+    - `su` başka bir hesaba (root dahil) hiç açılmaz.
+    - Token'lar her zaman reddedilir ve loglanır.
+    - Kimin sudo yetkisi olduğu persona'dan gelir (`sudo.group`, Ubuntu `%sudo ALL=(ALL:ALL) ALL`). Süreler
+      ve metinler de persona'dan gelir (`sudo:`, `su:` bölümleri).
+  - **Olaylar:**
+    - Her parola denemesi `mirage.prompt.password` olayı üretir (program, kullanıcı, parola en çok 256
+      karakter, kabul, deneme no). Token'sa ayrıca `mirage.honeytoken.triggered` (`how: sudo|su|mysql`)
+      üretilir.
+    - `mysql>`'e yazılan her satır `mirage.program.input` olayıdır (komut değil).
+  - **Kimlik yığını (`engine/identity.py`):**
+    - `sudo cmd` tek komutu root olarak çalıştırır. Ortam sudo-rs `env_reset` gibidir (`SUDO_*`,
+      secure_path).
+    - `sudo -i`, `su -`, `sudo su -` root giriş kabuğu açar (`/root`, `SHLVL=1`).
+    - `sudo -s`, `sudo su`, `sudo bash`, `bash` giriş kabuğu olmayan bir kabuk açar.
+    - `exit`/Ctrl+D bir alt kabuğa döner: giriş kabuğunda `logout`, diğerlerinde `exit` basılır. Alt kabukta
+      `logout` hata verir. `kill -9 $$` yalnız iç kabuğu bitirir (`$?` 137).
+    - İç kabuk yalnız saldırganın yazdığı kabuktan açılır: alt kabukta, boruda, `$(...)` içinde, betikte
+      ya da stdin terminal değilken açılmaz. O durumda hedefin kabuğu stdin'i betik olarak çalıştırır
+      (`echo id | sudo -s`).
+    - nologin hesaba kabuk açılmaz (`This account is currently not available.`).
+    - İç içe kabuk sayısı en çok 8'dir.
+  - **`/etc/sudoers`** (0440 root) ve `/etc/sudoers.d/README` persona'nın `sudo:` bölümünden üretilir
+    (grup, secure_path). Böylece `sudo cat /etc/sudoers`, `sudo -l` ve sudo'nun yaptığı birbiriyle
+    çelişmez. Metin Ubuntu'nun varsayılanı (bilgiden); `scripts/measure_m6b.sh` ile doğrulanacak.
+  - **`mysql>` (metinler MySQL 8.4 bilgisinden, ref'te hesap yok):**
+    - Karşılama metni, `mysql> ` / `    -> ` / `    '> ` istemleri.
+    - Tablo çıktısı ve `N rows in set (0.00 sec)` / `Empty set` / `Query OK, 0 rows affected` /
+      `Database changed` (tablolu veritabanında `Reading table information ...`).
+    - Hatalar `at line` olmadan ve zil ile basılır.
+    - `\c` girişi temizler. `exit`/`quit`/`\q`/Ctrl+D `Bye` basar. Ctrl+C girişi bırakır.
+  - **`information_schema.schemata`/`tables`:** `SHOW DATABASES`/`SHOW TABLES` ile aynı persona verisinden
+    satır döner (`engine/handlers/mysql_schema.py`, alt ajan). WHERE (`=`, `IN`, `LIKE`, `IS NULL`,
+    `database()`), ORDER BY, LIMIT, COUNT ve bilinmeyen sütunda 1054 desteklenir. Diğer biçimler boş
+    sonuç verir (BACKLOG).
+  - **Ölçülecek varsayımlar:** `scripts/measure_m6b.sh` (salt okunur, parola gömülü değil; Erkan ref'te
+    çalıştırır). Ölçülenler: sudo-rs ortamı, `sudo -l`, sudoers dışı kullanıcının reddi (paroladan önce mi
+    sonra mı), `/etc/sudoers`, `mysql>` metinleri. Çıktıya göre persona ve metinler düzeltilecek.
+  - **Kalanlar:** `docs/BACKLOG.md` "Terminal okuma, `sudo`/`su`" ve "Sahte MySQL".
 
 ### M7 — LLM ajanı tespiti
 - **Kapsam:**

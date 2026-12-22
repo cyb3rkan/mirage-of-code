@@ -128,12 +128,13 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **Durumlu SQL:** `CREATE DATABASE/TABLE/USER`, `INSERT`, `DROP` bugün kabul edilir ama sonraki sorguya
   yansımaz (`CREATE DATABASE x; SHOW DATABASES` listede `x`'i göstermez). Oturum başına sınırlı bir katman
   (overlay gibi) gerekir. Gerçek veride saldırganın bunu denediği görülürse yapılır.
-- **Etkileşimli modun ayrıntıları (M6b ile):** `Query OK, 0 rows affected (0.01 sec)`, `N rows in set
-  (0.00 sec)`, `Empty set (0.00 sec)` satırları ve `-v` çıktısı. Batch modu bunları basmaz; `mysql>` istemi
-  M6b'de modellenince eklenecek.
+- **Etkileşimli modun kalanları (M6b'den):** `mysql>` istemi M6b'de yapıldı. Kalanlar: `-v` çıktısı,
+  `help`/`\h`, `status`/`\s`, `source`, `pager`, `prompt` istemci komutları, ok tuşu ve geçmiş, uyarı
+  sayısı (`Query OK, 1 row affected, 1 warning`), DDL/DML'de gerçek satır sayısı (bugün hep 0).
 - **Sabit cevaplanmayan ifadeler:** `SELECT NOW()`, `SELECT @@datadir`, `SHOW VARIABLES`, `SHOW GRANTS`,
-  `SHOW PROCESSLIST`, `information_schema` sorguları bugün boş sonuç verir. Gerçek veride en sık görülenler
-  persona'dan cevaplanmalı.
+  `SHOW PROCESSLIST` bugün boş sonuç verir. Gerçek veride en sık görülenler persona'dan cevaplanmalı.
+  `information_schema.schemata`/`tables` M6b'de persona'dan cevaplanıyor; `columns`, `user_privileges`,
+  `OR`/`GROUP BY`/`JOIN` içeren biçimler hâlâ boş sonuç verir.
 - **`grep -r`:** `grep` handler'ı özyinelemeli aramayı desteklemiyor (`grep -r DB_PASSWORD /var/www` → "Is a
   directory"). Saldırganların sık kullandığı bir keşif biçimi; M6a'dan önce de eksikti.
 - **Uzak `-h` sunucusu:** `mysql -h 10.0.0.5` bağlantı zaman aşımı beklemeden hemen 2003 verir.
@@ -143,10 +144,57 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
   onlarca görünüm). Tablo listeleri persona'ya ref ölçümüyle eklenmeli.
 - **`SHOW GRANTS` yetki listesi** bilgiden yazıldı (ref VM'e ulaşılamadı); MySQL 8.4.13 ile ölçülmeli.
 - **Tuzağa erişim (persona kararı):** `.env` ve `config.php` 0640 `www-data`, `debian.cnf` 0600 root; deploy
-  yalnız `.bash_history`'deki token'a ulaşır. `sudo` M6b'ye kadar beklemede. Deploy'u `www-data` grubuna
+  yalnız `.bash_history`'deki token'a ulaşır; deploy kendi parolasıyla `sudo` ile root olup hepsini
+  okuyabilir (M6b). Deploy'u `www-data` grubuna
   eklemek (`.bash_history`'deki `chown -R www-data:www-data` ile tutarlı) Erkan'ın kararı.
 - **Analiz:** token kullanımının ATT&CK eşlemesi (T1552.001 dosyada kimlik bilgisi, T1078 geçerli hesap)
   yapılmadı; `mirage.honeytoken.read` olayları oturum içinde tekilleştirilmez.
+
+## Terminal okuma, `sudo`/`su` (M6b'den kalanlar)
+- **ATT&CK T1548.003 (Sudo and Sudo Caching):** `attack_v20.1.json` bu tekniği içermiyor ve
+  `test_attack.py` verideki tekniklerin kurallarla birebir eşleşmesini istiyor. Veri dosyası teknikle yeniden
+  üretilip `sudo`/`su` parola istemi (`mirage.prompt.password`) için kural eklenmeli.
+- **`sudo -l` ve sudoers dışı kullanıcının ret metni** bilgiden yazıldı (klasik sudo düzeni); sudo-rs'te
+  doğru parolayla ölçülmeli (ölçüm için ref'te parolayı bilmek gerekir).
+- **sudo-rs ortamı** (`env_reset`: tutulan değişkenler, `SUDO_*`, `MAIL`) ve **önbellek süresi** (15 dk)
+  varsayım; ref'te `sudo env` ile ölçülmeli.
+- **`sudo -i` satırın geri kalanı:** `sudo -i; id` gerçekte root kabuğu açılır ve `id` ancak o kabuk
+  kapandıktan sonra deploy olarak çalışır; mirage'da `id` hemen root kabuğunda çalışır.
+- **İç içe kabuğun süreç modeli:** `sudo -i` / `su` yeni bir PID, `ps` satırı, `$$`/`$PPID` değişikliği ve
+  ayrı `history` üretmiyor.
+- **`dash`/`sh` etkileşimli iç kabuk:** `sudo sh` veya `dash` bugün hiçbir şey yapmadan döner (bash gibi
+  yeni bir kabuk katmanı açılmaz; dash'in `$ ` istemi modellenmedi).
+- **`sudo -e`/`sudoedit`, `sudo -b`, `sudo -D`, `sudo -g`:** ayrıştırılır ama modellenmez.
+- **`su` başka hesaba:** yalnız oturumun kendi hesabı açılır (Erkan'ın kararı); `su www-data` root'tan
+  çalışır ama nologin mesajı basar. Persona'ya hesap başına parola eklenmedi.
+- **Oturum boşta kalma süresi:** `su` ve `mysql` isteminde gerçek sistemde zaman aşımı yok; mirage'da
+  `limits.idle_timeout_seconds` (180 s) geçerli. sudo isteminde ise sudo'nun kendi 300 s'si beklenir.
+- **Alt kabukta iç içe kabuk (inceleme M4'ün kalanı):** `(sudo -i)`, `$(sudo -i)`, `bash -c 'sudo -i'`
+  gerçekte terminalde root kabuğu açar, o kabuk kapanınca alt kabuk devam eder. mirage'da kabuk hemen
+  biter (boş stdin'i okumuş gibi); karışık kimlik kalmaz.
+- **`2>/dev/null` ile sudo/su mesajları:** boru ve `$(...)` içinde mesajlar terminale gider (inceleme
+  M3). stderr yönlendirildiğinde gerçek sistemde "try again" gibi mesajlar kaybolur, istem yine terminalde
+  görünür. mirage'da stderr yönlendirmesi ayırt edilmez, mesajlar terminalde görünür.
+
+### Bağımsız incelemeden kalanlar (M6b, Erkan'ın kararıyla ertelendi)
+- **L4: aynı paketteki parolanın tuş sayımı.** Komutla aynı pakette gelen parola tuşları o paketin
+  `mirage.input.raw` sayımına girer (içerik değil, yalnız uzunluk ve backspace sayısı). R2 paket başına
+  saydığı için paket bölünmedi. Ayrı yazılan parola hiç sayılmaz.
+- **L6: `sudo -i; id`** (yukarıda, "satırın geri kalanı").
+- **L7: PTY'siz kabuk:** `sudo -S` ve `su`, kanaldan gelen bir sonraki satırı parola olarak okumaz. O satır
+  komut olarak çalışır ve `cowrie.command.input`'a düşer. Bugün yalnız aynı satırdaki boru (`echo pw |
+  sudo -S`) okunur.
+- **L8: `mysql -p`'de Ctrl+C:** SIGINT yok sayılsa da tty, Ctrl+C'den önce yazılan tuşları siler (ISIG
+  flush). mirage onları parolada tutuyor.
+- **Küçükler:**
+  - `SudoFacts.fail_delay` ve `SuFacts` sürelerinde sıra ve işaret denetimi yok;
+  - 4096 satır sınırı iki yerde tanımlı (`ssh/session.py` `MAX_READ_LINE`, `engine/tty.py`
+    `MAX_LINE_CHARS`);
+  - `ShellState.frames` `list[object]` (`engine/` `identity` tipini import etmesin diye), her kullanımda
+    `isinstance` var;
+  - `sudo -i cmd` argümanları tırnaksız `" ".join` ile birleştirir;
+  - `-D`/`-g` ayrıştırılır ama yok sayılır;
+  - gizli/yıldızlı okumada Ctrl+W yok.
 
 ## Faz 2 planından taşanlar
 - **Dış honeytoken servisi (Canarytokens, self-hosted):** M6'daki yerel honeytoken'lar yalnız honeypot

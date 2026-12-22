@@ -1,6 +1,6 @@
 # Proje durumu — mirage-of-code
 
-Son güncelleme: 2026-12-21. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
+Son güncelleme: 2026-12-22. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
 Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten sonra, gerçek saldırgan verisine göre).
 
 **Faz 1 tamamlandı** (2026-12-19, Erkan M4'ü onayladı). SPEC §10 "Faz 1 bitti tanımı": README (kurulum,
@@ -25,8 +25,8 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | **Faz 1 kapanışı** (README, örnek rapor) | ✅ push edildi, CI yeşil (run 50478573835) | |
 | Faz 2 planı (SPEC §11) | ✅ Erkan onayladı (2026-12-19) | aşağıda |
 | M5 (ATT&CK eşlemesi) | ✅ Erkan onayladı; push edildi, CI yeşil (run 50552748993) | aşağıda |
-| M6a (yerel honeytoken'lar: değerler, tuzaklar, SSH, `mysql` batch, rapor) | ✅ commit'lendi, push edilmedi; Erkan'ın onayını bekliyor | aşağıda |
-| M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | — | SPEC §11 M6 |
+| M6a (yerel honeytoken'lar: değerler, tuzaklar, SSH, `mysql` batch, rapor) | ✅ push edildi, CI yeşil (run 50831120776) | aşağıda |
+| M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | ✅ commit'lendi, push edilmedi; Erkan'ın onayını bekliyor | aşağıda; ölçüm betiği Erkan'da |
 | M7 (LLM ajanı tespiti) | — | |
 | M8a / M8b (internete açılma hazırlığı) | — | |
 
@@ -47,7 +47,52 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
 
-## M6a: yerel honeytoken'lar (push edilmedi)
+## M6b: terminalden satır okuma, `sudo`/`su`, etkileşimli `mysql>` (push edilmedi)
+
+Ayrıntı: SPEC §11 M6 "Uygulama (M6b'de yapılan)". Erkan'ın kararları (2026-12-22): `sudo` oturumun kendi
+parolasını ister, `su` başka hesaba açılmaz, token'lar reddedilip loglanır; `mysql>` metinleri bilgiden.
+
+- **Ölçüm (ref-ubuntu, PTY sürücüsü, yalnız yanlış parolalar):** sudo-rs 0.2.13 istemi, `*` yankısı,
+  1,7–2,7 s bekleme, üç deneme, 300 s zaman aşımı; su'nun 2,7–3,0 s / 1 s beklemesi ve terminalsiz stdin
+  okuması; `mysql -p`'nin Ctrl+C'yi yok sayması ve zil. Ölçüm dosyaları ref'ten silindi.
+- **Mekanizma:** motor `Reader` ile terminalden satır okur (`engine/tty.py`), SSH katmanı tuşları
+  işler (`ssh/session.py` `_read_line`). Satır düzenleyici ilk Enter'da durur, kalan tuşlar programa
+  kalır. Parola tuşları `mirage.input.raw` ve komut log'una girmez.
+- **sudo/su:** `engine/privilege.py` (metinler, süreler, ortam), `engine/identity.py` (iç içe kabuk
+  yığını: `sudo -i`, `su -`, `sudo -s`, `bash`; `exit`/Ctrl+D/`kill -9 $$` bir katman). Persona
+  `sudo:`/`su:` bölümleri; `/etc/sudoers` bunlardan üretilir.
+- **mysql:** `-p` istemi, `mysql>` monitörü (tablo, `N rows in set`, `Query OK`, `Empty set`, `Database
+  changed`, zil, `Bye`), `information_schema.schemata`/`tables` (alt ajan).
+- **Olaylar ve rapor:** `mirage.prompt.password` (her deneme), `mirage.program.input` (`mysql>` satırı).
+  Program okurken olaylar hemen yazılır. Raporda "Password prompts" ve "Program input" bölümleri,
+  `privilege_attempt` bayrağı (alt ajanlar).
+- **Testler:** `test_privilege.py` 36, `test_mysql_monitor.py` 9, `test_tty_ssh.py` 11 (gerçek SSH),
+  `test_mysql_schema.py` 42, `test_prompt_report.py` 21. Tam paket: 2374 geçti, 3 atlandı.
+- **Kararsız test (ayrı commit `b650e26`):** CPU'ya bağlı altı hız testi duvar saati yerine
+  `time.process_time()` ile ölçülüyor; paralel yük artık onları düşürmüyor.
+- **Ölçülecekler:** `scripts/measure_m6b.sh` (salt okunur). Erkan ref'te çalıştıracak, çıktıya göre
+  persona düzeltilecek: sudo-rs ortamı, `sudo -l`, sudoers dışı ret metni, `/etc/sudoers`, `mysql>` metinleri.
+
+### Bağımsız inceleme (alt ajan) ve düzeltmeler
+
+Kodu yazmamış bir alt ajan güvenlik kurallarında ihlal bulmadı. Davranış bulguları ve durumları
+(Erkan'ın kararı, 2026-12-22):
+
+| # | Önem | Bulgu | Durum |
+|---|---|---|---|
+| H1 | yüksek | komutla aynı pakette gelen yarım parola sonraki komuta yapışıp komut log'una giriyordu | düzeltildi: satır düzenleyici ilk Enter'da durur, okuyucu ham tuşları alır |
+| M1 | orta | CR LF fazladan boş satır (sudo'da boş deneme, `mysql>`'de fazla istem) | düzeltildi: CR bilgisi okuyucu ile satır düzenleyici arasında ortak |
+| M2 | orta | `mysql>` satırları 64 olay sınırında kayboluyor, zamanları yanlıştı | düzeltildi: okuma başında olaylar yazılır |
+| M3 | orta | boruda/`$(...)`'da sudo bekleme ve hata metni çıktıdan sonraya kayıyordu | düzeltildi: doğrudan terminale |
+| M4 | orta | `(sudo -i)`, `$(sudo -i)` karışık kimlik; `echo id \| sudo -s` kalıcı kabuk | düzeltildi: iç kabuk yalnız en üst kabuktan; aksi halde stdin betik |
+| M5 | orta | VFS'te `/etc/sudoers` yoktu | düzeltildi: persona'dan üretilir |
+| L1 | düşük | iç kabukta `kill -9 $$` oturumu bitiriyordu | düzeltildi |
+| L2 | düşük | nologin hesaba `sudo -i -u` kabuk açıyordu | düzeltildi |
+| L3 | düşük | bekleme sırasında Ctrl+C tampondaki tuşları silmiyordu | düzeltildi |
+| L5 | düşük | `mysql>`'de 1 MB'tan sonra istemler kayboluyordu | düzeltildi: terminale ulaşan çıktı bırakılır |
+| L4, L6–L8, küçükler | düşük/nit | aynı paketteki parolanın tuş sayımı, `sudo -i; id`, PTY'siz `sudo -S`, `mysql -p` Ctrl+C flush | BACKLOG |
+
+## M6a: yerel honeytoken'lar (push edildi)
 
 Ayrıntı: SPEC §11 M6 "Uygulama (M6a'da yapılan)". Erkan'ın kararları (2026-12-21): M6a + M6b'ye bölünme;
 `mysql` küçük sabit sorgu kümesi; `.env` + `config.php`; `.bash_history`'de `mysql -p'<token>'`.
