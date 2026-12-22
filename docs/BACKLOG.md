@@ -128,9 +128,16 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **Durumlu SQL:** `CREATE DATABASE/TABLE/USER`, `INSERT`, `DROP` bugün kabul edilir ama sonraki sorguya
   yansımaz (`CREATE DATABASE x; SHOW DATABASES` listede `x`'i göstermez). Oturum başına sınırlı bir katman
   (overlay gibi) gerekir. Gerçek veride saldırganın bunu denediği görülürse yapılır.
-- **Etkileşimli modun kalanları (M6b'den):** `mysql>` istemi M6b'de yapıldı. Kalanlar: `-v` çıktısı,
-  `help`/`\h`, `status`/`\s`, `source`, `pager`, `prompt` istemci komutları, ok tuşu ve geçmiş, uyarı
-  sayısı (`Query OK, 1 row affected, 1 warning`), DDL/DML'de gerçek satır sayısı (bugün hep 0).
+- **Etkileşimli modun kalanları (M6b'den):** `mysql>` istemi, `use`/`help`/`status` M6b'de yapıldı.
+  Kalanlar:
+  - `-v` çıktısı; `source`, `pager`, `prompt`, `help konu` (sunucu yardımı) istemci komutları;
+  - ok tuşu ve geçmiş;
+  - uyarı sayısı (`Query OK, 1 row affected, 1 warning`), DDL/DML'de gerçek satır sayısı (bugün 0);
+  - tek başına `;` (gerçekte `ERROR: No query specified`, ölçülmedi; bugün sessiz);
+  - çok satırlı dizgedeki yeni satır: `select "a<Enter>";` gerçekte değere ham `\n` koyar
+    (ölçüldü: `| a\n |`), mirage boşluk yapar;
+  - `status` sayaçları (Questions, Opens) ölçülen sunucudan türetiliyor, oturumdaki sorguları saymıyor;
+  - sayısal sütun sağa hizası sütun tipi yerine değerlerden çıkarılıyor (hepsi sayıysa sayısal).
 - **Sabit cevaplanmayan ifadeler:** `SELECT NOW()`, `SELECT @@datadir`, `SHOW VARIABLES`, `SHOW GRANTS`,
   `SHOW PROCESSLIST` bugün boş sonuç verir. Gerçek veride en sık görülenler persona'dan cevaplanmalı.
   `information_schema.schemata`/`tables` M6b'de persona'dan cevaplanıyor; `columns`, `user_privileges`,
@@ -141,7 +148,8 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **`mysql.user` döküm sorguları:** `SELECT user,host,authentication_string FROM mysql.user` boş döner;
   gerçek sunucu `caching_sha2_password` hash'leri basar. Persona'dan türeyen sahte hash'ler gerekir.
 - **Modellenmemiş sistem veritabanları:** `SHOW TABLES FROM sys` / `information_schema` boş döner (gerçekte
-  onlarca görünüm). Tablo listeleri persona'ya ref ölçümüyle eklenmeli.
+  onlarca görünüm; ölçüldü: `information_schema.tables`'ta sys'in 101 satırı var, mirage 0 sayar).
+  Tablo listeleri persona'ya ref ölçümüyle eklenmeli.
 - **`SHOW GRANTS` yetki listesi** bilgiden yazıldı (ref VM'e ulaşılamadı); MySQL 8.4.13 ile ölçülmeli.
 - **Tuzağa erişim (persona kararı):** `.env` ve `config.php` 0640 `www-data`, `debian.cnf` 0600 root; deploy
   yalnız `.bash_history`'deki token'a ulaşır; deploy kendi parolasıyla `sudo` ile root olup hepsini
@@ -154,10 +162,16 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **ATT&CK T1548.003 (Sudo and Sudo Caching):** `attack_v20.1.json` bu tekniği içermiyor ve
   `test_attack.py` verideki tekniklerin kurallarla birebir eşleşmesini istiyor. Veri dosyası teknikle yeniden
   üretilip `sudo`/`su` parola istemi (`mirage.prompt.password`) için kural eklenmeli.
-- **`sudo -l` ve sudoers dışı kullanıcının ret metni** bilgiden yazıldı (klasik sudo düzeni); sudo-rs'te
-  doğru parolayla ölçülmeli (ölçüm için ref'te parolayı bilmek gerekir).
-- **sudo-rs ortamı** (`env_reset`: tutulan değişkenler, `SUDO_*`, `MAIL`) ve **önbellek süresi** (15 dk)
-  varsayım; ref'te `sudo env` ile ölçülmeli.
+- **Ölçülmeyenler (M6b ölçümünden sonra):**
+  - sudo-rs'in DISPLAY/COLORTERM/LANGUAGE/LS_COLORS/XAUTHORITY'yi tutup tutmadığı (ref'te yoktu);
+  - `sudo -l` sudoers dışı kullanıcı için (bugün `-n` gibi "I'm sorry" reddi);
+  - `sudo -l olmayan-komut` ve `sudo -l -U olmayan-kullanıcı` metinleri;
+  - önbellek süresi (15 dk, man sayfasından; zamanla ölçülmedi). Önbellek bugün oturum başına tek;
+    kullanıcı başına olmalı.
+- **`env` `_` değişkenini basmıyor** (genel eksik): ref'te `env` çıktısında `_=/usr/bin/env` var
+  (`sudo -i env`, `sudo su -c env` dahil). Kabuğun `$_` modeli gerekir.
+- **`bash -c` SHLVL:** mirage'ın `bash -c`'si SHLVL'i artırmıyor; `sudo -s` / `su -c` için ölçülen
+  `SHLVL=0` (son komutun exec'i) doğrudan veriliyor. `sudo -s 'echo $SHLVL'` gerçekte 1 basar.
 - **`sudo -i` satırın geri kalanı:** `sudo -i; id` gerçekte root kabuğu açılır ve `id` ancak o kabuk
   kapandıktan sonra deploy olarak çalışır; mirage'da `id` hemen root kabuğunda çalışır.
 - **İç içe kabuğun süreç modeli:** `sudo -i` / `su` yeni bir PID, `ps` satırı, `$$`/`$PPID` değişikliği ve

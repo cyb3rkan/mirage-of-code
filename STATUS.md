@@ -50,7 +50,8 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
 ## M6b: terminalden satır okuma, `sudo`/`su`, etkileşimli `mysql>` (push edilmedi)
 
 Ayrıntı: SPEC §11 M6 "Uygulama (M6b'de yapılan)". Erkan'ın kararları (2026-12-22): `sudo` oturumun kendi
-parolasını ister, `su` başka hesaba açılmaz, token'lar reddedilip loglanır; `mysql>` metinleri bilgiden.
+parolasını ister, `su` başka hesaba açılmaz, token'lar reddedilip loglanır. Bilgiden yazılan metinler
+2026-12-22'de `scripts/measure_m6b.sh` ölçümüyle değiştirildi (aşağıdaki tablo).
 
 - **Ölçüm (ref-ubuntu, PTY sürücüsü, yalnız yanlış parolalar):** sudo-rs 0.2.13 istemi, `*` yankısı,
   1,7–2,7 s bekleme, üç deneme, 300 s zaman aşımı; su'nun 2,7–3,0 s / 1 s beklemesi ve terminalsiz stdin
@@ -66,12 +67,40 @@ parolasını ister, `su` başka hesaba açılmaz, token'lar reddedilip loglanır
 - **Olaylar ve rapor:** `mirage.prompt.password` (her deneme), `mirage.program.input` (`mysql>` satırı).
   Program okurken olaylar hemen yazılır. Raporda "Password prompts" ve "Program input" bölümleri,
   `privilege_attempt` bayrağı (alt ajanlar).
-- **Testler:** `test_privilege.py` 36, `test_mysql_monitor.py` 14, `test_tty_ssh.py` 11 (gerçek SSH),
-  `test_mysql_schema.py` 42, `test_prompt_report.py` 21. Tam paket: 2379 geçti, 3 atlandı.
+- **Testler:** `test_privilege.py` 38, `test_mysql_monitor.py` 16, `test_tty_ssh.py` 12 (gerçek SSH),
+  `test_mysql_schema.py` 42, `test_prompt_report.py` 21. Tam paket: 2384 geçti, 3 atlandı.
 - **Kararsız test (ayrı commit `b650e26`):** CPU'ya bağlı altı hız testi duvar saati yerine
   `time.process_time()` ile ölçülüyor; paralel yük artık onları düşürmüyor.
-- **Ölçülecekler:** `scripts/measure_m6b.sh` (salt okunur). Erkan ref'te çalıştıracak, çıktıya göre
-  persona düzeltilecek: sudo-rs ortamı, `sudo -l`, sudoers dışı ret metni, `/etc/sudoers`, `mysql>` metinleri.
+- **İkinci ölçüm:** `scripts/measure_m6b.sh` (salt okunur, parola gömülü değil) Erkan tarafından ref'te
+  çalıştırıldı: `data/raw/m6b-measure-2.tar.gz`, altı PTY kaydı dahil. Ref temizlendi
+  (`/root/.mysql_history` dahil); collect betikleri bu dosyayı almıyor (açık dosya listesi), persona'da
+  yok.
+
+### Tahmin → ölçülen (2026-12-22)
+
+| Konu | Tahmin (bilgiden) | Ölçülen (ref-ubuntu) |
+|---|---|---|
+| `sudo -l` | `Matching Defaults entries ...` bloğu + kural | yalnız `User X may run ...` + `(ALL : ALL) ALL`; sudo-rs Defaults basmaz |
+| `sudo -ll`, `-l -U`, `-l cmd` | hepsi `-l` gibi | `Sudoers entry:` bloğu; `User nobody is not allowed to run sudo on HOST.`; `/usr/bin/id` |
+| Sudoers dışı kullanıcı | paroladan **sonra** `... You do not have permission to run sudo on HOST.` | paroladan **önce**, `-n` ile de: `sudo: I'm sorry X. I'm afraid I can't do that` |
+| `sudo env` | `MAIL` var, `SUDO_COMMAND=env` | `MAIL` yok, `SUDO_HOME` var, `SUDO_COMMAND=/usr/bin/env` |
+| `sudo -i/-s cmd`, `su -c` | ortamda `PWD` yok, `SUDO_COMMAND=cmd`, `SHLVL` 1 | `PWD`, `SHLVL=0`, `SUDO_COMMAND=/usr/bin/bash -c cmd`; `-i`/`su -` profile.d değişkenleri |
+| `sudo su -c env` | PATH secure_path, `MAIL` yok | PATH /etc/environment'tan (games dahil), `MAIL=/var/mail/root` |
+| `/etc/sudoers` | Ubuntu metni, **`bugs.kali.org` adresiyle**, 1795 bayt, 6 Eki | ölçülen metin (`bugs.kde.org`), 1800 bayt, 21 Oca 2026 |
+| `/etc/sudoers.d` + README | 0750 (deploy listeleyemez); eski README metni | 0755; README 863 bayt, ölçülen metin; ölçülen tarihler |
+| `mysql>` Ctrl+D | `Bye` | boş satırda `^DBye`; metin varken iki zil, satır kalır |
+| `use db` (`;` yok) | `    -> ` (ifade sayılıyordu) | istemci komutu: `Reading table information ...` + `Database changed` |
+| `Reading table information` | yalnız tabloları modellenen veritabanında | tablosu olan her veritabanında (information_schema, mysql) |
+| `help`, `status` | ifade gibi bekliyordu | istemci yardım metni; `status` bloğu (bağlantı, karakter setleri, Uptime, sayaçlar) |
+| `select 1 as a, 2 as b\G` | `Empty set` | `*** 1. row ***` / `a: 1` / `b: 2` |
+| Sayısal sütun | sola dayalı (`\| 0        \|`) | sağa dayalı (`\|      101 \|`) |
+| `information_schema` başlığı | yazıldığı gibi (`table_name`) | büyük harf (`TABLE_NAME`); takma ad ve `count(*)` yazıldığı gibi |
+| SCHEMATA sırası | alfabetik | veri sözlüğü: mysql, information_schema, performance_schema, sys, sonra oluşturulma |
+| performance_schema karakter seti | utf8mb3 | utf8mb4 |
+| Doğru çıkanlar | karşılama metni, istemler (`->`, `">`), `N rows in set`, `Query OK`, `Empty set`, hata + zil, `\c`, Ctrl+C `^C`, `quit`/`\q`/`exit` → `Bye`, `-A`, sudo-rs sürümü | aynı |
+
+Hâlâ ölçülmeyenler ve ölçümde görülüp yapılmayanlar (sys'in 101 tablosu, çok satırlı dizgedeki ham
+`\n`, `env`'in `_` değişkeni) BACKLOG'da.
 
 ### Bağımsız inceleme (alt ajan) ve düzeltmeler
 

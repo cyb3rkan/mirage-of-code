@@ -1285,8 +1285,13 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
       üretilir.
     - `mysql>`'e yazılan her satır `mirage.program.input` olayıdır (komut değil).
   - **Kimlik yığını (`engine/identity.py`):**
-    - `sudo cmd` tek komutu root olarak çalıştırır. Ortam sudo-rs `env_reset` gibidir (`SUDO_*`,
-      secure_path).
+    - `sudo cmd` tek komutu root olarak çalıştırır. Ortam ölçülen sudo-rs `env_reset`'idir: TERM,
+      LANG, LC_ALL tutulur; `SUDO_*` ile sudo-rs'e özgü `SUDO_HOME`; secure_path; `MAIL` yok;
+      `SUDO_COMMAND` çözülmüş yoldur (`/usr/bin/env`).
+    - Hedefin kabuğu bir komutu `-c` ile çalıştırınca (`sudo -i cmd`, `sudo -s cmd`, `su -c`)
+      `SUDO_COMMAND=/usr/bin/bash -c cmd`, `PWD` ve `SHLVL=0` olur (bash son komutu exec eder).
+      Giriş kabuğu (`-i`, `su -`) `/etc/profile.d` değişkenlerini ekler. `su` PAM'den `PATH`
+      (/etc/environment) ve `MAIL` alır; `su -` `SUDO_*`'yu siler.
     - `sudo -i`, `su -`, `sudo su -` root giriş kabuğu açar (`/root`, `SHLVL=1`).
     - `sudo -s`, `sudo su`, `sudo bash`, `bash` giriş kabuğu olmayan bir kabuk açar.
     - `exit`/Ctrl+D bir alt kabuğa döner: giriş kabuğunda `logout`, diğerlerinde `exit` basılır. Alt kabukta
@@ -1296,22 +1301,34 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
       (`echo id | sudo -s`).
     - nologin hesaba kabuk açılmaz (`This account is currently not available.`).
     - İç içe kabuk sayısı en çok 8'dir.
-  - **`/etc/sudoers`** (0440 root) ve `/etc/sudoers.d/README` persona'nın `sudo:` bölümünden üretilir
-    (grup, secure_path). Böylece `sudo cat /etc/sudoers`, `sudo -l` ve sudo'nun yaptığı birbiriyle
-    çelişmez. Metin Ubuntu'nun varsayılanı (bilgiden); `scripts/measure_m6b.sh` ile doğrulanacak.
-  - **`mysql>` (metinler MySQL 8.4 bilgisinden, ref'te hesap yok):**
+  - **`sudo -l` (ölçülen, sudo-rs Defaults basmaz):** `-l` → `User X may run the following commands
+    on HOST:` + `(ALL : ALL) ALL`; `-ll` → `Sudoers entry:` bloğu; `-l -U kullanıcı` sudoers dışıysa
+    `User X is not allowed to run sudo on HOST.`; `-l komut` → komutun yolu (`/usr/bin/id`).
+  - **Sudoers dışı kullanıcı** parola sorulmadan, `-n` ile de reddedilir:
+    `sudo: I'm sorry X. I'm afraid I can't do that` (çıkış 1).
+  - **`/etc/sudoers`** (0440 root, 1800 bayt), `/etc/sudoers.d` (0755) ve README (0440, 863 bayt)
+    ref'te ölçülen metin ve tarihlerdir; grup ve secure_path persona'nın `sudo:` bölümünden gelir.
+    Böylece `sudo cat /etc/sudoers`, `sudo -l` ve sudo'nun yaptığı birbiriyle çelişmez.
+  - **`mysql>` (ref'te root ile ölçüldü, `sudo mysql`):**
     - Karşılama metni, `mysql> ` / `    -> ` / `    '> ` istemleri.
-    - Tablo çıktısı ve `N rows in set (0.00 sec)` / `Empty set` / `Query OK, 0 rows affected` /
-      `Database changed` (tablolu veritabanında `Reading table information ...`).
-    - Hatalar `at line` olmadan ve zil ile basılır.
-    - `\c` girişi temizler. `exit`/`quit`/`\q`/Ctrl+D `Bye` basar. Ctrl+C girişi bırakır.
+    - Tablo çıktısı (sayısal sütunlar sağa dayalı) ve `N rows in set (0.00 sec)` / `Empty set` /
+      `Query OK, 0 rows affected` / `Database changed`. Tablosu olan her veritabanında, sistem
+      veritabanları da, `Reading table information ...` (`-A` ile basılmaz). `\G` dikey çıktı.
+    - Hatalar `at line` olmadan basılır, ardından zil gelir.
+    - İstemci komutları boş satır başında: `use db`, `help`/`\h`/`?`, `status`/`\s` (`;` gerekmez).
+    - `\c` girişi temizler. `exit`/`quit`/`\q` `Bye` basar. Ctrl+C `^C` ile girişi bırakır.
+      Boş satırda Ctrl+D `^DBye` basar; satırda metin varsa iki zil çalar ve satır kalır.
+  - **`information_schema` (ölçülen):** başlık sütunun büyük harfli adıdır (`TABLE_NAME`; takma
+    ad ve `count(*)` yazıldığı gibi). SCHEMATA, ORDER BY yoksa veri sözlüğü sırasıyla gelir
+    (mysql, information_schema, performance_schema, sys, sonra oluşturulma sırası).
+    performance_schema utf8mb4'tür, utf8mb3 yalnız information_schema.
   - **`information_schema.schemata`/`tables`:** `SHOW DATABASES`/`SHOW TABLES` ile aynı persona verisinden
     satır döner (`engine/handlers/mysql_schema.py`, alt ajan). WHERE (`=`, `IN`, `LIKE`, `IS NULL`,
     `database()`), ORDER BY, LIMIT, COUNT ve bilinmeyen sütunda 1054 desteklenir. Diğer biçimler boş
     sonuç verir (BACKLOG).
-  - **Ölçülecek varsayımlar:** `scripts/measure_m6b.sh` (salt okunur, parola gömülü değil; Erkan ref'te
-    çalıştırır). Ölçülenler: sudo-rs ortamı, `sudo -l`, sudoers dışı kullanıcının reddi (paroladan önce mi
-    sonra mı), `/etc/sudoers`, `mysql>` metinleri. Çıktıya göre persona ve metinler düzeltilecek.
+  - **Ölçüm (2026-12-22):** `scripts/measure_m6b.sh` (salt okunur, parola gömülü değil) ref'te
+    Erkan tarafından çalıştırıldı (`data/raw/m6b-measure-2.tar.gz`). Bilgiden yazılan metinler
+    ölçülenle değiştirildi; farklar STATUS.md'de "tahmin → ölçülen" tablosunda.
   - **Kalanlar:** `docs/BACKLOG.md` "Terminal okuma, `sudo`/`su`" ve "Sahte MySQL".
 
 ### M7 — LLM ajanı tespiti
