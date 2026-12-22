@@ -439,9 +439,9 @@ async def test_database_accounts_and_web_secrets_never_open_ssh(make_honeypot): 
 async def test_huge_sql_on_stdin_is_cheap(engine):
     # one statement of 1 MB without a terminator: bounded, not quadratic
     sh = shell(engine)
-    start = time.perf_counter()
+    start = time.process_time()
     result = await sh.run("find / 2>/dev/null | head -c 1000000 | tr -d ';' | mysql")
-    assert time.perf_counter() - start < 5
+    assert time.process_time() - start < 5
     assert "ERROR 1064" in result.stderr
 
 

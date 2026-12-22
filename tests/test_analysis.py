@@ -668,9 +668,9 @@ def test_exploration_and_retries_stay_fast_on_hostile_lines(tmp_path):
     events += [_event("cowrie.command.input", input=n) for n in (long, long + "b") * 50]
     events += [_event("cowrie.command.failed", input=long)]
     session = build_sessions(read_events(_jsonl(tmp_path, *events)))["s1"]
-    start = time.perf_counter()
+    start = time.process_time()
     c.classify(session)
-    assert time.perf_counter() - start < 5
+    assert time.process_time() - start < 5
 
 
 def test_cli_reports_a_broken_gzip(tmp_path):

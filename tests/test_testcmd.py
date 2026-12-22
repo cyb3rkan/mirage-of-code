@@ -354,9 +354,9 @@ def test_legal_number_overflow(text):
     ],
 )
 def test_many_arguments_are_fast_and_flat(deploy, args):
-    start = time.perf_counter()
+    start = time.process_time()
     status, _, _ = run(deploy, ["[", *args, "]"])
-    assert time.perf_counter() - start < 1.0
+    assert time.process_time() - start < 1.0
     assert status in (0, 1, 2)
 
 

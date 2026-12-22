@@ -119,6 +119,6 @@ def test_only_the_first_max_scan_characters() -> None:
     ],
 )
 def test_redos_guard(adversarial: str) -> None:
-    start = time.perf_counter()
+    start = time.process_time()
     suspected(adversarial[:MAX_SCAN])
-    assert time.perf_counter() - start < 0.5
+    assert time.process_time() - start < 0.5

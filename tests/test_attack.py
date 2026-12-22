@@ -345,9 +345,11 @@ def test_hostile_lines_stay_fast(make):
         [ev("cowrie.session.connect", 0)]
         + [ev("cowrie.command.input", 1 + i, input=make(i)) for i in range(2000)]
     ).commands)  # fmt: skip
-    start = time.perf_counter()
+    # CPU time of this process, not the wall clock: other test workers (pytest -n auto)
+    # cannot make it fail; quadratic or backtracking work still does (docs/SPEC.md §11 M5)
+    start = time.process_time()
     map_session(session)
-    assert time.perf_counter() - start < 2  # docs/SPEC.md section 11 M5
+    assert time.process_time() - start < 2
 
 
 def test_long_commands_keep_their_redirection_and_url():
