@@ -2,6 +2,8 @@
 ref-ubuntu measurements; the monitor's texts are MySQL 8.4 knowledge (no account on ref).
 """
 
+import time
+
 import pytest
 
 from mirage.engine.handlers import mysql
@@ -139,8 +141,51 @@ async def test_information_schema_agrees_with_show(engine, token):
     assert "mysql" not in lines  # shopfront cannot see it in either
 
 
-def test_scan_keeps_what_follows_the_last_terminator():
-    found, rest, quote, comment = mysql._scan("select 1; select 'a")
-    assert [f[0] for f in found] == ["select 1"]
-    assert rest == " select 'a" and quote == "'" and not comment
-    assert mysql._scan("select /* x")[3] is True
+def test_scanner_keeps_what_follows_the_last_terminator():
+    scanner = mysql._Scanner()
+    scanner.feed("select 1; select 'a")
+    assert [f[0] for f in scanner.take()] == ["select 1"]
+    assert scanner.text == " select 'a" and scanner.quote == "'" and not scanner.in_comment
+    scanner = mysql._Scanner()
+    scanner.feed("select /* x")
+    assert scanner.in_comment
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "select 1;\nselect 'a;\nb';\nselect 2\\G\n",
+        'select /* a;\n b */ 1;\nselect "x\\";";\n',
+        "# c;\nselect 1 -- d;\n;\nselect `a\nb`;\n",
+    ],
+)
+def test_scanning_line_by_line_finds_the_same_statements(text):
+    whole = mysql._Scanner()
+    whole.feed(text)
+    pieces = mysql._Scanner()
+    found = []
+    for line in text.splitlines(keepends=True):
+        pieces.feed(line)
+        found += pieces.take()
+    assert found == whole.take()
+    assert (pieces.quote, pieces.in_comment) == (whole.quote, whole.in_comment)
+
+
+async def test_a_long_open_quote_is_read_in_linear_time(engine):
+    # each line is scanned once: 3000 lines in an open quote (about 64K kept) stay fast
+    sh = engine.open_shell(ShellContext("root", "interactive", "198.51.100.7", 4, "127.0.0.1"))
+    lines = ["select 'a", *(["x" * 100] * 3000), "';", "quit"]
+    started = time.process_time()
+    result, _ = await run(sh, "mysql", *lines)
+    assert time.process_time() - started < 5
+    assert result.text.count("    '> ") == 3001  # the quote stays open to the end
+    assert result.text.endswith("Bye\n")
+
+
+async def test_every_monitor_line_is_logged_and_scanned_for_tokens(engine, token):
+    sh = engine.open_shell(ShellContext("root", "interactive", "198.51.100.7", 4, "127.0.0.1"))
+    lines = [*(["select 1;"] * 1200), f"select '{token}';", "quit"]
+    result, _ = await run(sh, "mysql", *lines)
+    assert len(events(result, "mirage.program.input")) == len(lines)
+    [used] = events(result, "mirage.honeytoken.triggered")
+    assert used["program"] == "mysql"

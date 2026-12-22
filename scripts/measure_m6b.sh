@@ -5,21 +5,27 @@
 # set, Empty set, errors and the bell, continuation prompts, Ctrl+C, Bye).
 #
 # Read-only: it runs inspection commands and read-only SQL (SELECT, SHOW, USE, DO, SET @x);
-# nothing on ref is changed except /tmp/m6b-measure and its archive. No password is in
+# nothing on ref is changed except ~/m6b-measure and its archive. No password is in
 # this script: `sudo -v` asks for yours once, at the start, and the later sudo calls use
 # sudo's cached authentication.
 #
-#   scp scripts/measure_m6b.sh ubuntu@10.40.40.10:/tmp/measure_m6b.sh
-#   ssh -t ubuntu@10.40.40.10 'bash /tmp/measure_m6b.sh'      # -> /tmp/m6b-measure.tar.gz
-#   scp ubuntu@10.40.40.10:/tmp/m6b-measure.tar.gz data/raw/
-#   ssh ubuntu@10.40.40.10 'rm -rf /tmp/m6b-measure /tmp/m6b-measure.tar.gz /tmp/measure_m6b.sh'
+#   scp scripts/measure_m6b.sh ubuntu@10.40.40.10:measure_m6b.sh
+#   ssh -t ubuntu@10.40.40.10 'bash ~/measure_m6b.sh'        # -> ~/m6b-measure.tar.gz
+#   scp ubuntu@10.40.40.10:m6b-measure.tar.gz data/raw/
+#   ssh ubuntu@10.40.40.10 'rm -rf ~/m6b-measure ~/m6b-measure.tar.gz ~/measure_m6b.sh'
 #
 # The archive holds unmasked data of the reference VM (IPv4 addresses in env outputs are
 # replaced by <ip>): it stays in data/raw/ (gitignored).
+#
+# The work directory is in $HOME, 0700 (umask 077), not in /tmp: the PTY driver written
+# there runs as root, so no other local user may create or replace it.
 set -u
+umask 077
 export LC_ALL=C.UTF-8 COLUMNS=80
-OUT=/tmp/m6b-measure
-rm -rf "$OUT" && mkdir -p "$OUT/cmd" "$OUT/pty"
+OUT="$HOME/m6b-measure"
+ARCHIVE="$HOME/m6b-measure.tar.gz"
+rm -rf "$OUT" "$ARCHIVE" || exit 1
+mkdir -m 700 "$OUT" && mkdir "$OUT/cmd" "$OUT/pty" || exit 1
 MANIFEST="$OUT/manifest.tsv"
 printf 'name\tstatus\tcommand\n' > "$MANIFEST"
 
@@ -71,7 +77,7 @@ run nobody_sudo_n 'sudo -u nobody sudo -n true'
 run nobody_sudo_id 'sudo -u nobody sudo id'
 
 # --- terminal recordings (a PTY driver; every byte with its time) --------------------------
-cat > "$OUT/ptydrive.py" <<'PY'
+cat > "$OUT/ptydrive.py" <<'PY' || exit 1
 """Run argv in a PTY, send the steps, record every byte read with its time (JSON lines)."""
 import json, os, pty, select, sys, time
 
@@ -121,7 +127,7 @@ PY
 # `sudo mysql`); the recording goes to pty/NAME.jsonl
 spec() {
   printf '%s' "$2" > "$OUT/pty/$1.json"
-  sudo timeout 120 python3 "$OUT/ptydrive.py" "$OUT/pty/$1.json" "$OUT/pty/$1.jsonl"
+  sudo timeout 120 python3 -I "$OUT/ptydrive.py" "$OUT/pty/$1.json" "$OUT/pty/$1.jsonl"
   printf '%s\t%s\t%s\n' "pty_$1" "$?" "$2" >> "$MANIFEST"
 }
 
@@ -160,5 +166,5 @@ spec mysql_q_noauto '{"argv": ["mysql", "-A", "mysql"], "steps": [{"wait": 1.5},
 spec nobody_sudo '{"argv": ["runuser", "-u", "nobody", "--", "sudo", "id"], "steps": [{"wait": 3.0}, {"send": "\u0003", "wait": 1.0}]}'
 
 sudo -k
-tar -C /tmp -czf /tmp/m6b-measure.tar.gz m6b-measure
-echo "done: /tmp/m6b-measure.tar.gz ($(wc -l < "$MANIFEST") lines in the manifest)"
+tar -C "$HOME" -czf "$ARCHIVE" m6b-measure
+echo "done: $ARCHIVE ($(wc -l < "$MANIFEST") lines in the manifest)"

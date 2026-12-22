@@ -20,6 +20,7 @@ with a bell, "Bye" on exit, quit, \q or Ctrl+D. Each line typed there is logged
 
 from __future__ import annotations
 
+import asyncio
 import random
 import re
 from dataclasses import dataclass, field
@@ -38,7 +39,6 @@ MAX_SQL_CHARS = 64 * 1024  # SQL read from -e or stdin; the rest is ignored
 WARNING = "mysql: [Warning] Using a password on the command line interface can be insecure.\n"
 PASSWORD_PROMPT = "Enter password: "  # noqa: S105 - the prompt text
 MAX_LOGGED_INPUT = 4096
-MAX_LOGGED_LINES = 1000  # mysql> lines logged per connection (it keeps running)
 MAX_BUFFER_CHARS = 64 * 1024  # a statement typed over several lines
 BELL = "\a"  # mysql rings after an error at the terminal (--no-beep: not modelled)
 COPYRIGHT = "Copyright (c) 2000, 2026, Oracle and/or its affiliates."
@@ -280,72 +280,92 @@ def _login(state: ShellState, facts: MysqlFacts, opts: _Options) -> tuple[_Sessi
 def _statements(text: str) -> list[tuple[str, bool, int, bool]]:
     """(statement, vertical (\\G), line it starts on, quotes closed): split at ;, \\g and
     \\G outside quotes and comments."""
-    found, rest, quote, _ = _scan(text)
-    statement = rest.strip()
+    scanner = _Scanner()
+    scanner.feed(text[:MAX_SQL_CHARS])
+    found = scanner.take()
+    statement = scanner.text.strip()
     if statement and len(found) < MAX_STATEMENTS:
         # an unclosed quote: the server gets the statement and answers a syntax error
-        found.append((statement, False, _first_line(text, rest), quote is None))
+        found.append((statement, False, scanner.start, scanner.quote is None))
     return found
 
 
-def _first_line(text: str, rest: str) -> int:
-    before = text[: len(text) - len(rest)] if rest else text
-    lead = len(rest) - len(rest.lstrip())
-    return before.count("\n") + rest[:lead].count("\n") + 1
+class _Scanner:
+    """Splits SQL at ;, \\g and \\G outside quotes and comments. Text may come in pieces
+    (the mysql> monitor feeds each line with its new line): a quote or a /* comment goes on
+    into the next piece, and every character is read once (linear in what was typed)."""
 
+    def __init__(self, limit: int = MAX_SQL_CHARS) -> None:
+        self.limit = limit  # characters kept for the statement being typed
+        self.found: list[tuple[str, bool, int, bool]] = []
+        self.current: list[str] = []
+        self.size = 0
+        self.quote: str | None = None
+        self.in_comment = False  # inside /* ... */
+        self.line = self.start = 1
+        self.started = False  # a non-space character since the last terminator
 
-def _scan(text: str) -> tuple[list[tuple[str, bool, int, bool]], str, str | None, bool]:
-    """The terminated statements, the text after the last one, the quote it is in and
-    whether it is in a /* comment."""
-    found: list[tuple[str, bool, int, bool]] = []
-    current: list[str] = []
-    quote: str | None = None
-    line = start = 1
-    started = False  # a non-space character since the last terminator
-    text = text[:MAX_SQL_CHARS]
-    i = 0
-    tail = 0  # where the text after the last terminator starts
-    in_comment = False
-    while i < len(text) and len(found) < MAX_STATEMENTS:
-        ch = text[i]
-        if quote is not None:
-            current.append(ch)
-            if ch == "\\" and i + 1 < len(text):
-                current.append(text[i + 1])
-                line += text[i + 1] == "\n"
-                i += 1
-            elif ch == quote:
-                quote = None
-        elif ch in "'\"`":
-            if not started:
-                start, started = line, True
-            quote = ch
-            current.append(ch)
-        elif ch == "#" or text.startswith("-- ", i) or text.startswith("--\n", i):
-            end = text.find("\n", i)
-            i = len(text) if end < 0 else end
-            continue
-        elif text.startswith("/*", i):
-            end = text.find("*/", i + 2)
-            in_comment = end < 0
-            i = len(text) if end < 0 else end + 2
-            continue
-        elif ch == ";" or text.startswith(("\\G", "\\g"), i):
-            statement = "".join(current).strip()
-            if statement:
-                found.append((statement, text.startswith("\\G", i), start, True))
-            current, started = [], False
-            i += 1 if ch == ";" else 2
-            tail = i
-            continue
-        else:
-            if not started and not ch.isspace():
-                start, started = line, True
-            current.append(ch)
-        if ch == "\n":
-            line += 1
-        i += 1
-    return found, text[tail:] if len(found) < MAX_STATEMENTS else "", quote, in_comment
+    @property
+    def text(self) -> str:
+        """The statement typed so far (after the last terminator)."""
+        return "".join(self.current)
+
+    def take(self) -> list[tuple[str, bool, int, bool]]:
+        found, self.found = self.found, []
+        return found
+
+    def _keep(self, chars: str) -> None:
+        if self.size < self.limit:
+            chars = chars[: self.limit - self.size]
+            self.current.append(chars)
+            self.size += len(chars)
+
+    def feed(self, text: str) -> None:
+        i = 0
+        while i < len(text) and len(self.found) < MAX_STATEMENTS:
+            ch = text[i]
+            if self.in_comment:
+                end = text.find("*/", i)
+                stop = len(text) if end < 0 else end + 2
+                self.line += text.count("\n", i, stop)
+                self.in_comment = end < 0
+                i = stop
+                continue
+            if self.quote is not None:
+                self._keep(ch)
+                if ch == "\\" and i + 1 < len(text):
+                    self._keep(text[i + 1])
+                    self.line += text[i + 1] == "\n"
+                    i += 1
+                elif ch == self.quote:
+                    self.quote = None
+            elif ch in "'\"`":
+                if not self.started:
+                    self.start, self.started = self.line, True
+                self.quote = ch
+                self._keep(ch)
+            elif ch == "#" or text.startswith(("-- ", "--\n"), i):
+                end = text.find("\n", i)
+                i = len(text) if end < 0 else end
+                continue
+            elif text.startswith("/*", i):
+                self.in_comment = True
+                i += 2
+                continue
+            elif ch == ";" or text.startswith(("\\G", "\\g"), i):
+                statement = self.text.strip()
+                if statement:
+                    self.found.append((statement, text.startswith("\\G", i), self.start, True))
+                self.current, self.size, self.started = [], 0, False
+                i += 1 if ch == ";" else 2
+                continue
+            else:
+                if not self.started and not ch.isspace():
+                    self.start, self.started = self.line, True
+                self._keep(ch)
+            if ch == "\n":
+                self.line += 1
+            i += 1
 
 
 _KEYWORDS = frozenset(
@@ -789,41 +809,39 @@ def _client_command(line: str) -> str | None:
 async def _monitor(state: ShellState, s: _Session, opts: _Options, out: Out) -> int:
     """The mysql> prompt: statements read line by line until exit, quit, \\q or Ctrl+D."""
     out.out(_banner(state, s, opts))
-    buffer = ""
-    logged = 0
+    scanner = _Scanner(limit=MAX_BUFFER_CHARS)
     while True:
-        _, _, quote, in_comment = _scan(buffer)
-        if not buffer.strip():
-            prompt = "mysql> "
-        elif quote is not None:
-            prompt = _CONTINUATION[quote]
+        await asyncio.sleep(0)  # a pasted flood of lines: other sessions still run
+        if scanner.quote is not None:
+            prompt = _CONTINUATION[scanner.quote]
+        elif scanner.in_comment:
+            prompt = "   /*> "
         else:
-            prompt = "   /*> " if in_comment else "    -> "
+            prompt = "    -> " if scanner.started else "mysql> "
         got = await read_line(state, out, prompt, ReadRequest("line"))
         if got.end in ("eof", "timeout"):
             out.out("Bye\n")
             return 0
         if got.end == "interrupt":  # mysql 8.4: ^C (the tty) clears the statement
             out.out("\n")
-            buffer = ""
+            scanner = _Scanner(limit=MAX_BUFFER_CHARS)
             continue
         line = got.text
-        if logged < MAX_LOGGED_LINES and line.strip():
-            logged += 1
+        if line.strip():
+            # every line is logged: the event log's own byte budget bounds the session
             state.emit(EventId.PROGRAM_INPUT, program="mysql", input=line[:MAX_LOGGED_INPUT])
             tokenwatch.scan_argv(state, ["mysql", line])
-        command = _client_command(line) if quote is None and not in_comment else None
-        if command == "quit" and not buffer.strip():
+        plain = scanner.quote is None and not scanner.in_comment
+        command = _client_command(line) if plain else None
+        if command == "quit" and not scanner.started:
             out.out("Bye\n")
             return 0
         if command == "clear":
-            buffer = ""
+            scanner = _Scanner(limit=MAX_BUFFER_CHARS)
             continue
-        buffer = (buffer + "\n" + line if buffer else line)[:MAX_BUFFER_CHARS]
-        found, rest, _, _ = _scan(buffer)
-        for statement, vertical, _, _ in found:
+        scanner.feed(line + "\n")
+        for statement, vertical, _, _ in scanner.take():
             if statement.lower() in ("exit", "quit", "\\q"):
                 out.out("Bye\n")
                 return 0
             _answer(state, s, statement, vertical, out, opts)
-        buffer = rest if rest.strip() else ""
