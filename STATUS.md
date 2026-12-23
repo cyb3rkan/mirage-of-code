@@ -27,8 +27,8 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M5 (ATT&CK eşlemesi) | ✅ Erkan onayladı; push edildi, CI yeşil (run 50552748993) | aşağıda |
 | M6a (yerel honeytoken'lar: değerler, tuzaklar, SSH, `mysql` batch, rapor) | ✅ push edildi, CI yeşil (run 50831120776) | aşağıda |
 | M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | ✅ push edildi, CI yeşil | aşağıda |
-| M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ Erkan onayladı (2026-12-23); push edildi, CI yeşil | aşağıda; terminal kontrollerinin kalanı açık |
-| M7b (tuzak dosyada, exec ajanları) | ✅ Erkan onayladı (2026-12-23); ek commit'lendi, push edilmedi | aşağıda |
+| M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ Erkan onayladı (2026-12-23); push edildi, CI kırmızı (run 51389458193, Ubuntu): dosya sırasına bağlı test, düzeltildi | aşağıda; terminal kontrollerinin kalanı açık |
+| M7b (tuzak dosyada, exec ajanları) | ✅ Erkan onayladı (2026-12-23); push edildi (`ace0585`, run 51434858609) | aşağıda |
 | M8a / M8b (internete açılma hazırlığı) | — | |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
@@ -48,7 +48,7 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
 
-## M7b: tuzak dosyada, exec kanalı ajanları (Erkan onayladı, push edilmedi)
+## M7b: tuzak dosyada, exec kanalı ajanları (Erkan onayladı, push edildi)
 
 Ayrıntı: SPEC §11 M7b "Uygulama kararları", ölçüm `docs/fingerprint.md` "Notlar dosyası".
 

@@ -130,9 +130,11 @@ def test_two_installations_differ_and_the_repo_holds_no_value():
 def test_a_placeholder_outside_files_is_refused(persona_copy):
     index = persona_copy / "outputs" / "index.yaml"
     text = index.read_text(encoding="utf-8")
-    first = next(p for p in (persona_copy / "outputs").iterdir() if p.name != "index.yaml")
-    first.write_text("{{honeytoken:mysql_debian}}\n", encoding="utf-8")
-    assert first.name in text
+    # a fixed file: the directory's order differs between file systems, and not every
+    # file in outputs/ is named in the index
+    output = persona_copy / "outputs" / "php_fpm_version.txt"
+    assert output.is_file() and output.name in text
+    output.write_text("{{honeytoken:mysql_debian}}\n", encoding="utf-8")
     with pytest.raises(PersonaError, match=r"belong in files/ only"):
         load_persona(persona_copy)
 
