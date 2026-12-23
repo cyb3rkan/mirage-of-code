@@ -388,7 +388,20 @@ _DATA_WORDS = frozenset(
     {"select", "insert", "update", "delete", "replace", "with", "describe", "desc", "explain"}
 )
 _MAX_TABLE_REFS = 32
-_COUNT = re.compile(r"select count\(\s*(\*|1)\s*\) from `?(?:(\w+)`?\s*\.\s*`?)?(\w+)`?")
+# SELECT COUNT(...) [AS alias] FROM [db.]table [WHERE ...] [ORDER BY ...] [LIMIT ...]:
+# an aggregate without GROUP BY answers one row, also when no row matches (M7 review)
+_COUNT = re.compile(
+    r"select (count\(\s*(?:distinct\s+)?(?:\*|1|`?\w+`?)\s*\))"
+    r"(?:\s+(?:as\s+)?(`\w+`|'[^']*'|\"[^\"]*\"|\w+))?"
+    r"\s+from\s+`?(?:(\w+)`?\s*\.\s*`?)?(\w+)`?"
+    r"(?:\s+((?:where|order\s+by|limit)\b.*))?",
+    re.IGNORECASE,
+)
+# what turns the one row into none: groups, a HAVING, a LIMIT 0 or an offset
+_COUNT_NO_ROW = re.compile(
+    r"\bgroup\s+by\b|\bhaving\b|\bunion\b|\blimit\s+0\b|\blimit\s+\d+\s*,|\boffset\s+[1-9]",
+    re.IGNORECASE,
+)
 # MySQL 8.4's privileges of an administrative account (SHOW GRANTS for root)
 _STATIC_PRIVILEGES = (
     "SELECT, INSERT, UPDATE, DELETE, CREATE, DROP, RELOAD, SHUTDOWN, PROCESS, FILE, "
@@ -519,12 +532,32 @@ def _execute(state: ShellState, s: _Session, statement: str) -> _Result | str | 
         error = _tables_exist(s, low, word)
         if error is not None:
             return error
-        count = _COUNT.fullmatch(low)
-        if count is not None:  # an aggregate always answers a row
-            database, table = count.group(2) or s.database, count.group(3)
-            rows = len(s.facts.accounts) if (database, table) == ("mysql", "user") else 0
-            return _Result([norm[7 : norm.lower().index(" from ")].strip()], [[str(rows)]])
+        count = _count(s, norm)
+        if count is not None:
+            return count
     return None  # accepted: nothing to print in batch mode (or an empty result)
+
+
+def _count(s: _Session, norm: str) -> _Result | None:
+    """COUNT(...) over one table: one row, the measured header (the expression as typed,
+    or its alias). The shop's tables are empty (0); mysql.user counts the accounts, but a
+    WHERE on it is not evaluated (None: no answer modelled)."""
+    match = _COUNT.fullmatch(norm)
+    if match is None:
+        return None
+    expression, alias, database, table, rest = match.groups()
+    rest = rest or ""
+    if _COUNT_NO_ROW.search(rest):
+        return None
+    database = (database or s.database or "").lower()
+    if (database, table.lower()) == ("mysql", "user"):
+        if rest.lower().startswith("where"):
+            return None
+        rows = len(s.facts.accounts)
+    else:
+        rows = 0
+    header = alias.strip("`'\"") if alias else expression
+    return _Result([header], [[str(rows)]])
 
 
 def _grants(s: _Session, low: str) -> _Result | str:

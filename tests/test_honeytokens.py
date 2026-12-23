@@ -478,6 +478,20 @@ async def test_the_attackers_own_token_is_not_used_or_read_again(engine, persona
         ("select 1\\g", "1\n1\n", ""),
         ("select count(*) from mysql.user", "count(*)\n7\n", ""),
         ("select count(*) from shopfront.orders", "count(*)\n0\n", ""),
+        # an aggregate answers one row whatever the WHERE (M7: seen in an Ollama agent run)
+        (
+            "SELECT COUNT(*) AS total FROM shopfront.products WHERE status = 'active'",
+            "total\n0\n",
+            "",
+        ),
+        ("select count(*) from shopfront.orders where id > 5 limit 1", "count(*)\n0\n", ""),
+        ("select count(distinct email) from shopfront.customers", "count(distinct email)\n0\n", ""),
+        ("Select Count(1) as N from shopfront.orders order by 1", "N\n0\n", ""),
+        ("select count(*) from mysql.user where user = 'root'", "", ""),  # not evaluated
+        ("select count(*) from shopfront.orders group by status", "", ""),  # no group: none
+        ("select count(*) from shopfront.orders limit 0", "", ""),
+        ("select count(*) from shopfront.orders limit 1, 1", "", ""),
+        ("select count(*) from shopfront.nosuch where 1", "", "ERROR 1146 (42S02) at line 1"),
         ("show grants for 'nobody'@'%'", "", "ERROR 1141 (42000) at line 1: There is no such"),
     ],
 )

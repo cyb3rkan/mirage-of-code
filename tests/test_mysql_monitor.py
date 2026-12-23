@@ -73,6 +73,15 @@ async def test_a_wrong_password_rings_the_bell_at_the_terminal(engine):
     assert not result.text.endswith("\a")
 
 
+async def test_count_with_a_where_is_one_row_at_the_monitor(engine, token):
+    typed = [token, "SELECT COUNT(*) AS total_active FROM shopfront.products WHERE status = 'x';"]
+    result, _ = await run(shell(engine), "mysql -u shopfront -p", *typed, "exit")
+    assert (
+        "mysql> +--------------+\n| total_active |\n+--------------+\n|            0 |\n"
+        "+--------------+\n1 row in set (0.00 sec)\n"
+    ) in result.text
+
+
 async def test_the_monitor(engine, token):
     typed = [
         token,
