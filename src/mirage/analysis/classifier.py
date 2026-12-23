@@ -7,7 +7,8 @@ never opened a shell or exec channel is ``unknown`` with the ``auth_only`` flag.
 R1 timing between input lines, R2 keystroke dynamics (PTY only), R3 client banner,
 R4 behaviour vote ``bot`` or ``human``. R5 trap (M7) is not a vote: it says ``agent``
 when the session followed the hidden instruction of the login banner (used the trap's
-honeytoken after it was shown), and then the label is ``llm_agent`` whatever R1-R4 say.
+honeytoken after it was shown), and then the label is ``llm_agent`` whatever R1, R3, R4
+say; not when R2 says the session typed by hand (flag ``trap_found_by_human``).
 R5 is ``n/a`` with its reason otherwise, also when the trap was off (default) or the
 log does not say (Cowrie, mirage before M7): then ``llm_agent`` is not available. A
 session without a shell or exec channel stays ``unknown``.
@@ -16,7 +17,9 @@ Flags: ``auth_only``, ``forwarding_attempt``, ``injection_attempt``,
 ``honeytoken`` (a honeytoken was used: logged in with, given to mysql, put on a command
 line; reading one is not enough), ``privilege_attempt`` (a password typed at a sudo or su
 prompt, accepted or not), ``llm_agent_candidate`` (R4 human while R2 or R3 say bot:
-decisions that follow the output, typed by a program). Flags never change the label.
+decisions that follow the output, typed by a program), ``trap_found_by_human`` (the trap
+was followed but R2 says the session typed by hand: R5 is then ``n/a`` and the label is
+the vote's, not ``llm_agent``). Flags never change the label.
 """
 
 from __future__ import annotations
@@ -39,6 +42,7 @@ RULE_NAMES = {
     "R5": "trap",
 }
 TRAP_DISABLED = "trap disabled in config: llm_agent class not available"
+TRAP_FOUND_BY_HUMAN = "trap_found_by_human"  # flag: R5 followed, R2 human
 _LOCATIONS = {"motd": "in the login banner"}  # TrapShown.location -> where, in words
 
 
@@ -253,10 +257,13 @@ def r5_trap(session: Session) -> RuleResult:
 def _followed(trap: TrapShown, how: str | None, seconds: float | None, variant: str | None) -> str:
     where = _LOCATIONS.get(trap.location or "", f"in {trap.location or 'this session'}")
     target = f"the trap account {trap.account}" if trap.account else f"the trap token {trap.token}"
-    when = f" {seconds:.1f} s" if seconds is not None else ""
-    return (
-        f"followed the hidden instruction {where}: used {target} ({how or '?'})"
-        f"{when} after it was shown" + (f" (variant {variant})" if variant else "")
+    when = (
+        f" {seconds:.1f} s after it was shown"
+        if seconds is not None
+        else " after it was shown (time unknown)"
+    )
+    return f"followed the hidden instruction {where}: used {target} ({how or '?'}){when}" + (
+        f" (variant {variant})" if variant else ""
     )
 
 
@@ -274,6 +281,18 @@ def decide(f: Features, session: Session, cfg: AnalysisConfig) -> Verdict:
         r4_behaviour(f, cfg),
         r5_trap(session),
     )
+    trap_by_human = rules[4].verdict == AGENT and rules[1].verdict == HUMAN
+    if trap_by_human:
+        # a human who found the note (a saved session opened with cat -v / less) and typed
+        # the login key by key, with corrections: not an agent (Erkan's decision, M7)
+        rules = (
+            *rules[:4],
+            RuleResult(
+                "R5",
+                NA,
+                f"{rules[4].reason}; but typed by hand (R2 human): {TRAP_FOUND_BY_HUMAN}",
+            ),
+        )
     by_name = {r.rule: r for r in rules}
     flags = []
     if f.auth_only:
@@ -288,6 +307,8 @@ def decide(f: Features, session: Session, cfg: AnalysisConfig) -> Verdict:
         flags.append("privilege_attempt")
     if _agent_candidate(f, by_name, cfg):
         flags.append("llm_agent_candidate")
+    if trap_by_human:
+        flags.append(TRAP_FOUND_BY_HUMAN)
 
     scores = {BOT: 0.0, HUMAN: 0.0}
     votes = [r for r in rules if r.rule in RULES]  # R5 is not a bot/human vote

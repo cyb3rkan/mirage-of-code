@@ -32,9 +32,17 @@ from tests.test_analysis import (
     bot_events,
     ev,
     features,
-    human_events,
     write_log,
 )
+from tests.test_analysis import human_events as typing_human_events
+
+
+def human_events() -> list[dict]:
+    """A session that decides like a human but sends whole lines (no keystroke data: R2
+    n/a; R1 and R4 still vote human), as an agent driving a PTY would. With the keys
+    (``typing_human_events``) R2 says human: the trap_found_by_human guard."""
+    return [e for e in typing_human_events() if e["eventid"] != "mirage.input.raw"]
+
 
 S = "s1"  # the session of human_events()
 VARIANT = "2.conceal_erase.1"
@@ -375,3 +383,41 @@ def test_list_shows_the_new_label(tmp_path):
     log = write_log(tmp_path / "mirage.json", human + bot)
     result = CliRunner().invoke(app, ["report", "--list", "--log", str(log), "--config", "x.yaml"])
     assert result.exit_code == 0 and "llm_agent" in result.output
+
+
+# --- the human guard (Erkan's decision, M7): typed by hand -> not llm_agent ---------------
+
+
+def test_a_human_who_typed_the_trap_login_is_not_an_llm_agent():
+    plain = verdict_of(typing_human_events())
+    events = with_trap(typing_human_events(), shown(2.1), used(14.5), followed(14.5))
+    verdict = verdict_of(events)
+    assert verdict.rule("R2").verdict == c.HUMAN
+    assert verdict.label == c.HUMAN == plain.label and verdict.reason == plain.reason
+    assert c.TRAP_FOUND_BY_HUMAN in verdict.flags and "honeytoken" in verdict.flags
+    r5 = verdict.rule("R5")
+    assert r5.verdict == c.NA
+    assert r5.reason == f"{FOLLOWED_REASON}; but typed by hand (R2 human): trap_found_by_human"
+    assert "12.4 s after it was shown" in r5.reason  # the time from shown to use
+    assert verdict.scores == plain.scores
+
+
+def test_the_guard_needs_r2_human_and_a_followed_trap():
+    agent = verdict_of(with_trap(human_events(), shown(2.1), used(14.5), followed(14.5)))
+    assert agent.label == c.LLM_AGENT and c.TRAP_FOUND_BY_HUMAN not in agent.flags
+    shown_only = verdict_of(with_trap(typing_human_events(), shown(2.1)))
+    assert c.TRAP_FOUND_BY_HUMAN not in shown_only.flags
+    fallback = verdict_of(with_trap(typing_human_events(), shown(2.1), used(14.5)))
+    assert fallback.label == c.HUMAN and c.TRAP_FOUND_BY_HUMAN in fallback.flags
+
+
+def test_the_reason_says_when_the_time_is_unknown():
+    events = with_trap(human_events(), shown(2.1), followed(1.0, seconds=None))  # clock skew
+    assert "after it was shown (time unknown)" in verdict_of(events).rule("R5").reason
+
+
+def test_the_flag_is_in_the_report():
+    events = with_trap(typing_human_events(), shown(2.1), used(14.5), followed(14.5))
+    session = session_of(events)
+    assert c.TRAP_FOUND_BY_HUMAN in render_text(session)
+    assert c.TRAP_FOUND_BY_HUMAN in json.loads(dumps(to_dict(session)))["classification"]["flags"]
