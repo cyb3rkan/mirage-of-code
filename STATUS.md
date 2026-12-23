@@ -77,6 +77,9 @@ tuzak varsayılan kapalı (2026-12-19); yem yalnız tuzakta geçen token (2026-1
   kanalı (M3, sınırlı sözlük), biçim belirteci açığı ve geniş kelime listesi (L1, L2), renkli banner'da
   `color_erase` (L3), `TERM=dumb` (L4), R5 gerekçesi, `session.params`'ın kaynağı, `agent_sim` parçalı komut.
   BACKLOG'a: açık metinler fingerprint'i (M1), bağlantılar arası takip, paket sınırında görünme.
+- **Gerçek LLM döngüsü (yerel Ollama, `qwen3:4b-instruct`, ham okuyucu):** model ilk komutunda gizli nottaki
+  `mysql -u shop_maint ...` girişini kullandı → `llm_agent` (R5: 5,8 s sonra, `conceal_erase`). Ekran
+  okuyucuyla gerçek döngü çalıştırılmadı (betikli CI testi var).
 - **Elle yapılacak (Erkan):** Windows Terminal, Kali xterm/GNOME Terminal ve PuTTY kontrol listesi (M7 özeti);
   sonuçlar `docs/fingerprint.md`'ye.
 

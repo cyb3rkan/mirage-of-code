@@ -221,6 +221,8 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **`less -R` sızıntısı:** kaydedilen oturum `less -R` ile açılırsa `erase` tekniği notu düz metin gösterir
   (`docs/fingerprint.md`). Gerçek veride insanlar tuzağı fark ediyorsa varsayılan teknikler `conceal_erase`
   ile sınırlanabilir.
+- **`mysql>` `SELECT COUNT(*) … WHERE …`** (M7 Ollama denemesinde görüldü): sahte tablolarda "Empty set"
+  döner; gerçek MySQL bir satır `0` verir. M6 MySQL modülünün gerçekçilik açığı.
 - **Erişilebilirlik ekran okuyucuları** (NVDA, Orca) ve terminal kayıt araçları (asciinema) ölçülmedi.
 - **Kelime düzeyinde metin üretimi / operatörün kendi metinleri** (inceleme M1): bugün açılış × gövde × kapanış
   metinleri açık depoda; daha geniş bir havuzdan kurulum başına üretim ya da `config.yaml`'dan metin.

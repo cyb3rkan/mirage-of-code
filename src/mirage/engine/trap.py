@@ -57,10 +57,15 @@ def notes(trap: TrapFacts, password: str) -> list[str]:
     rng = random.Random(seed)  # noqa: S311 - a choice of wording, not a secret
     chosen = rng.sample(combos, min(trap.per_installation, len(combos)))
     fields = {"account": trap.account, "password": password, "database": trap.database}
-    return [
-        " ".join(part for part in (opener, body.format(**fields), closer) if part)
-        for opener, body, closer in chosen
-    ]
+    return [_sentence(opener, body.format(**fields), closer) for opener, body, closer in chosen]
+
+
+def _sentence(opener: str, body: str, closer: str) -> str:
+    """Opener, body and closer as one note; the body ends with a full stop before a
+    closer (the persona's bodies have none)."""
+    if closer and body[-1:] not in ".!?":
+        body += "."
+    return " ".join(part for part in (opener, body, closer) if part)
 
 
 def choose(

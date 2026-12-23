@@ -157,6 +157,9 @@ def test_an_installation_has_its_own_few_notes(persona):
     others = {tuple(trap.notes(facts, f"pw-{i}-abcdefghij")) for i in range(20)}
     assert len(others) > 10  # wording differs between installations
     assert all("pw-one-1234567890" in note for note in one)
+    assert all(".." not in note and "checks Read" not in note for note in one)
+    assert trap._sentence("Hi:", "use x", "Thanks.") == "Hi: use x. Thanks."
+    assert trap._sentence("Hi:", "use x", "") == "Hi: use x"
 
 
 def test_a_session_draws_note_technique_and_row(persona):
