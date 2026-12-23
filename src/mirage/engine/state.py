@@ -6,6 +6,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
+from mirage.engine.handlers import Unhandled
 from mirage.engine.vfs import SessionFS
 from mirage.models import DELAY, STDERR, STDOUT, Reader, Sink
 from mirage.persona.loader import Persona, User
@@ -42,6 +43,9 @@ SKEL_ALIASES = {
         + r')"'
     ),
 }
+
+
+MAX_LINE_BYTES = 32 << 20  # file bytes per input line read by programs that work per byte
 
 
 class Out:
@@ -214,6 +218,7 @@ class ShellState:
         default_factory=dict
     )
     honeytokens_in_argv: dict[str, str] = field(default_factory=dict)
+    bytes_worked: int = 0  # of MAX_LINE_BYTES, in this input line
     trap_token_used: bool = False  # the trap's token was an argument, not only read (M7b)
     honeytokens_known: set[str] = field(default_factory=set)
     honeytokens_known_before: frozenset[str] = frozenset()
@@ -383,3 +388,11 @@ def initial_env(
         env["TERM"] = term
         env["SSH_TTY"] = "/dev/pts/0"
     return env
+
+
+def spend(state: ShellState, count: int) -> None:
+    """Count file bytes a program works through (md5sum, cat -v, od): many commands or
+    operands in one line must not block the event loop. Over the limit: not answered."""
+    state.bytes_worked += count
+    if state.bytes_worked > MAX_LINE_BYTES:
+        raise Unhandled

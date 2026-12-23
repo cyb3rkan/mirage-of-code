@@ -18,8 +18,8 @@ from mirage.engine import textutils
 from mirage.engine.findutils import device_of, fake_inode
 from mirage.engine.fsutils import disk_blocks, mode_string
 from mirage.engine.handlers import Unhandled
-from mirage.engine.state import MAX_OUTPUT_CHARS, Out, ShellState
-from mirage.engine.vfs import FSError, Node, SessionFS, as_utc, normalize
+from mirage.engine.state import MAX_OUTPUT_CHARS, Out, ShellState, spend
+from mirage.engine.vfs import PATH_MAX, FSError, Node, SessionFS, as_utc, normalize
 
 MAX_TEMPLATE = 4096  # characters of a format
 _KINDS = {"dir": "directory", "link": "symbolic link", "file": "regular file"}
@@ -78,12 +78,26 @@ def _values(state: ShellState, operand: str, path: str, node: Node) -> dict[str,
 
 
 def _format(template: str, values: dict[str, str]) -> str:
-    def value(match: re.Match[str]) -> str:
+    """At most about MAX_OUTPUT_CHARS: the expansion stops there, while it is built."""
+    parts: list[str] = []
+    size = end = 0
+    for match in _DIRECTIVE.finditer(template):
         if match[1] not in values:
             raise Unhandled  # a width, a flag, a device or mount directive
-        return values[match[1]]
+        parts += [template[end : match.start()], values[match[1]]]
+        size += len(parts[-2]) + len(parts[-1])
+        end = match.end()
+        if size >= MAX_OUTPUT_CHARS:
+            return "".join(parts)
+    return "".join(parts) + template[end:]
 
-    return _DIRECTIVE.sub(value, template)
+
+def _lookup(state: ShellState, operand: str, *, follow: bool = True) -> tuple[str, Node]:
+    if not operand:
+        raise FSError(errno.ENOENT, operand)
+    if len(operand.encode("utf-8", "surrogateescape")) >= PATH_MAX:
+        raise FSError(errno.ENAMETOOLONG, operand)
+    return state.fs.lookup(normalize(operand, state.cwd), follow=follow)
 
 
 def stat(state: ShellState, argv: list[str], out: Out) -> int:
@@ -129,9 +143,7 @@ def stat(state: ShellState, argv: list[str], out: Out) -> int:
         if size >= MAX_OUTPUT_CHARS:
             break
         try:
-            if not operand:
-                raise FSError(errno.ENOENT, operand)
-            path, node = state.fs.lookup(normalize(operand, state.cwd), follow=follow)
+            path, node = _lookup(state, operand, follow=follow)
         except FSError as exc:
             results.append((False, f"stat: cannot statx '{operand}': {exc.message}\n"))
             continue
@@ -167,7 +179,11 @@ def md5sum(state: ShellState, argv: list[str], out: Out) -> int:
     if any("\\" in operand or "\n" in operand for operand in operands):
         raise Unhandled  # escaped names: not measured
     results: list[tuple[bool, str]] = []
+    size = 0
     for operand in operands or ["-"]:
+        size += len(results[-1][1]) if results else 0
+        if size >= MAX_OUTPUT_CHARS:
+            break
         if operand == "-":
             data = (out.stdin or "").encode("utf-8", "surrogateescape")
         else:
@@ -175,6 +191,7 @@ def md5sum(state: ShellState, argv: list[str], out: Out) -> int:
             if error:
                 results.append((False, f"md5sum: {operand}: {error}\n"))
                 continue
+        spend(state, len(data))
         digest = hashlib.md5(data, usedforsecurity=False).hexdigest()
         results.append((True, f"{digest} {marker}{operand}\n"))
     for good, text in results:
@@ -185,9 +202,7 @@ def md5sum(state: ShellState, argv: list[str], out: Out) -> int:
 def _read(state: ShellState, operand: str) -> tuple[str, bytes]:
     """(error text, contents) of a file."""
     try:
-        if not operand:
-            raise FSError(errno.ENOENT, operand)
-        path, node = state.fs.lookup(normalize(operand, state.cwd))
+        path, node = _lookup(state, operand)
     except FSError as exc:
         return exc.message, b""
     if node.is_dir:

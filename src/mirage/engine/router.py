@@ -494,6 +494,7 @@ class EngineShell:
         tokenwatch.reset(state)
         state.commands_run = 0
         state.work = 0
+        state.bytes_worked = 0
         self._routes = []
         self._ps0_sent = False
         out = Out(tty=state.mode == "interactive", sink=sink)

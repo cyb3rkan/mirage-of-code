@@ -15,7 +15,7 @@ from datetime import UTC, datetime
 
 from mirage.engine import clap
 from mirage.engine.handlers import Unhandled
-from mirage.engine.state import Out, ShellState
+from mirage.engine.state import MAX_OUTPUT_CHARS, Out, ShellState, spend
 from mirage.engine.textutils import lines_of
 from mirage.engine.vfs import FSError, Node, SessionFS, join, normalize
 
@@ -422,12 +422,18 @@ def cat(state: ShellState, argv: list[str], out: Out) -> int:
     except UsageError as exc:
         return _usage_error(out, "cat", exc)
     status = 0
-    line_no = 0
+    line_no = size = 0
+    text = ""
     for operand in operands or ["-"]:
+        size += len(text)
+        if size >= MAX_OUTPUT_CHARS:  # Out keeps no more: do not build what it would drop
+            break
+        text = ""
         if operand == "-":
             text = out.stdin or ""
             if _SHOW & opts:
-                text = _shown(text.encode("utf-8"), opts)
+                spend(state, len(text))
+                text = _shown(text, None, opts)
             if "n" in opts:
                 text, line_no = _number(text, line_no)
             out.out(text)
@@ -445,8 +451,10 @@ def cat(state: ShellState, argv: list[str], out: Out) -> int:
             status = 1
             continue
         text = state.fs.text(node)
-        if _SHOW & opts:  # the bytes (a dynamic file: its text), as GNU cat shows them
-            text = _shown(node.data if not node.dynamic else text.encode("utf-8"), opts)
+        if _SHOW & opts:
+            spend(state, len(text))
+            # the bytes (a dynamic file: its text), as GNU cat shows them
+            text = _shown(text, None if node.dynamic else node.data, opts)
         if "n" in opts:  # the number's tab is not shown as ^I (GNU)
             text, line_no = _number(text, line_no)
         out.out(text)
@@ -456,32 +464,31 @@ def cat(state: ShellState, argv: list[str], out: Out) -> int:
 _SHOW = {"A", "E", "T", "v", "e", "t"}
 
 
-def _shown(data: bytes, opts: set[str]) -> str:
-    """GNU cat -v / -E / -T (-A = -vET, -e = -vE, -t = -vT): control bytes as ^X, DEL
-    as ^?, bytes above 127 as M-..., tabs as ^I, a $ at each line end (M7b: an escape
-    sequence in a file shows as ^[[...)."""
-    nonprinting = bool({"v", "A", "e", "t"} & opts)
-    tabs = bool({"T", "A", "t"} & opts)
-    ends = bool({"E", "A", "e"} & opts)
-    shown = []
-    for byte in data:
-        if byte == 10:
-            shown.append("$\n" if ends else "\n")
-        elif byte == 9:
-            shown.append("^I" if tabs else "\t")
-        elif not nonprinting:
-            shown.append(chr(byte))
-        else:
-            prefix = ""
-            if byte >= 128:
-                prefix, byte = "M-", byte - 128
-            if byte < 32:
-                shown.append(f"{prefix}^{chr(byte + 64)}")
-            elif byte == 127:
-                shown.append(f"{prefix}^?")
-            else:
-                shown.append(prefix + chr(byte))
-    return "".join(shown)
+def _visible(byte: int) -> str:
+    """cat -v: control bytes as ^X, DEL as ^?, bytes above 127 as M-..."""
+    prefix = "M-" if byte >= 128 else ""
+    low = byte & 127
+    if low < 32:
+        return f"{prefix}^{chr(low + 64)}"
+    return f"{prefix}^?" if low == 127 else prefix + chr(low)
+
+
+_VISIBLE = {b: _visible(b) for b in range(256) if b not in (9, 10)}
+
+
+def _shown(text: str, data: bytes | None, opts: set[str]) -> str:
+    """GNU cat -v / -E / -T (-A = -vET, -e = -vE, -t = -vT): with -v the bytes made
+    visible, tabs as ^I, a $ at each line end (M7b: an escape sequence in a file shows
+    as ^[[...). No more input than the output can hold."""
+    if {"v", "A", "e", "t"} & opts:
+        if data is None:
+            data = text[:MAX_OUTPUT_CHARS].encode("utf-8", "surrogateescape")
+        text = data[:MAX_OUTPUT_CHARS].decode("latin-1").translate(_VISIBLE)
+    if {"T", "A", "t"} & opts:
+        text = text.replace("\t", "^I")
+    if {"E", "A", "e"} & opts:
+        text = text.replace("\n", "$\n")
+    return text
 
 
 def _number(text: str, line_no: int) -> tuple[str, int]:

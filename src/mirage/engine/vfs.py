@@ -23,6 +23,7 @@ from mirage.persona.loader import Persona, as_utc
 Kind = Literal["file", "dir", "link", "char", "sock"]
 ROOT = "/"
 PROC_DYNAMIC = ("uptime", "loadavg")
+PATH_MAX = 4096  # Linux, with the final NUL
 MAX_SYMLINKS = 40  # Linux MAXSYMLINKS
 _DEFAULT_MODES = {"dir": 0o755, "file": 0o644, "link": 0o777, "char": 0o666, "sock": 0o777}
 DIR_SIZE = 4096
@@ -40,6 +41,7 @@ _MESSAGES = {
     errno.EINVAL: "Invalid argument",
     errno.EPERM: "Operation not permitted",
     errno.ENXIO: "No such device or address",
+    errno.ENAMETOOLONG: "File name too long",
 }
 
 

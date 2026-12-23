@@ -5,9 +5,10 @@ from __future__ import annotations
 
 import pytest
 
-from mirage.engine import statutils
+from mirage.engine import fsutils, statutils
+from mirage.engine.handlers import Unhandled
 from mirage.engine.router import Engine
-from mirage.engine.state import MAX_OUTPUT_CHARS
+from mirage.engine.state import MAX_LINE_BYTES, MAX_OUTPUT_CHARS, Out
 from mirage.models import ShellContext
 from mirage.persona.loader import load_persona
 from tests.conftest import PERSONA_DIR
@@ -118,3 +119,31 @@ async def test_odd_operands(engine):
     assert (await run(engine, "md5sum /dev/zero")).stdout == ""
     assert (await run(engine, "md5sum /dev/null")).stdout.startswith("d41d8cd98f00b204")
     assert (await run(engine, 'touch "/tmp/a\'b"; stat -c %N "/tmp/a\'b"')).stdout == ""
+
+
+async def test_one_format_with_a_long_name_is_bounded(engine):
+    state = engine.open_shell(ShellContext("root", "exec", "h", 1, "h", connection=None)).state
+    out = Out()
+    name = "/" + "./" * 2000 + "etc"  # 4,004 characters
+    assert statutils.stat(state, ["-c", "%n" * 2048, name], out) == 0
+    built = statutils._format("%n" * 2048, {"n": name})
+    assert len(built) < MAX_OUTPUT_CHARS + len(name)
+    out = Out()
+    assert statutils.stat(state, ["/" + "./" * 2100 + "etc"], out) == 1
+    assert out.chunks[-1][1].endswith(": File name too long\n")
+
+
+async def test_bytes_per_line_are_bounded(engine):
+    state = engine.open_shell(ShellContext("root", "exec", "h", 1, "h", connection=None)).state
+    state.fs.write_file("/tmp/big", b"\x01" * 900_000, uid=0, gids={0}, append=False)
+    with pytest.raises(Unhandled):
+        statutils.md5sum(state, ["/tmp/big"] * 200, Out())
+    assert state.bytes_worked < MAX_LINE_BYTES + 1_000_000
+    state.bytes_worked = 0
+    out = Out()
+    assert fsutils.cat(state, ["-v"] + ["/tmp/big"] * 200, out) == 0
+    assert state.bytes_worked == 900_000  # the first file already filled the output
+
+
+async def test_cat_show_ends_keeps_utf8(engine):
+    assert (await run(engine, "printf 'caf\u00e9\\t\\n' | cat -E")).stdout == "caf\u00e9\t$\n"
