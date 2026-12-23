@@ -30,6 +30,7 @@ from tests.test_ssh_server import (  # noqa: F401 - fixtures
 )
 
 ON = TrapConfig(enabled=True)
+FIXED = 1_800_000_000.0  # one clock for a trapped banner and its plain twin
 
 
 @pytest.fixture(scope="module")
@@ -91,7 +92,8 @@ def test_the_trap_never_enters_the_llm_prompt(persona):
 @pytest.mark.parametrize("technique", sorted(trap.TECHNIQUES))
 @pytest.mark.parametrize("width", [trap.MIN_WIDTH, 60, 80, 132, 250])
 def test_the_trapped_banner_looks_like_the_plain_one(persona, technique, width):
-    engine = Engine(persona, trap_config=TrapConfig(enabled=True, techniques=(technique,)))
+    config = TrapConfig(enabled=True, techniques=(technique,))
+    engine = Engine(persona, trap_config=config, clock=lambda: FIXED)
     for _ in range(5):  # other notes and rows
         shell = open_shell(engine, width=width, connection=None)
         trapped, plain = shell.motd(), plain_banner(shell)
@@ -333,7 +335,7 @@ def test_format_specs_and_more_words_are_rejected(persona_copy, body):
 
 
 def test_without_a_pty_the_note_fits_the_narrowest_terminal(persona):
-    engine = Engine(persona, trap_config=ON)
+    engine = Engine(persona, trap_config=ON, clock=lambda: FIXED)
     for _ in range(10):
         shell = open_shell(engine, mode="login", connection=None)
         trapped, plain = shell.motd(), plain_banner(shell)

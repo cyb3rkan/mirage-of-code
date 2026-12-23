@@ -175,6 +175,18 @@ def compile_pattern(
 GREP_MATCH = "\x1b[01;31m\x1b[K{}\x1b[m\x1b[K"  # GNU grep --color, GREP_COLORS default
 
 
+def lines_of(text: str, *, keepends: bool = False) -> list[str]:
+    """Lines as grep, head, tail, awk and cat -n see them: split at LF only.
+    str.splitlines() also splits at CR, VT, FF, 0x1c-0x1e, NEL and U+2028; a file with
+    a carriage return (the trap's notes file, M7b; a CRLF file) has fewer lines."""
+    parts = text.split("\n")
+    last = parts.pop()
+    lines = [part + "\n" for part in parts] if keepends else parts
+    if last:
+        lines.append(last)
+    return lines
+
+
 def grep(state: ShellState, argv: list[str], out: Out) -> int:
     opts: set[str] = set()
     pattern: str | None = None
@@ -217,7 +229,7 @@ def grep(state: ShellState, argv: list[str], out: Out) -> int:
     error = len(found) < len(operands or ["-"])
     for name, text in found:
         count = 0
-        for number, line in enumerate(text.splitlines(), start=1):
+        for number, line in enumerate(lines_of(text), start=1):
             match = regex.search(line)
             if bool(match) == ("v" in opts):
                 continue
@@ -291,7 +303,7 @@ def _head_tail(state: ShellState, argv: list[str], out: Out, prog: str) -> int:
         if by_bytes:
             out.out(text[:count] if prog == "head" else (text[-count:] if count else ""))
             continue
-        lines = text.splitlines(keepends=True)
+        lines = lines_of(text, keepends=True)
         chosen = lines[:count] if prog == "head" else (lines[-count:] if count else [])
         out.out("".join(chosen))
     return status
@@ -369,7 +381,7 @@ def awk(state: ShellState, argv: list[str], out: Out) -> int:
         else ["$0"]
     )
     for _, text in inputs(state, "awk", operands, out):
-        for line in text.splitlines():
+        for line in lines_of(text):
             if regex is not None and not regex.search(line):
                 continue
             fields = line.split() if sep in (None, " ") else line.split(sep.replace("\\t", "\t"))

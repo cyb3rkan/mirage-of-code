@@ -14,7 +14,6 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 
-from mirage import honeytokens
 from mirage.engine import tokenwatch
 from mirage.engine.state import LOGIN_PROFILE_ENV, Out, ShellState
 from mirage.engine.tty import read_line, show, wait
@@ -166,7 +165,7 @@ def _record(
         accepted=accepted,
         attempt=attempt,
     )
-    for name in honeytokens.find(password, state.persona.token_values):
+    for name in tokenwatch.as_password(state, password):
         tokenwatch.note_used(
             state, name, program, accepted=accepted, user=user.name, program=program
         )

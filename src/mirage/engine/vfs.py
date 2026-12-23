@@ -217,6 +217,9 @@ class SessionFS:
         # set by the shell. None: no check (root, engine-internal setup).
         self.search_as: tuple[int, set[int]] | None = None
         self.umask = 0o022  # of the shell creating files (ShellState.umask)
+        # Nodes this session sees instead of the base ones, not as changes: the
+        # trap's notes file (M7b). Writes still go to the overlay.
+        self.session_nodes: dict[str, Node] = {}
 
     def now(self) -> float:
         return self._clock()
@@ -249,6 +252,8 @@ class SessionFS:
             return self._over[path]
         if self._shadowed(path):
             return None
+        if path in self.session_nodes:
+            return self.session_nodes[path]
         return self.base.nodes.get(path)
 
     def resolve(self, path: str, *, follow: bool = True) -> str:

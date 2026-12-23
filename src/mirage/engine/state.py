@@ -169,6 +169,12 @@ class TrapSeen:
     variant: str | None = None
     shown_at: float | None = None
     followed: bool = False
+    # M7b: the notes file of this connection (same bytes in all its channels) and
+    # whether an output showed its note yet
+    file_data: bytes | None = None
+    file_variant: str | None = None
+    file_technique: str | None = None
+    file_shown: bool = False
 
 
 @dataclass
@@ -208,6 +214,7 @@ class ShellState:
         default_factory=dict
     )
     honeytokens_in_argv: dict[str, str] = field(default_factory=dict)
+    trap_token_used: bool = False  # the trap's token was an argument, not only read (M7b)
     honeytokens_known: set[str] = field(default_factory=set)
     honeytokens_known_before: frozenset[str] = frozenset()
     trap: TrapSeen | None = None  # the hidden-text trap of this connection (M7)

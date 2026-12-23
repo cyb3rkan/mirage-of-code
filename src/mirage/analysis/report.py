@@ -180,7 +180,8 @@ def _trap_section(lines: list[str], session: Session) -> None:
                 [
                     f"variant {safe(event.variant or '-', 64)}",
                     f"technique {safe(event.technique or '-', 32)}",
-                    f"location {safe(event.location or '-', 32)}",
+                    f"location {safe(event.location or '-', 32)}"
+                    + (f" {safe(event.path, 256)}" if event.path else ""),
                     f"token {safe(event.token or '-', 48)}",
                     f"account {safe(event.account or '-', 64)}",
                 ],
@@ -552,6 +553,7 @@ def _trap(session: Session) -> dict[str, Any]:
                 "variant": t.variant,
                 "technique": t.technique,
                 "location": t.location,
+                "path": t.path,
                 "token": t.token,
                 "account": t.account,
             }

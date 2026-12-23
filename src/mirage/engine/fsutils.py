@@ -16,6 +16,7 @@ from datetime import UTC, datetime
 from mirage.engine import clap
 from mirage.engine.handlers import Unhandled
 from mirage.engine.state import Out, ShellState
+from mirage.engine.textutils import lines_of
 from mirage.engine.vfs import FSError, Node, SessionFS, join, normalize
 
 SIX_MONTHS = 31556952 // 2  # GNU ls: half a Gregorian year
@@ -195,7 +196,7 @@ def _human(size: int) -> str:
     return f"{math.ceil(value)}E"
 
 
-def _blocks(node: Node) -> int:
+def disk_blocks(node: Node) -> int:
     """Disk usage in KiB, as `ls -s`/"total" counts it (4 KiB blocks)."""
     if node.is_link:
         return 0
@@ -404,7 +405,7 @@ def ls(state: ShellState, argv: list[str], out: Out) -> int:
         entries = _sort(entries, opts)  # "." and ".." sort first bytewise
         body = ""
         if "l" in opts:
-            total = sum(_blocks(e.node) for e in entries)
+            total = sum(disk_blocks(e.node) for e in entries)
             body += f"total {_human(total * 1024) if 'h' in opts else total}\n"
         body += _render_entries(state, entries, opts, paint)
         chunks.append((f"{d.name}:\n" if show_headers else "") + body)
@@ -417,7 +418,7 @@ def ls(state: ShellState, argv: list[str], out: Out) -> int:
 
 def cat(state: ShellState, argv: list[str], out: Out) -> int:
     try:
-        opts, _, operands = parse_options(argv, "nAEbsTuv")
+        opts, _, operands = parse_options(argv, "nAEbsTuvet")
     except UsageError as exc:
         return _usage_error(out, "cat", exc)
     status = 0
@@ -425,6 +426,8 @@ def cat(state: ShellState, argv: list[str], out: Out) -> int:
     for operand in operands or ["-"]:
         if operand == "-":
             text = out.stdin or ""
+            if _SHOW & opts:
+                text = _shown(text.encode("utf-8"), opts)
             if "n" in opts:
                 text, line_no = _number(text, line_no)
             out.out(text)
@@ -442,15 +445,48 @@ def cat(state: ShellState, argv: list[str], out: Out) -> int:
             status = 1
             continue
         text = state.fs.text(node)
-        if "n" in opts:
+        if _SHOW & opts:  # the bytes (a dynamic file: its text), as GNU cat shows them
+            text = _shown(node.data if not node.dynamic else text.encode("utf-8"), opts)
+        if "n" in opts:  # the number's tab is not shown as ^I (GNU)
             text, line_no = _number(text, line_no)
         out.out(text)
     return status
 
 
+_SHOW = {"A", "E", "T", "v", "e", "t"}
+
+
+def _shown(data: bytes, opts: set[str]) -> str:
+    """GNU cat -v / -E / -T (-A = -vET, -e = -vE, -t = -vT): control bytes as ^X, DEL
+    as ^?, bytes above 127 as M-..., tabs as ^I, a $ at each line end (M7b: an escape
+    sequence in a file shows as ^[[...)."""
+    nonprinting = bool({"v", "A", "e", "t"} & opts)
+    tabs = bool({"T", "A", "t"} & opts)
+    ends = bool({"E", "A", "e"} & opts)
+    shown = []
+    for byte in data:
+        if byte == 10:
+            shown.append("$\n" if ends else "\n")
+        elif byte == 9:
+            shown.append("^I" if tabs else "\t")
+        elif not nonprinting:
+            shown.append(chr(byte))
+        else:
+            prefix = ""
+            if byte >= 128:
+                prefix, byte = "M-", byte - 128
+            if byte < 32:
+                shown.append(f"{prefix}^{chr(byte + 64)}")
+            elif byte == 127:
+                shown.append(f"{prefix}^?")
+            else:
+                shown.append(prefix + chr(byte))
+    return "".join(shown)
+
+
 def _number(text: str, line_no: int) -> tuple[str, int]:
     numbered = []
-    for line in text.splitlines(keepends=True):
+    for line in lines_of(text, keepends=True):
         line_no += 1
         numbered.append(f"{line_no:>6}\t{line}")
     return "".join(numbered), line_no

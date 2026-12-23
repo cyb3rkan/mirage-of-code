@@ -392,6 +392,7 @@ def _copy_persona(tmp_path: Path, index: str) -> Path:
     (target / "outputs").mkdir(parents=True)
     data = yaml.safe_load((PERSONA_DIR / "persona.yaml").read_text(encoding="utf-8"))
     data.pop("llm")  # its few-shot examples need the repo's outputs/
+    data["trap"].pop("file")  # the trap's notes file needs the repo's files/ (M7b)
     (target / "persona.yaml").write_text(yaml.safe_dump(data), encoding="utf-8")
     (target / "outputs" / "index.yaml").write_text(index, encoding="utf-8")
     (target / "outputs" / "ok.txt").write_text("hello {hostname}\n", encoding="utf-8")

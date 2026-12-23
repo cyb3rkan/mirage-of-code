@@ -61,6 +61,7 @@ def write_persona(tmp_path, data):
 def base():
     data = yaml.safe_load((PERSONA_DIR / "persona.yaml").read_text(encoding="utf-8"))
     data.pop("llm")  # its few-shot examples are prepared outputs (outputs/), not copied here
+    data["trap"].pop("file")  # the trap's notes file is in files/ (M7b), not copied here
     return data
 
 

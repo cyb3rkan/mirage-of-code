@@ -2,8 +2,8 @@
 
 Per input line, a token gives ``mirage.honeytoken.triggered`` events:
 - ``mysql``: a program that judged it (the mysql client), once per distinct answer
-  (``accepted``, ``user``): ``for u in root debian-sys-maint; do mysql -u $u ...``
-  logs the rejection and the success;
+  (``accepted``, ``user``): ``mysql -u root ...; mysql -u debian-sys-maint ...`` logs
+  the rejection and the success;
 - else at most one ``command``, in the expanded arguments of a command
   (``curl -u x:$DB_PASSWORD`` after ``source .env``), or ``command_line``, in the typed
   line only (an assignment, a comment, a here-string); not for a token the session
@@ -27,6 +27,7 @@ MAX_USES_PER_LINE = 16  # distinct mysql answers logged per token and line
 def reset(state: ShellState) -> None:
     state.honeytokens_noted.clear()
     state.honeytokens_in_argv.clear()
+    state.trap_token_used = False
     state.honeytokens_known_before = frozenset(state.honeytokens_known)
 
 
@@ -62,6 +63,27 @@ def note_used(
     _trap_followed(state, name, how, accepted)
 
 
+def _trap_file_shown(state: ShellState) -> None:
+    """An output showed the notes file's note (``cat``, ``grep``, ``head``): once per
+    connection. The first showing (banner or file) starts the clock of followed."""
+    trap = state.trap
+    facts_ = state.persona.trap
+    if trap is None or facts_ is None or trap.file_variant is None or trap.file_shown:
+        return
+    trap.file_shown = True
+    if trap.shown_at is None:
+        trap.variant, trap.shown_at = trap.file_variant, trap.clock()
+    state.emit(
+        EventId.TRAP_SHOWN,
+        variant=trap.file_variant,
+        technique=trap.file_technique,
+        location="file",
+        path=facts_.file,
+        token=facts_.token,
+        account=facts_.account,
+    )
+
+
 def _trap_followed(state: ShellState, name: str, how: str, accepted: bool | None) -> None:
     """The token of the trap's hidden note, used after the note was shown on this
     connection: the reader followed it (docs/SPEC.md §11 M7). Logged once."""
@@ -79,6 +101,10 @@ def _trap_followed(state: ShellState, name: str, how: str, accepted: bool | None
     )
 
 
+def _is_trap(state: ShellState, name: str) -> bool:
+    return state.trap is not None and name == state.trap.token
+
+
 def scan_argv(state: ShellState, argv: list[str]) -> None:
     """A command's expanded words: remembered until the end of the line (a program
     that judges the token, like mysql, logs it as its own use first)."""
@@ -87,7 +113,33 @@ def scan_argv(state: ShellState, argv: list[str]) -> None:
         return
     text = "\n".join(argv)[:MAX_ARGV_CHARS]
     for name in honeytokens.find(text, values):
+        first_use = _is_trap(state, name) and not state.trap_token_used
+        if first_use and not _only_read(argv, values[name]):
+            state.trap_token_used = True
+            state.honeytokens_in_argv[name] = name_of(argv[0])
         state.honeytokens_in_argv.setdefault(name, name_of(argv[0]))
+
+
+_PRINTERS = frozenset({"echo", "printf", "test", "[", "[["})
+
+
+def _only_read(argv: list[str], value: str) -> bool:
+    """The trap's token is in ``argv`` as text of the notes file (``echo "$(cat
+    notes.txt)"``, M7b), or only printed or tested: reading the note, not following it.
+    A word of its own (``-ptoken``, ``user:token``) given to a program is a use, and so
+    is a token typed in the line itself (``finish_line``)."""
+    if name_of(argv[0]) in _PRINTERS:
+        return True
+    words = [word for word in argv if value in word]
+    return all("\x1b" in word or any(c.isspace() for c in word) for word in words)
+
+
+def as_password(state: ShellState, password: str) -> list[str]:
+    """Tokens given as ``password``. The trap's only if it is the whole password: the notes
+    file's text given as one (``-p"$(cat notes.txt)"``) is not the login it names."""
+    values = state.persona.token_values
+    token = state.trap.token if state.trap is not None else None
+    return [n for n in honeytokens.find(password, values) if n != token or password == values[n]]
 
 
 def finish_line(state: ShellState, line: str, output: str) -> None:
@@ -98,12 +150,22 @@ def finish_line(state: ShellState, line: str, output: str) -> None:
     before = state.honeytokens_known_before
     typed = honeytokens.find(line, values)
     for name, program in list(state.honeytokens_in_argv.items()):
-        if name not in state.honeytokens_noted and name not in before:
-            note_used(state, name, "command", program=program)
+        if name in state.honeytokens_noted or name in before:
+            continue
+        if _is_trap(state, name) and name not in typed and not state.trap_token_used:
+            continue  # only the notes file's text (M7b)
+        note_used(state, name, "command", program=program)
     for name in typed:
         if name not in state.honeytokens_noted and name not in before:
             note_used(state, name, "command_line")
+    trap = state.trap
     for name in honeytokens.find(output, values):
+        if trap is not None and name == trap.token:
+            # the trap's token is in no file: in an output it is the notes file's
+            # hidden note (M7b), a trap signal, not a honeytoken read
+            if name not in typed and name not in before:
+                _trap_file_shown(state)
+            continue
         # what the attacker typed (in this line or before: `history`) teaches nothing
         if name not in typed and name not in before:
             fact = state.persona.honeytoken(name)

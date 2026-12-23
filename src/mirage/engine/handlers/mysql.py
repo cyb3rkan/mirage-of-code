@@ -26,7 +26,6 @@ import random
 import re
 from dataclasses import dataclass, field
 
-from mirage import honeytokens
 from mirage.engine import tokenwatch
 from mirage.engine.handlers import Unhandled, mysql_schema
 from mirage.engine.state import Out, ShellState
@@ -773,7 +772,7 @@ def _note(state: ShellState, opts: _Options, session: _Session | None) -> None:
     if opts.password is None:
         return
     user = opts.user if opts.user is not None else state.user.name
-    for name in honeytokens.find(opts.password, state.persona.token_values):
+    for name in tokenwatch.as_password(state, opts.password):
         accepted = session is not None and session.account.password == name
         tokenwatch.note_used(state, name, "mysql", accepted=accepted, user=user, program="mysql")
 

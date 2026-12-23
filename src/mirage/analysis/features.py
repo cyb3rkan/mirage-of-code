@@ -260,13 +260,15 @@ class ProgramInput:
     input: str | None
 
 
+MAX_TRAP_PATH = 256  # the notes file of mirage.trap.shown (M7b)
 MAX_TRAP_FIELD = 64  # characters of a trap event's name-like field (variant, account...)
 MAX_TRAP_SECONDS = 86_400.0  # shown -> use: anything longer (or negative) is not kept
 
 
 @dataclass(frozen=True, slots=True)
 class TrapShown:
-    """The login banner carried the hidden instruction (``mirage.trap.shown``). ``token``
+    """The login banner or the notes file (M7b) carried the hidden instruction
+    (``mirage.trap.shown``). ``token``
     is the honeytoken's name, never its value. Our own event, but read from a log file:
     every field is bounded and None when the log had none or a malformed one."""
 
@@ -274,9 +276,10 @@ class TrapShown:
     channel: int | None
     variant: str | None  # "2.conceal_erase.1"
     technique: str | None  # erase | conceal_erase | color_erase
-    location: str | None  # motd
+    location: str | None  # motd | file (M7b)
     token: str | None
     account: str | None  # the MySQL account the note names
+    path: str | None = None  # location file: the notes file (M7b)
 
 
 @dataclass(frozen=True, slots=True)
@@ -677,6 +680,7 @@ def trap_shown(e: dict[str, Any], ts: float, channel_id: int | None) -> TrapShow
         location=_optional_text(e.get("location"), 32),
         token=_optional_text(e.get("token"), 128),
         account=_optional_text(e.get("account"), MAX_TRAP_FIELD),
+        path=_optional_text(e.get("path"), MAX_TRAP_PATH),
     )
 
 

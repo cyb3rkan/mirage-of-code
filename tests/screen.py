@@ -13,8 +13,10 @@ Simplifications (good enough for honeypot output, not a full VT emulator):
 * erased cells are blank with no attributes (xterm would paint them with the current bg);
 * SGR codes other than conceal and colors (bold, underline, reverse video ...) are accepted
   and ignored, so reverse video is not modelled;
-* LF also clears the deferred-wrap flag; ``ESC 7`` / ``ESC 8``, 8-bit C1 controls and
-  colon-separated SGR forms (``38:5:1``) are ignored.
+* LF also clears the deferred-wrap flag; 8-bit C1 controls and colon-separated SGR forms
+  (``38:5:1``) are ignored;
+* ``ESC 7`` / ``ESC 8`` (DECSC / DECRC) save and restore the cursor, its attributes and
+  the wrap flag (the trap's notes file uses them, M7b).
 """
 
 from __future__ import annotations
@@ -58,6 +60,7 @@ class Screen:
         self._col = 0
         self._wrap_pending = False
         self._pen = Cell()  # current attributes; its char is unused
+        self._saved = (0, 0, False, Cell())  # ESC 7: row, column, wrap flag, attributes
         self._state = "ground"  # ground | esc | esc_inter | csi | string | string_esc
         self._seq = ""
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -91,6 +94,12 @@ class Screen:
                 self._state = "string"
             elif " " <= ch <= "/":  # intermediate byte, e.g. ESC ( B: wait for the final byte
                 self._state = "esc_inter"
+            elif ch == "7":  # DECSC
+                self._saved = (self._row, self._col, self._wrap_pending, self._pen)
+                self._state = "ground"
+            elif ch == "8":  # DECRC
+                self._row, self._col, self._wrap_pending, self._pen = self._saved
+                self._state = "ground"
             else:  # any other two-byte ESC sequence is ignored
                 self._state = "ground"
         elif state == "esc_inter":

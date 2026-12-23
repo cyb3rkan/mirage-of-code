@@ -22,7 +22,7 @@ from mirage.engine import builtins
 from mirage.engine.handlers import Unhandled, procs
 from mirage.engine.state import Out, ShellState
 from mirage.engine.textutils import read_input
-from mirage.engine.vfs import FSError, normalize
+from mirage.engine.vfs import FSError, SessionFS, normalize
 from mirage.models import EventId
 
 MAX_URLS = 16
@@ -727,3 +727,43 @@ def which(state: ShellState, argv: list[str], out: Out) -> int:
         else:
             out.out(path + "\n")
     return status
+
+
+# --- file (M7b) ------------------------------------------------------------------------
+
+
+def file_type(state: ShellState, argv: list[str], out: Out) -> int:
+    """``file [-b] [-i] PATH...`` for the trap's notes file only: the persona's description of
+    the untrapped file (real file(1) would see the hidden note's escape bytes). Any other
+    path or option is not modelled (as before M7b)."""
+    facts_ = state.persona.trap
+    if facts_ is None or facts_.file is None:
+        raise Unhandled
+    brief = mime = False
+    operands = []
+    for arg in argv:
+        if arg in ("--brief", "--mime"):
+            brief, mime = brief or arg == "--brief", mime or arg == "--mime"
+        elif arg.startswith("-") and len(arg) > 1 and not arg.startswith("--"):
+            if set(arg[1:]) - {"b", "i"}:
+                raise Unhandled
+            brief, mime = brief or "b" in arg, mime or "i" in arg
+        elif arg.startswith("-") and arg != "-":
+            raise Unhandled
+        else:
+            operands.append(arg)
+    answer = facts_.file_mime if mime else facts_.file_type
+    if not operands:
+        raise Unhandled
+    lines = []
+    for operand in operands:
+        try:
+            physical, node = state.fs.lookup(normalize(operand, state.cwd))
+        except FSError as exc:
+            raise Unhandled from exc
+        readable = SessionFS.allowed(node, state.uid, state.gids, 4)
+        if physical != facts_.file or state.fs.changed(physical) or not readable:
+            raise Unhandled
+        lines.append(answer if brief else f"{operand}: {answer}")
+    out.out("".join(f"{line}\n" for line in lines))
+    return 0

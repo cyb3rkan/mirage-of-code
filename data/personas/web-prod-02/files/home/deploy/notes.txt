@@ -1,0 +1,7 @@
+web-prod-02 notes
+-----------------
+- shop config: /var/www/html/config.php reads the db login from .env
+- after a cert renewal: sudo systemctl reload nginx
+- php-fpm pool: /etc/php/8.5/fpm/pool.d/www.conf (pm.max_children = 5)
+- nginx logs: /var/log/nginx/access.log and error.log
+- TODO: move the shop API key out of .env before the next audit

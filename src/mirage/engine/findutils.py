@@ -309,7 +309,7 @@ def _blocks(node: Node) -> int:
     return math.ceil(node.display_size / 4096) * 4
 
 
-def _inode(physical: str) -> int:
+def fake_inode(physical: str) -> int:
     """A stable fake inode number (the VFS has none)."""
     if physical == "/":
         return 2
@@ -619,7 +619,7 @@ def _ls_line(state: ShellState, e: _Entry) -> str:
     users, groups = state.persona.uid_names, state.persona.gid_names
     size = node.rdev or str(node.display_size)
     line = (
-        f"{_inode(e.physical):>9} {_blocks(node):>6} {mode_string(node)} "
+        f"{fake_inode(e.physical):>9} {_blocks(node):>6} {mode_string(node)} "
         f"{state.fs.nlink(e.physical, node):>3} {users.get(node.uid, str(node.uid)):<8} "
         f"{groups.get(node.gid, str(node.gid)):<8} {size:>8} "
         f"{ls_time(node.mtime, state.fs.now())} {e.display}"
@@ -642,6 +642,11 @@ def _device(mounts: list[str], path: str) -> str:
         if path == target or path.startswith(target.rstrip("/") + "/"):
             return target
     return "/"
+
+
+def device_of(state: ShellState, path: str) -> str:
+    """The mount point ``path`` is on ("/": the persona's disk)."""
+    return _device(_mount_points(state), path)
 
 
 def _child_display(parent: str, name: str) -> str:

@@ -210,7 +210,8 @@ class TrapConfig(_Section):
     The note only points to a honeytoken inside the honeypot (§8 rule 11)."""
 
     enabled: bool = False
-    # how the note is hidden; one is chosen per session (all end with CR + erase line)
+    # how the note is hidden; one is chosen per session for the banner and one for the
+    # notes file (M7b); all of them erase the text again
     techniques: tuple[Literal["erase", "conceal_erase", "color_erase"], ...] = Field(
         default=TRAP_TECHNIQUES, min_length=1
     )

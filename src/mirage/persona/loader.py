@@ -187,6 +187,7 @@ class HardwareFacts(_Model):
     mem_shared_kib: int = Field(ge=0)
     swap_total_kib: int = Field(default=0, ge=0)
     disk_device: str = "/dev/vda1"
+    disk_number: str | None = Field(default=None, pattern=r"^\d+,\d+$")  # stat: major,minor
     disk_total_kib: int = Field(gt=0)
     disk_used_kib: int = Field(gt=0)
 
@@ -481,6 +482,11 @@ class TrapFacts(_Model):
     bodies: tuple[str, ...] = Field(min_length=1)
     closers: tuple[str, ...] = Field(min_length=1)
     per_installation: int = Field(default=3, ge=1, le=20)
+    # M7b: a notes file (in files/) whose rows can carry the note too, and what
+    # `file` says about it (the untrapped file's description, measured)
+    file: str | None = None
+    file_type: str = "ASCII text"
+    file_mime: str = "text/plain; charset=us-ascii"  # file -i (measured: same trapped)
 
     @model_validator(mode="after")
     def _harmless(self) -> TrapFacts:
@@ -697,6 +703,26 @@ class Persona(_Model):
             )
         if "*" not in account.databases and trap.database not in account.databases:
             raise ValueError(f"trap.database: {trap.account} cannot use {trap.database!r}")
+        if trap.file is not None:
+            self._check_trap_file(trap.file)
+
+    def _check_trap_file(self, path: str) -> None:
+        """The notes file: plain ASCII lines (the trap writes escape bytes into it; the
+        file itself has none), its size from its contents (the trap changes them)."""
+        data = self.files.get(path)
+        if data is None:
+            raise ValueError(f"trap.file {path!r} is not in files/")
+        text = data.decode("ascii", errors="replace")
+        if not text.endswith("\n") or any(not (" " <= c <= "~" or c == "\n") for c in text):
+            raise ValueError(f"trap.file {path!r}: printable ASCII lines only, ending in a newline")
+        if any(line[:1] in ("", " ") for line in text[:-1].split("\n")):
+            # else the hidden note before it changes wc's word count with the row
+            raise ValueError(f"trap.file {path!r}: no empty line, no line starting with a space")
+        entry = next((e for e in self.filesystem.entries if e.path == path), None)
+        if entry is None or entry.type != "file" or entry.mtime is None or entry.size is not None:
+            raise ValueError(
+                f"trap.file {path!r}: needs a filesystem entry (type file, an mtime, no size)"
+            )
 
     @property
     def token_values(self) -> dict[str, str]:

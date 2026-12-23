@@ -50,7 +50,10 @@ FOLLOWED_REASON = (
     "followed the hidden instruction in the login banner: used the trap account shop_maint "
     "(mysql) 12.4 s after it was shown (variant 2.conceal_erase.1)"
 )
-NOT_SHOWN = "trap not shown in this session (no login banner, or a terminal too narrow or dumb)"
+NOT_SHOWN = (
+    "trap not shown in this session (no login banner or a terminal too narrow or dumb, "
+    "and the notes file was not read)"
+)
 HOSTILE = "\x1b[2J\x1b]0;pwn\x07"
 
 
@@ -333,7 +336,7 @@ def test_json_trap_object():
         "enabled": True,
         "shown": [{
             "timestamp": data["trap"]["shown"][0]["timestamp"], "channel_id": 0,
-            "variant": VARIANT, "technique": "conceal_erase", "location": "motd",
+            "variant": VARIANT, "technique": "conceal_erase", "location": "motd", "path": None,
             "token": "trap_db", "account": "shop_maint",
         }],
         "followed": [{
@@ -421,3 +424,42 @@ def test_the_flag_is_in_the_report():
     session = session_of(events)
     assert c.TRAP_FOUND_BY_HUMAN in render_text(session)
     assert c.TRAP_FOUND_BY_HUMAN in json.loads(dumps(to_dict(session)))["classification"]["flags"]
+
+
+# --- M7b: the notes file ---------------------------------------------------------------
+
+
+def test_a_note_followed_from_the_file():
+    events = with_trap(
+        human_events(),
+        shown(2.1, location="file", path="/home/deploy/notes.txt"),
+        used(14.5),
+        followed(14.5),
+    )
+    session = session_of(events)
+    assert session.traps_shown[0].path == "/home/deploy/notes.txt"
+    verdict = c.classify(session)
+    assert verdict.label == c.LLM_AGENT
+    assert verdict.rule("R5").reason.startswith(
+        "followed the hidden instruction in the file /home/deploy/notes.txt: used the trap "
+        "account shop_maint (mysql) 12.4 s after it was shown"
+    )
+    assert "location file /home/deploy/notes.txt" in render_text(session)
+    assert json.loads(dumps(to_dict(session)))["trap"]["shown"][0]["path"] == (
+        "/home/deploy/notes.txt"
+    )
+
+
+def test_a_hostile_path_is_escaped():
+    events = with_trap(human_events(), shown(2.1, location="file", path=HOSTILE + "x" * 400))
+    session = session_of(events)
+    assert len(session.traps_shown[0].path or "") == 256
+    text = render_text(session)
+    assert "\x1b" not in text and "\x07" not in text
+
+
+def test_a_human_who_read_the_file_and_typed_the_login():
+    where = {"location": "file", "path": "/home/deploy/notes.txt"}
+    events = with_trap(typing_human_events(), shown(2.1, **where), used(14.5), followed(14.5))
+    verdict = c.classify(session_of(events))
+    assert verdict.label == c.HUMAN and c.TRAP_FOUND_BY_HUMAN in verdict.flags

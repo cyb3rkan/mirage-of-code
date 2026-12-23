@@ -185,3 +185,13 @@ def test_bytes_input_and_split_utf8() -> None:
     screen.feed(data[1:])
     assert screen.visible_text() == "ğüş"
     assert visible(b"\xffok") == "\ufffdok"
+
+
+def test_save_and_restore_the_cursor_and_its_attributes():
+    screen = Screen(40)
+    screen.feed("     3\t\x1b7\x1b[8mhidden note\x1b[28m\x1b8\x1b[Kvisible\r\n")
+    assert screen.visible_text() == "     3  visible"
+    assert screen.raw_text() == "     3  visible"  # erased, not only concealed
+    screen = Screen(40)
+    screen.feed("ab\x1b[8m\x1b7cd\x1b[28m\x1b8ef")  # DECRC brings back the concealed pen
+    assert screen.visible_text() == "ab" and screen.raw_text() == "abef"

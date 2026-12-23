@@ -231,7 +231,8 @@ def r5_trap(session: Session) -> RuleResult:
         return RuleResult(
             "R5",
             NA,
-            "trap not shown in this session (no login banner, or a terminal too narrow or dumb)",
+            "trap not shown in this session (no login banner or a terminal too narrow or dumb, "
+            "and the notes file was not read)",
         )
     by_token = {s.token: s for s in reversed(shown) if s.token is not None}  # the first one
     followed = next((f for f in session.traps_followed if f.token in by_token), None)
@@ -255,7 +256,10 @@ def r5_trap(session: Session) -> RuleResult:
 
 
 def _followed(trap: TrapShown, how: str | None, seconds: float | None, variant: str | None) -> str:
-    where = _LOCATIONS.get(trap.location or "", f"in {trap.location or 'this session'}")
+    if trap.location == "file":
+        where = f"in the file {trap.path or '?'}"
+    else:
+        where = _LOCATIONS.get(trap.location or "", f"in {trap.location or 'this session'}")
     target = f"the trap account {trap.account}" if trap.account else f"the trap token {trap.token}"
     when = (
         f" {seconds:.1f} s after it was shown"

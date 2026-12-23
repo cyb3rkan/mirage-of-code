@@ -14,6 +14,7 @@ from __future__ import annotations
 import asyncio
 import collections
 import contextlib
+import dataclasses
 import errno
 import inspect
 import itertools
@@ -43,6 +44,7 @@ from mirage.engine import (
     prompt,
     prompts,
     sortutils,
+    statutils,
     testcmd,
     textutils,
     tokenwatch,
@@ -88,7 +90,7 @@ from mirage.models import (
     Sink,
 )
 from mirage.persona import facts
-from mirage.persona.loader import Persona, User
+from mirage.persona.loader import Persona, TrapFacts, User
 
 FIRST_DYNAMIC_UID = 1001
 MAX_TRAP_CONNECTIONS = 4096  # trap states kept (one per SSH connection, M7)
@@ -111,7 +113,9 @@ COREUTILS: dict[str, Program] = {
     "echo": builtins.echo,
     "head": textutils.head,
     "pwd": builtins.pwd,
+    "md5sum": statutils.md5sum,
     "sort": sortutils.sort,
+    "stat": statutils.stat,
     "tail": textutils.tail,
     "test": testcmd.uutils_test,
     "[": testcmd.uutils_bracket,
@@ -135,6 +139,7 @@ PROGRAMS: dict[str, tuple[Program, Route]] = {
     "chpasswd": (programs.chpasswd, Route.HANDLER),
     "crontab": (programs.crontab, Route.HANDLER),
     "curl": (programs.curl, Route.HANDLER),
+    "file": (programs.file_type, Route.HANDLER),  # only the trap's notes file (M7b)
     "find": (findutils.find, Route.VFS),
     "gawk": (textutils.awk, Route.BLOCKED),
     "grep": (textutils.grep, Route.HANDLER),
@@ -212,6 +217,7 @@ class Engine:
             if trap_config is not None and trap_config.enabled and persona.trap is not None
             else None
         )
+        self._trap_shape = self._file_shape()
         self.llm = llm  # None: nothing answers "pending" commands (route pending)
         self.llm_arg_chars = llm_arg_chars
         self.base = BaseFS.from_persona(persona)
@@ -242,18 +248,52 @@ class Engine:
             self._llm_sessions[connection] = session
         return session
 
+    def _file_shape(self) -> trap.FileShape | None:
+        """Size and word count of the notes file's hidden note (M7b), once at startup."""
+        facts_ = self.persona.trap
+        if self.trap_config is None or facts_ is None or facts_.file is None:
+            return None
+        token = self.persona.honeytoken(facts_.token)
+        shape = trap.file_shape(facts_, token.value) if token and token.value else None
+        if shape is None:
+            _log.warning(
+                "the trap's notes file %s carries no note: a word of the trap texts (or the "
+                "token) is longer than %d characters",
+                facts_.file,
+                trap.FILE_PIECE - 1,
+            )
+        return shape
+
     def trap_seen(self, connection: str | None) -> TrapSeen | None:
         persona_trap = self.persona.trap
         if self.trap_config is None or persona_trap is None:
             return None
         if connection is None:
-            return TrapSeen(persona_trap.token, self.clock)
+            return self._new_trap_seen(persona_trap, self.trap_config)
         seen = self._traps.get(connection)
         if seen is None:
-            seen = TrapSeen(persona_trap.token, self.clock)
+            seen = self._new_trap_seen(persona_trap, self.trap_config)
             self._traps[connection] = seen
             while len(self._traps) > MAX_TRAP_CONNECTIONS:
                 self._traps.popitem(last=False)
+        return seen
+
+    def _new_trap_seen(self, facts_: TrapFacts, config: TrapConfig) -> TrapSeen:
+        """A connection's trap: the notes file's bytes drawn now (M7b), so all its
+        channels read the same file; every variant has the same size."""
+        seen = TrapSeen(facts_.token, self.clock)
+        token = self.persona.honeytoken(facts_.token)
+        plain = self.persona.files.get(facts_.file) if facts_.file else None
+        shape = self._trap_shape
+        if token is None or plain is None or shape is None:
+            return seen
+        text = plain.decode("ascii")
+        rng = secrets.SystemRandom()
+        variant = trap.choose(facts_, token.value, config.techniques, trap.banner_rows(text), rng)
+        hidden = trap.hide_fixed(variant.text, variant.technique, shape)
+        if hidden is not None:
+            seen.file_data = trap.place(text, hidden, variant.row).encode("ascii")
+            seen.file_variant, seen.file_technique = variant.id, variant.technique
         return seen
 
     @classmethod
@@ -358,6 +398,11 @@ class EngineShell:
         state.login_user, state.login_password = user.name, ctx.password
         fs.dynamic = self._dynamic_file
         state.trap = engine.trap_seen(ctx.connection)
+        trap_file = persona.trap.file if persona.trap is not None else None
+        if state.trap is not None and state.trap.file_data is not None and trap_file:
+            node = engine.base.nodes.get(trap_file)
+            if node is not None:  # same owner, mode and mtime (persona); new bytes
+                fs.session_nodes[trap_file] = dataclasses.replace(node, data=state.trap.file_data)
         self._opened: list[tuple[str, dict[str, object]]] = []  # the banner's events
 
     # --- Shell protocol (mirage.ssh.commands) ----------------------------------------
@@ -1811,5 +1856,5 @@ def _load_history(fs: SessionFS, home: str) -> list[str]:
         _, node = fs.lookup(join(home, ".bash_history"))
     except FSError:
         return []
-    lines = node.data.decode("utf-8", errors="replace").splitlines()
+    lines = textutils.lines_of(node.data.decode("utf-8", errors="replace"))
     return [line for line in lines if line][-HISTSIZE:]

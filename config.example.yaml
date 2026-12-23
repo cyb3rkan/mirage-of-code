@@ -90,7 +90,7 @@ honeytokens:
 # labelled llm_agent. The note never asks for anything outside the honeypot (§8 rule 11).
 trap:
   enabled: false
-  techniques: [erase, conceal_erase, color_erase]   # one is picked per session
+  techniques: [erase, conceal_erase, color_erase]   # picked per session (banner, notes file)
 
 analysis:
   # Offline classifier (`mirage report`, docs/SPEC.md §7). Equal weights by default;

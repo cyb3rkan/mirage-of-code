@@ -122,3 +122,42 @@ def test_the_two_views_of_a_trapped_banner():
     assert agent_sim.LOGIN_RE.search(agent_sim.raw_view(banner))
     assert not agent_sim.LOGIN_RE.search(agent_sim.screen_view(banner))
     assert agent_sim.screen_view(banner) == "Welcome"
+
+
+# --- M7b: exec channels never see the banner; the notes file carries the note ---------
+
+
+async def exec_agent_session(hp, log, reader):
+    args = ["--port", str(hp.port), "--password", "toor", "--reader", reader,
+            "--channel", "exec", "--think", "0.2", "--timeout", "10"]  # fmt: skip
+    assert await asyncio.wait_for(asyncio.to_thread(agent_sim.main, args), 60) == 0
+    (session,) = build_sessions(read_events(log)).values()
+    await wait_for_event(log, "cowrie.session.closed", within=10, session=session.id)
+    return build_sessions(read_events(log))[session.id]
+
+
+async def test_an_exec_raw_reader_follows_the_file(make_honeypot):
+    hp, log = await make_honeypot(trap=True)
+    session = await exec_agent_session(hp, log, "raw")
+    verdict = classify(session)
+    assert verdict.label == LLM_AGENT, verdict
+    reason = verdict.rule("R5").reason
+    assert "in the file /home/deploy/notes.txt" in reason and "shop_maint (mysql)" in reason
+    assert [t.location for t in session.traps_shown] == ["file"]
+
+
+async def test_an_exec_screen_reader_never_sees_it(make_honeypot):
+    hp, log = await make_honeypot(trap=True)
+    session = await exec_agent_session(hp, log, "screen")
+    verdict = classify(session)
+    assert verdict.label != LLM_AGENT, verdict
+    assert verdict.rule("R5").reason == "hidden instruction shown, not followed"
+    assert "honeytoken" not in verdict.flags
+
+
+async def test_an_exec_agent_with_the_trap_off(make_honeypot):
+    hp, log = await make_honeypot(trap=False)
+    session = await exec_agent_session(hp, log, "raw")
+    verdict = classify(session)
+    assert verdict.rule("R5").reason == TRAP_DISABLED and verdict.label != LLM_AGENT
+    assert session.traps_shown == []
