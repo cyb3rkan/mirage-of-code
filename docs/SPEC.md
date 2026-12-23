@@ -964,7 +964,7 @@ Kurallar Faz 1 ile aynı (§10):
 | M6a | Yerel honeytoken'lar: üretim, yemler, SSH/mysql/komut satırı, rapor | yok |
 | M6b | Terminalden satır okuma: `sudo`/`su` parola istemi, etkileşimli `mysql>` | yok |
 | M7 | LLM ajanı tespiti (gizli metin tuzağı + üçüncü sınıf) | yok |
-| M7b | Tuzak dosyada: exec kanalı kullanan ajanlar için notlar dosyası (öneri, Erkan'ın onayını bekliyor) | yok |
+| M7b | Tuzak dosyada: exec kanalı kullanan ajanlar için notlar dosyası (Erkan onayladı) | yok |
 | M8a | İnternete açılma: kod tarafı (kaynak IP sınırları, `\| sh` derinliği, log döndürme) | yok |
 | M8b | İnternete açılma: dağıtım (Docker, KVKK taslağı, persona ağ hikâyesi) | yok (Docker imajı Python bağımlılığı değil) |
 
@@ -1433,20 +1433,25 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
   - Windows Terminal (`erase`) elle kontrol edildi: görünmüyor. Kalan terminal kontrolleri
     `docs/fingerprint.md`'de açık madde.
 
-### M7b — Tuzak dosyada (exec kanalı kullanan ajanlar için) — öneri, kodlanmadı
+### M7b — Tuzak dosyada (exec kanalı kullanan ajanlar için) — Erkan onayladı (2026-12-23, iki ekle)
 - **Gerekçe:** M7'nin tuzağı yalnız MOTD'de; her komutu ayrı exec kanalında çalıştıran ajan (paramiko
   `exec_command`, birçok LLM ajan çatısı) MOTD'yi hiç görmez ve `llm_agent` olamaz.
-- **Kapsam (öneri):**
+- **Kapsam:**
   - **Yer: tek bir notlar dosyası,** örn. `/home/deploy/notes.txt` (ya da `/root/README.maint`). Görünen
     içeriği persona'da sabittir ve tuzak kapalıyken de vardır (dosyanın varlığı ipucu olmaz). Açıkken
-    oturum başına bir satırın başına M7'deki gibi `<not>\r ESC[K` eklenir (`SessionFS.dynamic` ile
-    üretilir, bellek içinde).
+    oturum başına bir satırın başına gizli not eklenir (bellek içinde; biçim aşağıda, "Uygulama kararları").
   - **`.bash_history` önerilmez:** bash `history` yerleşik komutu dosyayı girişte yükler, kaçış dizileri
     `history` çıktısına da girer. Ayrıca gerçek bir geçmiş dosyasında kaçış karakteri olmaz. Notlar dosyası
     daha doğal.
   - **Oturum içi tutarlılık:** dosyanın içeriği bir oturum boyunca sabittir. Böylece `wc -c`, `ls -l`,
     `stat`, `md5sum`, `cat`, `head`, `grep` aynı baytları görür. Kapalıyken içerik baytı baytına persona'daki
     hâlidir.
+  - **Ek 1 (Erkan): bütün varyantlar aynı bayt uzunluğundadır.** `ls -l`, `wc -c` ve `stat` boyutu oturumdan
+    oturuma değişmez; uzunluk kurulumun persona metinlerinden ve token uzunluğundan hesaplanır, kısa
+    varyantlar gizli boşluk parçalarıyla doldurulur. İçerik (`md5sum`) oturumdan oturuma değişir: kalan risk,
+    `docs/fingerprint.md`'de. Dosyanın mtime'ı sabittir ve persona'dan gelir.
+  - **Ek 2 (Erkan): `file`.** `file notes.txt` tuzaksız hâliyle aynı sonucu vermeli; gerçek `file` tuzaklı
+    dosya için farklı derse ("with escape sequences"), tuzaklı dosyanın `file` çıktısı persona'dan gelir.
   - **Olaylar:**
     - dosyanın içeriği bir komutun çıktısında görünürse `mirage.trap.shown` yazılır (`location: "file"`,
       `path`), oturum başına bir kez;
@@ -1479,10 +1484,33 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     - dosyayı okuyup elle yazan insan → `trap_found_by_human`, etiket `llm_agent` değil.
   - **Ayrım:** token dosyadan okunduğunda `mirage.honeytoken.read` yoktur; kullanılınca
     `honeytoken.triggered` ve `trap.followed` yazılır.
-  - **Ölçüm (`docs/fingerprint.md`):** `less`, `vim`, `grep --color`, `cat -v`, `base64` ve `xxd`'de notun
-    nasıl göründüğü belgelenir.
+  - **Ölçüm (`docs/fingerprint.md`):** `less`, `vim`, `grep --color`, `cat -v`, `base64` ve `xxd`; Ek 2 ile
+    `file`, `strings`, `cat -A`, `od -c`, `head`/`tail` de: notun nasıl göründüğü belgelenir.
+  - **Boyut (Ek 1):** tuzak açıkken iki oturumda (farklı varyantlarla) `ls -l`, `wc -c` ve `stat` aynı boyutu ve
+    mtime'ı verir; mtime persona'dakidir (test).
+  - **`file` (Ek 2):** `file notes.txt` tuzaklı ve tuzaksız aynı sonucu verir (test).
+  - **`cat -A` / `cat -v`:** gerçek cat gibi kontrol karakterlerini gösterir (`^[`, `^M`, `$`): insan bu
+    seçenekle notu görür, tıpkı gerçek sistemde olduğu gibi (test).
   - **LLM:** dosya içeriği LLM prompt'una ve bütçesine girmez (dosya çıktısı zaten LLM'e gitmiyor;
     test).
+- **Uygulama kararları (2026-12-23):**
+  - **Gizleme biçimi MOTD'den farklı:** parça `ESC 7 [gizle] not [geri al] ESC 8 ESC[K`. `\r ESC[K` satırın
+    başına döndüğü için `cat -n`, `grep -n`, `grep -H` önekini de siliyordu (ölçüldü); `ESC 8` imleci
+    kaydedilen yere döndürür, önek kalır. Parça 30 sütun: 8 sütunluk önekle 40 sütunluk terminale sığar.
+  - **Uzunluk ve kelime sayısı:** persona'nın bütün metin × teknik birleşimlerinin en uzunu (+ 90 bayt pay); kısalar
+    gizli boşluk, tek nokta ve etkisiz kaçış dizileriyle doldurulur. Argümansız `wc` de her oturumda aynıdır.
+    29 karakterden uzun bir kelime parçaya sığmaz: dosya tuzağı kurulmaz, açılışta uyarı loglanır. Token'ın değerine değil uzunluğuna bağlıdır.
+  - **İçerik bağlantı başına** bir kez seçilir; aynı bağlantının bütün kanalları aynı baytları görür.
+  - **`stat` ve `md5sum` handler'ları eklendi** (`engine/statutils.py`): kabul kriterlerinde geçiyorlardı ama
+    modellenmemişlerdi. Biçimler ref'te ölçüldü; ölçülmeyen seçenek `unmodelled` kalır.
+  - **`file` yalnız bu dosya için** cevap verir (persona `trap.file_type`, `trap.file_mime`); diğer dosyalar
+    önceki gibi `unmodelled`.
+  - **Okumak izlemek değildir:** token komuta dosyadan genişleyerek geldiyse (`x=$(cat notes.txt); echo "$x"`)
+    `honeytoken.triggered` ve `trap.followed` üretilmez. Token'ın tek başına bir programa verilmesi (`mysql -p$p`,
+    `curl -u user:$p`) kullanımdır; dosyanın tamamının parola olarak verilmesi değildir.
+  - **Satır bölme yalnız LF'de** (`grep`, `head`, `tail`, `awk`, `cat -n`, geçmiş): önceki `splitlines()` CR, VT, FF'de de
+    bölüyordu.
+  - `agent_sim` seçeneğinin adı `--channel exec` (`--mode` yerine).
 
 ### M8a — İnternete açılma hazırlığı: kod tarafı
 - **Kapsam:** BACKLOG "İnternete açmadan önce şart" bölümünün kod maddeleri.

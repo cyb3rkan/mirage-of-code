@@ -197,9 +197,13 @@ human on a terminal never sees it, a program reading the raw bytes does. The not
 MySQL login of the honeypot itself whose password is in no file; a session that uses it is
 labelled `llm_agent` (rule R5), unless its keystrokes say a human typed it (flag
 `trap_found_by_human`). The note never asks for anything outside the honeypot.
+Programs that run every command in its own exec channel never see the banner, so
+`/home/deploy/notes.txt` carries a note too (`mirage.trap.shown`, location `file`). The file
+is there with the trap off as well, without the note; with it on, its size, mtime and `file`
+answer are the same in every session (its contents, and so its `md5sum`, are not).
 Off, the report says R5 `n/a` and why. How tools show the hidden text (`cat -v`, `less -R`,
 tmux) is in [`docs/fingerprint.md`](docs/fingerprint.md). Test agents:
-`scripts/agent_sim.py --reader raw|screen` (optionally `--llm MODEL` with a local Ollama).
+`scripts/agent_sim.py --reader raw|screen --channel shell|exec` (optionally `--llm MODEL` with a local Ollama).
 
 ## Architecture
 

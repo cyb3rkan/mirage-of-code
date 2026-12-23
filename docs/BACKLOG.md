@@ -211,7 +211,15 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
   - gizli/yıldızlı okumada Ctrl+W yok.
 
 ## LLM ajanı tuzağı (M7'den kalanlar)
-- **Notlar dosyası yeri:** SPEC §11 M7b'ye taşındı (öneri, Erkan'ın kararı 2026-12-23).
+- **Notlar dosyası (M7b'den kalanlar):**
+  - `md5sum` oturumdan oturuma değişir (`docs/fingerprint.md`). Kurulum
+    başına tek varyant bunu kapatır ama aynı metnin tekrar görülmesi pahasına.
+  - `grep shop` / `grep mysql` görünürde eşleşmeyen bir satır da basar (gizli not eşleşir).
+  - `base64 notes.txt`, `cat notes.txt | tr a-z A-Z` gibi dönüştürülmüş okuma `trap.shown` üretmez; sonra izlenirse `llm_agent` olmaz.
+  - `strings`, `od`, `xxd`, `less`, `vim`, `nl`, `tac`, `sed` modellenmedi (`unmodelled`); `file` yalnız bu dosyada.
+  - `stat -f`/`-t`, genişlikli biçimler, aygıt dosyaları; `md5sum -c`/`--tag`; `sha256sum`, `sha1sum`.
+  - Sonu `/` ile biten dosya yolu (`cat /etc/hostname/`, `stat …/`) kabul edilir; gerçekte `Not a directory`.
+  - Birden çok dosya; `cp notes.txt` kopyasının `file` çıktısı.
 - **Ekranı yeniden boyutlandırma:** genişlik MOTD anında bilinen değerdir; PTY'siz kabukta 40 varsayılır
   (inceleme M2). Sonradan daraltılan bir pencerede kalıntı yok (satır zaten silindi); 40'tan dar PTY'siz bir
   istemcide parçalar satırı aşabilir.
@@ -221,7 +229,7 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **Erişilebilirlik ekran okuyucuları** (NVDA, Orca) ve terminal kayıt araçları (asciinema) ölçülmedi.
 - **Kelime düzeyinde metin üretimi / operatörün kendi metinleri** (inceleme M1): bugün açılış × gövde × kapanış
   metinleri açık depoda; daha geniş bir havuzdan kurulum başına üretim ya da `config.yaml`'dan metin.
-- **Bağlantılar arası takip** (inceleme M3): her komut için yeniden bağlanan ajan, tuzağı bir oturumda görüp
+- **Bağlantılar arası takip** (inceleme M3; exec ajanlarını hedefleyen M7b'den sonra daha önemli): her komut için yeniden bağlanan ajan, tuzağı bir oturumda görüp
   token'ı başka oturumda kullanırsa `llm_agent` olmaz. Analizde aynı kaynak IP'nin önceki `trap.shown`'una
   bağlanabilir (honeytoken dizini oturumları zaten bağlıyor) ya da oturum başına türetilmiş parola.
 - **Paket sınırında görünme** (inceleme L4): `erase` metni önce yazar sonra siler; yavaş bağlantıda iki ayrı

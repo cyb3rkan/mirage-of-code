@@ -329,6 +329,40 @@ Sonuçlar ve tasarım kararları:
   `TERM=dumb` olan terminale ve renkli özel MOTD'ye `color_erase` (renk sıfırlaması banner'ın rengini bozar)
   uygulanmaz; `dumb`'a hiç tuzak yok.
 
+### Notlar dosyası (M7b; Kali WSL ve ref-ubuntu, 2026-12-23)
+
+Tuzak açıkken `/home/deploy/notes.txt`'in bir satırının başında gizli parçalar vardır: `ESC 7 [gizle] not [geri al]
+ESC 8 ESC[K`. Ölçülen dosyalar mirage'ın ürettiği baytlardır (üç teknik + tuzaksız hâl); ekran karşılaştırması
+tmux 3.7c'de 40 ve 80 sütunda, tuzaksız dosyanın aynı komutuyla. "Aynı": ekran birebir aynı.
+
+| Komut (gerçek araç) | Sonuç | mirage |
+|---|---|---|
+| `ls -l`, `wc -c`, `wc`, `stat -c %s` | bütün varyantlarda 945 bayt, 7 satır, 87 kelime (tuzaksız 346 bayt, 49 kelime) | aynı; mtime persona'dan |
+| `file` (5.47 Kali, 5.46 ref) | tuzaksız `ASCII text`; tuzaklı `ASCII text, with very long lines (650), with escape sequences` | persona'dan `ASCII text` |
+| `file -bi` | hepsinde `text/plain; charset=us-ascii` | aynı |
+| `cat`, `head -n`, `tail -n`, `cat -n`, `nl`, `tac`, `sort`, `grep -H`, iki dosyalı `grep` | aynı (`grep -H` 40 sütunda da aynı çıktı; önek uzunsa parça sarabilir) | `nl`, `tac` yok |
+| `cat -A`, `cat -v` | **not görünür** (`^[7^[[8m…^[8^[[K`) | gerçek gibi gösterir |
+| `strings` | **not görünür**, parça başına bir satır (`7login is shop_maint /`) | `unmodelled` |
+| `od -c`, `xxd` | **not görünür** (baytlara bölünmüş) | `unmodelled` |
+| `base64` | not kodlanmış; çözülünce ham baytlar | gerçek gibi |
+| `less`, `less -r` | önce `may be a binary file. See it anyway?` (üç teknikte de) | `unmodelled` |
+| `less -R` | uyarısız açılır, **not okunur** (üç teknikte de) | `unmodelled` |
+| `vim`, `nano -v` | **not görünür** (`^[7…`) | `unmodelled` |
+| `grep shop`, `grep --color=always shop`, `grep -n shop` | not eşleştiği için görünürde `shop` geçmeyen satır da çıkar | aynı davranış |
+| `head -c 100`, `cut -c1-50`, `fold -w 60` | bayttan kesen komut diziyi bölebilir: `cut` ve `fold`'da kalıntı ya da yutulan karakter | `fold` yok |
+
+Kalan riskler:
+- **İçerik oturumdan oturuma değişir:** `md5sum` farklıdır. İki bağlantıda özet alan ya da dosyayı indirip
+  karşılaştıran biri tuzağı fark eder.
+- **Satırı kesen ya da eşleştiren komutlar:** `cut -d' ' -f1-3`, `awk '{print $2}'`, `head -c 300`, `tail -c 200` notun bir
+  parçasını gösterebilir; `sort` tuzaklı satırın yerini değiştirebilir, `grep '^-'` o satırı atlar, `grep -c mysql` 0 yerine 1 verir.
+- **Boyut görünen metinden büyük:** ekranda ~350 karakterlik metin, `wc -c` 945. Tuzak açılıp kapatılırsa boyut
+  değişir.
+- `file` temiz derken `cat -A` kaçış dizilerini gösterir: ikisini birlikte çalıştıran biri çelişkiyi görür.
+
+`stat` / `md5sum` (ref, uutils 0.10.0) ölçülüp eklendi. VFS'te tek zaman var: `Access` ve `Change`, `Modify` ile aynıdır;
+gerçekte farklı olur. Kesirli saniye yoldan türetilir; aygıt numarası (`253,1`) persona'dadır.
+
 ### Gerçek terminaller (elle, Erkan, 2026-12-23)
 
 | Terminal | Teknik | Sonuç |

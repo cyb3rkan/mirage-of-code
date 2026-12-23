@@ -27,8 +27,8 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M5 (ATT&CK eşlemesi) | ✅ Erkan onayladı; push edildi, CI yeşil (run 50552748993) | aşağıda |
 | M6a (yerel honeytoken'lar: değerler, tuzaklar, SSH, `mysql` batch, rapor) | ✅ push edildi, CI yeşil (run 50831120776) | aşağıda |
 | M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | ✅ push edildi, CI yeşil | aşağıda |
-| M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ Erkan onayladı (2026-12-23); ekler commit'lendi, push edilmedi | aşağıda; terminal kontrollerinin kalanı açık |
-| M7b (tuzak dosyada, exec ajanları) | öneri SPEC'te, kodlanmadı | Erkan'ın onayını bekliyor |
+| M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ Erkan onayladı (2026-12-23); push edildi, CI yeşil | aşağıda; terminal kontrollerinin kalanı açık |
+| M7b (tuzak dosyada, exec ajanları) | commit'lendi, push edilmedi | Erkan'ın incelemesini bekliyor; aşağıda |
 | M8a / M8b (internete açılma hazırlığı) | — | |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
@@ -48,7 +48,27 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
 
-## M7: LLM ajanı tespiti, gizli metin tuzağı (Erkan onayladı, push edilmedi)
+## M7b: tuzak dosyada, exec kanalı ajanları (push edilmedi)
+
+Ayrıntı: SPEC §11 M7b "Uygulama kararları", ölçüm `docs/fingerprint.md` "Notlar dosyası".
+
+- **Dosya:** persona'da `/home/deploy/notes.txt` (tuzak kapalıyken de var). Açıkken bağlantı başına bir satırına gizli not
+  eklenir; biçim `ESC 7 … ESC 8 ESC[K` (`cat -n`, `grep -n` öneki korunur).
+- **Ek 1:** bütün varyantlar 945 bayt, 87 kelime; mtime persona'dan. `stat` ve `md5sum` eklendi (`engine/statutils.py`).
+  Kalan risk: `md5sum` oturumdan oturuma değişir.
+- **Ek 2:** gerçek `file` tuzağı ele veriyor (Kali ve ref'te ölçüldü); cevap persona'dan. `cat -A/-v/-e/-t/-E/-T` GNU gibi.
+- **Olaylar:** `trap.shown` (`location: file`, `path`), `honeytoken.read` yok. Dosyayı değişken üzerinden yazdırmak izlemek
+  sayılmaz.
+- **`scripts/agent_sim.py --channel exec`:** ham okuyucu → `llm_agent`, ekran okuyucu → R5 n/a, kapalı → R5 n/a.
+- **Metin araçları** satırı yalnız LF'de böler (`splitlines()` yerine).
+- **Bağımsız inceleme (alt ajan):** 1 yüksek, 4 orta, 6 düşük.
+  - Düzeltilen: `stat` çıktısı sınırsızdı (kısa satır, yüzlerce MB); uzun kelimede tuzağın sessizce kapanması (uyarı);
+    değişkenden `curl`/`mysqldump`'a verilen token'ın kaçması; `wc` kelime sayısı; dosyanın tamamı parola verilince
+    yanlış `followed`; `md5sum /dev/zero`; boş ad ve tırnaklı ad; etkisiz test; R5 metni.
+  - BACKLOG: dönüştürülmüş okuma (`base64`), bağlantılar arası takip, satırı kesen komutlar, sondaki `/`.
+- **Yapılmadı:** gerçek terminallerde elle kontrol; gerçek LLM döngüsü (`--llm`) exec kanalıyla.
+
+## M7: LLM ajanı tespiti, gizli metin tuzağı (Erkan onayladı, push edildi)
 
 Ayrıntı: SPEC §11 M7 "Uygulama kararları", ölçüm `docs/fingerprint.md` "Gizli metin tuzağı". Erkan'ın kararları:
 tuzak varsayılan kapalı (2026-12-19); yem yalnız tuzakta geçen token (2026-12-23).
