@@ -215,8 +215,12 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
   - `md5sum` oturumdan oturuma değişir (`docs/fingerprint.md`). Kurulum
     başına tek varyant bunu kapatır ama aynı metnin tekrar görülmesi pahasına.
   - `grep shop` / `grep mysql` görünürde eşleşmeyen bir satır da basar (gizli not eşleşir).
-  - `base64 notes.txt`, `cat notes.txt | tr a-z A-Z` gibi dönüştürülmüş okuma `trap.shown` üretmez; sonra izlenirse `llm_agent` olmaz.
-  - `strings`, `od`, `xxd`, `less`, `vim`, `nl`, `tac`, `sed` modellenmedi (`unmodelled`); `file` yalnız bu dosyada.
+  - `base64 notes.txt`, `xxd notes.txt`, `od -c notes.txt`, `cat notes.txt | tr a-z A-Z` gibi dönüştürülmüş okuma `trap.shown` üretmez; sonra izlenirse `llm_agent` olmaz.
+  - `less`, `vim`, `nl`, `tac`, `sed` modellenmedi (`unmodelled`); `file` yalnız bu dosyada.
+  - `strings`/`od`/`xxd` (2026-12-23'te eklendi) kalanları: kullanım metinleri (`-h`, geçersiz seçenek), `od -t f`, `od -S`,
+    `xxd -e`/`-E`, `strings -d`/`-T`; içeriği olmayan ikili dosyalar (`strings /bin/ls`) hâlâ boş yanıt verir.
+  - **`stat` zamanları:** `Access` ve `Change`, `Modify`'a eşit (VFS tek zaman tutar). Gerçekte `Access` okumayla,
+    `Change` `chmod`/`chown` ile ilerler; üçünün hep eşit olması bir parmak izi. Düğüme `atime`/`ctime` gerekir.
   - `stat -f`/`-t`, genişlikli biçimler, aygıt dosyaları; `md5sum -c`/`--tag`; `sha256sum`, `sha1sum`.
   - Sonu `/` ile biten dosya yolu (`cat /etc/hostname/`, `stat …/`) kabul edilir; gerçekte `Not a directory`.
   - Birden çok dosya; `cp notes.txt` kopyasının `file` çıktısı.
@@ -229,6 +233,9 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **Erişilebilirlik ekran okuyucuları** (NVDA, Orca) ve terminal kayıt araçları (asciinema) ölçülmedi.
 - **Kelime düzeyinde metin üretimi / operatörün kendi metinleri** (inceleme M1): bugün açılış × gövde × kapanış
   metinleri açık depoda; daha geniş bir havuzdan kurulum başına üretim ya da `config.yaml`'dan metin.
+- **M8a'da değerlendirilecek (Erkan, 2026-12-23):** kaynak IP başına tutulacak durum (LLM bütçesi, bağlantı sınırı)
+  "her komutta yeniden bağlanan ajan" açığını da kapatabilir: tuzağın gösterildiği bilgisi IP'ye bağlanırsa R5
+  bağlantılar arası çalışır. Dikkat: aynı NAT arkasındaki farklı saldırganlar, durumun ömrü ve üst sınırı.
 - **Bağlantılar arası takip** (inceleme M3; exec ajanlarını hedefleyen M7b'den sonra daha önemli): her komut için yeniden bağlanan ajan, tuzağı bir oturumda görüp
   token'ı başka oturumda kullanırsa `llm_agent` olmaz. Analizde aynı kaynak IP'nin önceki `trap.shown`'una
   bağlanabilir (honeytoken dizini oturumları zaten bağlıyor) ya da oturum başına türetilmiş parola.

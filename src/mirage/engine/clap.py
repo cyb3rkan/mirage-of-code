@@ -15,6 +15,12 @@ USAGE = {
         "       chmod [OPTION]... OCTAL-MODE FILE...\n"
         "       chmod [OPTION]... --reference=RFILE FILE..."
     ),
+    "od": (
+        "Usage: od [OPTION]... [--] [FILENAME]...\n"
+        "       od [-abcdDefFhHiIlLoOsxX] [FILENAME] [[+][0x]OFFSET[.][b]]\n"
+        "       od --traditional [OPTION]... [FILENAME] "
+        "[[+][0x]OFFSET[.][b] [[+][0x]LABEL[.][b]]]"
+    ),
     "sleep": "Usage: sleep NUMBER[SUFFIX]...\n       sleep OPTION",
 }
 
@@ -31,6 +37,19 @@ LONG_OPTIONS = {
         "recursive",
         "help",
         "version",
+    ),
+    "od": (
+        "address-radix",
+        "endian",
+        "format",
+        "help",
+        "output-duplicates",
+        "read-bytes",
+        "skip-bytes",
+        "strings",
+        "traditional",
+        "version",
+        "width",
     ),
     "sleep": ("help", "version"),
 }

@@ -8,7 +8,6 @@ and files that were not measured raise ``Unhandled``.
 
 from __future__ import annotations
 
-import errno
 import hashlib
 import re
 import zlib
@@ -19,7 +18,7 @@ from mirage.engine.findutils import device_of, fake_inode
 from mirage.engine.fsutils import disk_blocks, mode_string
 from mirage.engine.handlers import Unhandled
 from mirage.engine.state import MAX_OUTPUT_CHARS, Out, ShellState, spend
-from mirage.engine.vfs import PATH_MAX, FSError, Node, SessionFS, as_utc, normalize
+from mirage.engine.vfs import FSError, Node, SessionFS, as_utc, lookup_operand
 
 MAX_TEMPLATE = 4096  # characters of a format
 _KINDS = {"dir": "directory", "link": "symbolic link", "file": "regular file"}
@@ -92,14 +91,6 @@ def _format(template: str, values: dict[str, str]) -> str:
     return "".join(parts) + template[end:]
 
 
-def _lookup(state: ShellState, operand: str, *, follow: bool = True) -> tuple[str, Node]:
-    if not operand:
-        raise FSError(errno.ENOENT, operand)
-    if len(operand.encode("utf-8", "surrogateescape")) >= PATH_MAX:
-        raise FSError(errno.ENAMETOOLONG, operand)
-    return state.fs.lookup(normalize(operand, state.cwd), follow=follow)
-
-
 def stat(state: ShellState, argv: list[str], out: Out) -> int:
     template: str | None = None
     escapes = follow = False
@@ -143,7 +134,7 @@ def stat(state: ShellState, argv: list[str], out: Out) -> int:
         if size >= MAX_OUTPUT_CHARS:
             break
         try:
-            path, node = _lookup(state, operand, follow=follow)
+            path, node = lookup_operand(state.fs, operand, state.cwd, follow=follow)
         except FSError as exc:
             results.append((False, f"stat: cannot statx '{operand}': {exc.message}\n"))
             continue
@@ -202,7 +193,7 @@ def md5sum(state: ShellState, argv: list[str], out: Out) -> int:
 def _read(state: ShellState, operand: str) -> tuple[str, bytes]:
     """(error text, contents) of a file."""
     try:
-        path, node = _lookup(state, operand)
+        path, node = lookup_operand(state.fs, operand, state.cwd)
     except FSError as exc:
         return exc.message, b""
     if node.is_dir:

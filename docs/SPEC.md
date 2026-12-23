@@ -1503,6 +1503,8 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
   - **İçerik bağlantı başına** bir kez seçilir; aynı bağlantının bütün kanalları aynı baytları görür.
   - **`stat` ve `md5sum` handler'ları eklendi** (`engine/statutils.py`): kabul kriterlerinde geçiyorlardı ama
     modellenmemişlerdi. Biçimler ref'te ölçüldü; ölçülmeyen seçenek `unmodelled` kalır.
+  - **`strings`, `od`, `xxd` eklendi** (Erkan, onay sonrası ek; `engine/dumputils.py`): ref'te ölçülen biçimle; tuzaklı
+    dosyada notu gerçek araçlar gibi gösterirler.
   - **`file` yalnız bu dosya için** cevap verir (persona `trap.file_type`, `trap.file_mime`); diğer dosyalar
     önceki gibi `unmodelled`.
   - **Okumak izlemek değildir:** token komuta dosyadan genişleyerek geldiyse (`x=$(cat notes.txt); echo "$x"`)
@@ -1513,6 +1515,8 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
   - `agent_sim` seçeneğinin adı `--channel exec` (`--mode` yerine).
 
 ### M8a — İnternete açılma hazırlığı: kod tarafı
+- **Planlarken değerlendir (Erkan, 2026-12-23):** kaynak IP başına tutulacak durum, R5'i bağlantılar arası çalıştırıp her
+  komutta yeniden bağlanan ajanı da yakalayabilir (BACKLOG "LLM ajanı tuzağı").
 - **Kapsam:** BACKLOG "İnternete açmadan önce şart" bölümünün kod maddeleri.
   - **Kaynak IP başına sınırlar:**
     - LLM çağrı ve token bütçesi (yeniden bağlanma bütçeyi yenilemez; kayan pencere);

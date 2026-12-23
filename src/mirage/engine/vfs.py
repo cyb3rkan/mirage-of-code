@@ -457,3 +457,15 @@ class SessionFS:
             siblings = self._over_children.get(parent_of(physical))
             if siblings is not None:
                 siblings.discard(name_of(physical))
+
+
+def lookup_operand(
+    fs: SessionFS, operand: str, cwd: str, *, follow: bool = True
+) -> tuple[str, Node]:
+    """A program's file operand as open(2) takes it: an empty name and one over PATH_MAX
+    are errors."""
+    if not operand:
+        raise FSError(errno.ENOENT, operand)
+    if len(operand.encode("utf-8", "surrogateescape")) >= PATH_MAX:
+        raise FSError(errno.ENAMETOOLONG, operand)
+    return fs.lookup(normalize(operand, cwd), follow=follow)

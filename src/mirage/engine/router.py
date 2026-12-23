@@ -34,6 +34,7 @@ from mirage.config import LimitsConfig, TrapConfig
 from mirage.engine import (
     builtins,
     clap,
+    dumputils,
     findutils,
     fsutils,
     identity,
@@ -112,6 +113,7 @@ COREUTILS: dict[str, Program] = {
     "cut": sortutils.cut,
     "echo": builtins.echo,
     "head": textutils.head,
+    "od": dumputils.od,
     "pwd": builtins.pwd,
     "md5sum": statutils.md5sum,
     "sort": sortutils.sort,
@@ -152,6 +154,8 @@ PROGRAMS: dict[str, tuple[Program, Route]] = {
     "python3.14": (programs.python3, Route.BLOCKED),
     "php8.5": (programs.php, Route.BLOCKED),
     "wget": (programs.wget, Route.HANDLER),
+    "x86_64-linux-gnu-strings": (dumputils.strings, Route.VFS),
+    "xxd": (dumputils.xxd, Route.VFS),
     "which.debianutils": (programs.which, Route.HANDLER),
     # persona handlers
     "free": (system.free, Route.HANDLER),

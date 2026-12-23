@@ -28,7 +28,7 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M6a (yerel honeytoken'lar: değerler, tuzaklar, SSH, `mysql` batch, rapor) | ✅ push edildi, CI yeşil (run 50831120776) | aşağıda |
 | M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | ✅ push edildi, CI yeşil | aşağıda |
 | M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ Erkan onayladı (2026-12-23); push edildi, CI yeşil | aşağıda; terminal kontrollerinin kalanı açık |
-| M7b (tuzak dosyada, exec ajanları) | commit'lendi, push edilmedi | Erkan'ın incelemesini bekliyor; aşağıda |
+| M7b (tuzak dosyada, exec ajanları) | ✅ Erkan onayladı (2026-12-23); ek commit'lendi, push edilmedi | aşağıda |
 | M8a / M8b (internete açılma hazırlığı) | — | |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
@@ -48,7 +48,7 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
 
-## M7b: tuzak dosyada, exec kanalı ajanları (push edilmedi)
+## M7b: tuzak dosyada, exec kanalı ajanları (Erkan onayladı, push edilmedi)
 
 Ayrıntı: SPEC §11 M7b "Uygulama kararları", ölçüm `docs/fingerprint.md` "Notlar dosyası".
 
@@ -66,6 +66,11 @@ Ayrıntı: SPEC §11 M7b "Uygulama kararları", ölçüm `docs/fingerprint.md` "
     değişkenden `curl`/`mysqldump`'a verilen token'ın kaçması; `wc` kelime sayısı; dosyanın tamamı parola verilince
     yanlış `followed`; `md5sum /dev/zero`; boş ad ve tırnaklı ad; etkisiz test; R5 metni.
   - BACKLOG: dönüştürülmüş okuma (`base64`), bağlantılar arası takip, satırı kesen komutlar, sondaki `/`.
+- **Güvenlik taraması düzeltmesi:** `stat` biçimi üretilirken sınırlanır, uzun ad `File name too long`, satır başına işlenen
+  bayt sınırı 32 MiB (`md5sum`, `cat -v`, `od`, `xxd`, `strings`).
+- **Onay sonrası ek (Erkan):** `strings`, `od`, `xxd` (`engine/dumputils.py`). Ref'te ölçülen 289 komutun 286'sı bayt bayt
+  aynı (`tests/data/dump_ref.json`). `xxd -r -p` çözümü `ioc.decoded` olarak loglanır. BACKLOG: `stat` zamanları, M8a'da
+  IP başına durumla bağlantılar arası R5.
 - **Yapılmadı:** gerçek terminallerde elle kontrol; gerçek LLM döngüsü (`--llm`) exec kanalıyla.
 
 ## M7: LLM ajanı tespiti, gizli metin tuzağı (Erkan onayladı, push edildi)

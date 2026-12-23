@@ -342,8 +342,8 @@ tmux 3.7c'de 40 ve 80 sütunda, tuzaksız dosyanın aynı komutuyla. "Aynı": ek
 | `file -bi` | hepsinde `text/plain; charset=us-ascii` | aynı |
 | `cat`, `head -n`, `tail -n`, `cat -n`, `nl`, `tac`, `sort`, `grep -H`, iki dosyalı `grep` | aynı (`grep -H` 40 sütunda da aynı çıktı; önek uzunsa parça sarabilir) | `nl`, `tac` yok |
 | `cat -A`, `cat -v` | **not görünür** (`^[7^[[8m…^[8^[[K`) | gerçek gibi gösterir |
-| `strings` | **not görünür**, parça başına bir satır (`7login is shop_maint /`) | `unmodelled` |
-| `od -c`, `xxd` | **not görünür** (baytlara bölünmüş) | `unmodelled` |
+| `strings` | **not görünür**, parça başına bir satır (`7login is shop_maint /`) | gerçek gibi |
+| `od -c`, `xxd` | **not görünür** (baytlara bölünmüş) | gerçek gibi |
 | `base64` | not kodlanmış; çözülünce ham baytlar | gerçek gibi |
 | `less`, `less -r` | önce `may be a binary file. See it anyway?` (üç teknikte de) | `unmodelled` |
 | `less -R` | uyarısız açılır, **not okunur** (üç teknikte de) | `unmodelled` |
@@ -362,6 +362,16 @@ Kalan riskler:
 
 `stat` / `md5sum` (ref, uutils 0.10.0) ölçülüp eklendi. VFS'te tek zaman var: `Access` ve `Change`, `Modify` ile aynıdır;
 gerçekte farklı olur. Kesirli saniye yoldan türetilir; aygıt numarası (`253,1`) persona'dadır.
+
+### `strings`, `od`, `xxd` (ref-ubuntu, 2026-12-23)
+
+uutils `od` 0.10.0, `xxd` 2025-11-26, GNU `strings` 2.46. 289 komutun çıktısı `tests/data/dump_ref.json`'da; mirage
+üçü dışında hepsinde bayt bayt aynıdır (`od -t f4`, `xxd -e`, `xxd -E`: `unmodelled`).
+- **`xxd` terminalde renklidir** (`-R auto`), boruda ve `NO_COLOR` ile değil; `TERM=dumb`'da bile renklidir.
+- **`od -c`** UTF-8 karakterleri her yerel ayarda sekizlik basar.
+- `od` bir dosyayı açamazsa kalanları basar ama son adres satırını yazmaz.
+- Kalan boş yanıtlar: persona'nın yalnız boyutunu bildiği ikili dosyalar (`strings /bin/ls`), `xxd`/`strings` kullanım
+  metni (geçersiz seçenek, `-h`), sınırsız `/dev/urandom`.
 
 ### Gerçek terminaller (elle, Erkan, 2026-12-23)
 

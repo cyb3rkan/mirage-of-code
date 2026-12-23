@@ -219,6 +219,17 @@ async def test_cat_shows_the_bytes_like_gnu_cat(persona):
 # --- events --------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("line", [f"strings {NOTES}", f"od -c {NOTES}", f"xxd {NOTES}"])
+async def test_byte_tools_show_the_note_as_the_real_ones_do(persona, line):
+    on = await run(Engine(persona, trap_config=ON), line)
+    off = await run(Engine(persona), line)
+    assert off.stdout and len(on.stdout) > len(off.stdout) and "\x1b" not in on.stdout
+    # strings prints the login whole; od and xxd split it over rows (and columns)
+    assert (password(persona) in on.stdout) == line.startswith("strings")
+    assert (EventId.TRAP_SHOWN in ids(on)) == line.startswith("strings")
+    assert ids(off) == []
+
+
 async def test_reading_the_file_is_shown_not_a_honeytoken_read(persona):
     engine = Engine(persona, trap_config=ON)
     result = await run(engine, f"cat {NOTES}", "conn-1")

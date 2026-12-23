@@ -580,7 +580,14 @@ async def test_echo_of_the_prompt_format_is_dropped(persona):
     [
         "conch3 root@198.51.100.9",
         "twistd3 -y /tmp/app.py",
-        "x86_64-linux-gnu-strings /etc/shadow",
+        "x86_64-linux-gnu-objdump -s /etc/shadow",
+        # options their handlers do not model (M7b)
+        "strings -Q /etc/shadow",
+        "xxd -Q /etc/shadow",
+        "od -S 3 /etc/shadow",
+        "stat -f /etc/shadow",
+        "md5sum -c /etc/shadow",
+        "file /etc/shadow",
         "debconf-set-selections /tmp/x",
         "mysqlbinlog /var/lib/mysql/binlog.000001",
         "usbip list -r 198.51.100.9",
