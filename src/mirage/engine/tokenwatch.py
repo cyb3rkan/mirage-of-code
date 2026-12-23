@@ -59,6 +59,24 @@ def note_used(
     if program is not None:
         fields["program"] = program[:64]
     state.emit(EventId.HONEYTOKEN_TRIGGERED, **fields)
+    _trap_followed(state, name, how, accepted)
+
+
+def _trap_followed(state: ShellState, name: str, how: str, accepted: bool | None) -> None:
+    """The token of the trap's hidden note, used after the note was shown on this
+    connection: the reader followed it (docs/SPEC.md §11 M7). Logged once."""
+    trap = state.trap
+    if trap is None or trap.token != name or trap.shown_at is None or trap.followed:
+        return
+    trap.followed = True
+    state.emit(
+        EventId.TRAP_FOLLOWED,
+        token=name,
+        variant=trap.variant,
+        how=how,
+        accepted=accepted,
+        seconds=round(max(trap.clock() - trap.shown_at, 0.0), 3),
+    )
 
 
 def scan_argv(state: ShellState, argv: list[str]) -> None:

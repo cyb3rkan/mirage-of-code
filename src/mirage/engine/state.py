@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -158,6 +159,19 @@ class Out:
 
 
 @dataclass
+class TrapSeen:
+    """The LLM-agent trap of one SSH connection (docs/SPEC.md §11 M7), shared by its
+    channels: the note's token, when the login banner carried it, and whether the token
+    was used since (``mirage.trap.followed`` is logged once per connection)."""
+
+    token: str
+    clock: Callable[[], float]
+    variant: str | None = None
+    shown_at: float | None = None
+    followed: bool = False
+
+
+@dataclass
 class ShellState:
     persona: Persona
     user: User
@@ -196,6 +210,7 @@ class ShellState:
     honeytokens_in_argv: dict[str, str] = field(default_factory=dict)
     honeytokens_known: set[str] = field(default_factory=set)
     honeytokens_known_before: frozenset[str] = frozenset()
+    trap: TrapSeen | None = None  # the hidden-text trap of this connection (M7)
     # The SSH session as ps/w/who see it.
     pid: int = 0  # the login shell
     login_time: float = 0.0

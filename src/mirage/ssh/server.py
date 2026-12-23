@@ -55,6 +55,9 @@ class Honeypot:
         self.events = events
         self.shells = shells
         self.policy = AuthPolicy.from_config(config.auth)
+        # the LLM-agent trap is on when the shells can show it (Engine.trap_config: on in
+        # config and the persona has one); the SSH layer only logs it
+        self.trap_enabled = getattr(shells, "trap_config", None) is not None
         self.plan: AlgorithmPlan = plan_algorithms(persona.ssh)
         self._active = 0
         self._startups = 0  # accepted connections that have not authenticated yet
@@ -290,12 +293,18 @@ class MirageServer(asyncssh.SSHServer):
         self._preauth = True
         self._accepted = True
         self.honeypot.register(self)
-        self.spawn(self.emit(EventId.SESSION_CONNECT, protocol="ssh"))
+        self.spawn(self._connected())
         loop = asyncio.get_running_loop()
         self._deadline = loop.call_later(
             self.honeypot.config.limits.session_timeout_seconds, self.close
         )
         self.touch()
+
+    async def _connected(self) -> None:
+        await self.emit(EventId.SESSION_CONNECT, protocol="ssh")
+        # whether the LLM-agent trap is on (docs/SPEC.md §11 M7): the report says
+        # "n/a" with the reason when it is off
+        await self.emit(EventId.SESSION_PARAMS, trap_enabled=self.honeypot.trap_enabled)
 
     def _drop(self, conn: asyncssh.SSHServerConnection, reason: str) -> None:
         """Refuse like OpenSSH: a short message instead of the banner, then close.

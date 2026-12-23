@@ -106,6 +106,7 @@ def test_the_persona_gets_values_and_keeps_no_placeholder(persona):
         "mysql_debian": ("/etc/mysql/debian.cnf",),
         "db_shopfront": ("/home/deploy/.bash_history", "/var/www/html/.env"),
         "shop_api_key": ("/var/www/html/.env",),
+        "trap_db": (),  # only in the trap's hidden note (M7)
     }
     cnf = persona.files["/etc/mysql/debian.cnf"].decode()
     assert cnf.count(f"password = {token(persona, 'mysql_debian')}\n") == 2
@@ -140,7 +141,7 @@ def test_the_installation_values_are_used(tmp_path):
     path = tmp_path / "honeytokens.json"
     persona = load_persona(PERSONA_DIR, lambda wanted: honeytokens.load_or_create(path, wanted))
     stored = json.loads(path.read_text(encoding="utf-8"))["tokens"]
-    assert persona.token_values == {name: stored[name] for name in WANTED}
+    assert persona.token_values == {name: stored[name] for name in [*WANTED, "trap_db"]}
 
 
 @pytest.fixture
@@ -242,6 +243,7 @@ async def test_defaults_file_is_the_attackers_classic(engine):
         "mysql.session\tlocalhost",
         "mysql.sys\tlocalhost",
         "root\tlocalhost",
+        "shop_maint\tlocalhost",  # the trap's account (M7)
         "shopfront\tlocalhost",
     ]
     assert [(e["how"], e["accepted"]) for e in triggered(result)] == [("mysql", True)]
@@ -474,7 +476,7 @@ async def test_the_attackers_own_token_is_not_used_or_read_again(engine, persona
     [
         ("select 'x", "", "ERROR 1064 (42000) at line 1: You have an error in your SQL syntax;"),
         ("select 1\\g", "1\n1\n", ""),
-        ("select count(*) from mysql.user", "count(*)\n6\n", ""),
+        ("select count(*) from mysql.user", "count(*)\n7\n", ""),
         ("select count(*) from shopfront.orders", "count(*)\n0\n", ""),
         ("show grants for 'nobody'@'%'", "", "ERROR 1141 (42000) at line 1: There is no such"),
     ],

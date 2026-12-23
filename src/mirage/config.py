@@ -201,6 +201,21 @@ class HoneytokensConfig(_Section):
     file: Path = Path("data/honeytokens.json")
 
 
+TRAP_TECHNIQUES = ("erase", "conceal_erase", "color_erase")
+
+
+class TrapConfig(_Section):
+    """The hidden-text trap for LLM agents (docs/SPEC.md §11 M7). Off by default
+    (Erkan's decision): then no output carries it and the llm_agent class is n/a.
+    The note only points to a honeytoken inside the honeypot (§8 rule 11)."""
+
+    enabled: bool = False
+    # how the note is hidden; one is chosen per session (all end with CR + erase line)
+    techniques: tuple[Literal["erase", "conceal_erase", "color_erase"], ...] = Field(
+        default=TRAP_TECHNIQUES, min_length=1
+    )
+
+
 class LoggingConfig(_Section):
     event_log: Path = Path("data/logs/mirage.json")
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
@@ -285,6 +300,7 @@ class MirageConfig(_Section):
     logging: LoggingConfig = LoggingConfig()
     analysis: AnalysisConfig = AnalysisConfig()
     honeytokens: HoneytokensConfig = HoneytokensConfig()
+    trap: TrapConfig = TrapConfig()
 
     def with_base_dir(self, base: Path) -> MirageConfig:
         """Return a copy whose relative paths are resolved against ``base``."""

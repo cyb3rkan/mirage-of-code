@@ -55,7 +55,11 @@ async def make_honeypot(tmp_path, host_key_dir):
             persona = persona.model_copy(
                 update={"ssh": ssh.model_copy(update={"sshd_config": new_sshd})}
             )
-        shells = Engine.from_config(persona, config.limits) if engine else EchoShellFactory()
+        shells = (
+            Engine.from_config(persona, config.limits, trap_config=config.trap)
+            if engine
+            else EchoShellFactory()
+        )
         hp = Honeypot(config, persona, events, shells)
         try:
             await hp.start()

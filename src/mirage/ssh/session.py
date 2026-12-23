@@ -505,6 +505,10 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         for eventid, fields in events:
             await self._server.emit(EventId(eventid), channel_id=self._channel_id, **fields)
 
+    async def _log_opened(self) -> None:
+        for eventid, fields in self.shell.opened():
+            await self._server.emit(EventId(eventid), channel_id=self._channel_id, **fields)
+
     async def _run_exec(self, command: str) -> None:
         if await self._reject_scp(command):
             return
@@ -536,6 +540,7 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         banner = self.shell.motd()
         if banner:
             self._write(banner)
+        await self._log_opened()
         self._prompt()
         while True:
             fresh: float | None = None  # keys from the channel: counted once, now
@@ -599,6 +604,7 @@ class MirageSession(asyncssh.SSHServerSession[bytes]):
         banner = self.shell.motd()
         if banner:
             self._write(banner)  # ref-ubuntu prints the MOTD without a PTY too
+        await self._log_opened()
         pending = ""
         while True:
             item = await self._next_input()

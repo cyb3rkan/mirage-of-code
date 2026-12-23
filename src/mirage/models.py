@@ -47,6 +47,11 @@ class EventId(StrEnum):
     # is logged (never in mirage.input.raw), docs/SPEC.md §11 M6b.
     PROMPT_PASSWORD = "mirage.prompt.password"  # noqa: S105 - an event name
     PROGRAM_INPUT = "mirage.program.input"  # a line typed to a program (mysql>)
+    # The hidden-text trap for LLM agents (docs/SPEC.md §11 M7): whether it is on for
+    # this connection, when the login banner carried it, when its token was used.
+    SESSION_PARAMS = "mirage.session.params"
+    TRAP_SHOWN = "mirage.trap.shown"
+    TRAP_FOLLOWED = "mirage.trap.followed"
 
 
 class Route(StrEnum):

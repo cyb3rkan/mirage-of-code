@@ -99,7 +99,7 @@ async def _serve(cfg: MirageConfig, persona: Persona) -> None:
         async with EventLog(
             cfg.logging.event_log, sensor=cfg.server.sensor, limits=log_limits(cfg)
         ) as events:
-            engine = Engine.from_config(persona, cfg.limits, llm)
+            engine = Engine.from_config(persona, cfg.limits, llm, cfg.trap)
             honeypot = Honeypot(cfg, persona, events, engine)
             await honeypot.start()
             typer.echo(

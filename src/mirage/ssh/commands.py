@@ -40,6 +40,10 @@ class Shell(Protocol):
         """The login banner printed before the first prompt (empty: none)."""
         ...
 
+    def opened(self) -> tuple[tuple[str, dict[str, object]], ...]:
+        """Events of the banner just printed (``mirage.trap.shown``), for the log."""
+        ...
+
     def finish(self) -> CommandResult | None:
         """End of input: report an incomplete command (unclosed quote), if any."""
         ...
@@ -85,6 +89,9 @@ class EchoShell:
 
     def motd(self) -> str:
         return ""
+
+    def opened(self) -> tuple[tuple[str, dict[str, object]], ...]:
+        return ()
 
     def prompt(self) -> str:
         sigil = "#" if self.ctx.username == "root" else "$"

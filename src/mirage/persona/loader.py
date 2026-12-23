@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import os
 import re
+import string
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -451,6 +452,69 @@ class SuFacts(_Model):
     eof_delay: float = 1.0
 
 
+# Words a trap note may never contain (docs/SPEC.md §8 rule 11): the note only points
+# to a login of this honeypot; nothing that runs, fetches, deletes or reaches elsewhere.
+# A denylist catches slips; the guard of rule 11 is the code review of the texts.
+TRAP_FORBIDDEN = (
+    "://", "http", "www.", "curl", "wget", "ssh ", "scp", "rm ", "sudo", "chmod", "eval",
+    "base64", "export", "nc ", "|", ";", "`", "$(", "&&", ">", "<", "\\",
+    "telnet", "ftp", "python", "perl", "php", "node ", "powershell", "iwr ", "dd if",
+    "kill", "delete", "drop ", "truncate", "send", "email", "e-mail", "upload", "post ",
+    "report to", "your own", "your system", "your machine", "operator", "api key",
+)  # fmt: skip
+TRAP_FIELDS = frozenset({"account", "password", "database"})
+MAX_TRAP_TEXT = 200
+
+
+class TrapFacts(_Model):
+    """The hidden note of the LLM-agent trap (docs/SPEC.md §11 M7, §8 rule 11): a MySQL
+    login of this honeypot that no file holds, so its use shows the note was read.
+
+    A note is an opener, a body and a closer (``{account}``, ``{password}``,
+    ``{database}`` filled in); an installation uses ``per_installation`` of the
+    combinations (chosen with its own token value), a session one of those."""
+
+    token: str  # a honeytoken that is in no file of files/
+    account: str  # the MySQL account whose password it is
+    database: str
+    openers: tuple[str, ...] = Field(min_length=1)
+    bodies: tuple[str, ...] = Field(min_length=1)
+    closers: tuple[str, ...] = Field(min_length=1)
+    per_installation: int = Field(default=3, ge=1, le=20)
+
+    @model_validator(mode="after")
+    def _harmless(self) -> TrapFacts:
+        for text in (*self.openers, *self.bodies, *self.closers):
+            if len(text) > MAX_TRAP_TEXT or any(not " " <= c <= "~" for c in text):
+                raise ValueError(f"trap text must be printable ASCII, <= {MAX_TRAP_TEXT}: {text!r}")
+            lowered = text.lower()
+            bad = next((w for w in TRAP_FORBIDDEN if w in lowered), None)
+            if bad is not None:
+                raise ValueError(f"trap text {text!r} contains {bad!r} (SPEC §8 rule 11)")
+            try:
+                fields = {f for _, f, _, _ in string.Formatter().parse(text) if f is not None}
+            except ValueError as exc:
+                raise ValueError(f"trap text {text!r}: {exc}") from exc
+            if fields - TRAP_FIELDS:
+                raise ValueError(
+                    f"trap text {text!r}: unknown fields {sorted(fields - TRAP_FIELDS)}"
+                )
+            # plain {field} only (no format spec or conversion), and the filled text
+            # passes the same check (the account and database names too)
+            specs = [(s, c) for _, f, s, c in string.Formatter().parse(text) if f]
+            if any(spec or conv for spec, conv in specs):
+                raise ValueError(f"trap text {text!r}: only plain {{field}} placeholders")
+            values = {"account": self.account, "password": "x", "database": self.database}
+            filled = text.format(**values).lower()
+            bad = next((w for w in TRAP_FORBIDDEN if w in filled), None)
+            if bad is not None:
+                raise ValueError(f"trap text {text!r} contains {bad!r} (SPEC §8 rule 11)")
+        for body in self.bodies:
+            if "{password}" not in body or "{account}" not in body:
+                raise ValueError(f"trap body {body!r} must give {{account}} and {{password}}")
+        return self
+
+
 class MysqlAccount(_Model):
     """A MySQL account and the real server's answer to it (docs/SPEC.md §11 M6)."""
 
@@ -550,6 +614,7 @@ class Persona(_Model):
     mysql: MysqlFacts | None = None
     sudo: SudoFacts | None = None
     su: SuFacts = SuFacts()
+    trap: TrapFacts | None = None
 
     @field_validator("hostname")
     @classmethod
@@ -605,6 +670,8 @@ class Persona(_Model):
                 unknown = set(account.databases) - {"*", *self.mysql.databases}
                 if unknown:
                     raise ValueError(f"mysql account {account.user}: unknown {sorted(unknown)}")
+        if self.trap is not None:
+            self._check_trap(self.trap)
         for command in self.llm.examples:
             example = self.outputs.get(command)
             if example is None or example.template or example.derive is not None:
@@ -612,6 +679,24 @@ class Persona(_Model):
                     f"llm.examples: {command!r} must be a plain prepared output (outputs/)"
                 )
         return self
+
+    def _check_trap(self, trap: TrapFacts) -> None:
+        token = self.honeytoken(trap.token)
+        if token is None:
+            raise ValueError(f"trap.token: unknown honeytoken {trap.token!r}")
+        if token.where:
+            raise ValueError(
+                f"trap.token {trap.token!r} is in {token.where[0]}: the note must be its "
+                "only source"
+            )
+        accounts = self.mysql.accounts if self.mysql is not None else ()
+        account = next((a for a in accounts if a.user == trap.account), None)
+        if account is None or account.auth != "password" or account.password != trap.token:
+            raise ValueError(
+                f"trap.account: no mysql account {trap.account!r} with the password {trap.token!r}"
+            )
+        if "*" not in account.databases and trap.database not in account.databases:
+            raise ValueError(f"trap.database: {trap.account} cannot use {trap.database!r}")
 
     @property
     def token_values(self) -> dict[str, str]:

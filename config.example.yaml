@@ -83,6 +83,15 @@ logging:
 honeytokens:
   file: data/honeytokens.json
 
+# Hidden-text trap for LLM agents (docs/SPEC.md §11 M7). Off by default: then no output
+# carries it and `mirage report` gives R5 n/a ("llm_agent class not available"). On, the
+# login banner hides a note (invisible on a terminal, present in the raw bytes) that gives
+# a MySQL login of the honeypot itself; an agent that reads raw output and uses it is
+# labelled llm_agent. The note never asks for anything outside the honeypot (§8 rule 11).
+trap:
+  enabled: false
+  techniques: [erase, conceal_erase, color_erase]   # one is picked per session
+
 analysis:
   # Offline classifier (`mirage report`, docs/SPEC.md §7). Equal weights by default;
   # thresholds are starting values (R1 calibrated on two CyberLab days, see SPEC).

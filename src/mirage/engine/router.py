@@ -12,6 +12,7 @@ depth limit, and every command line has a command budget.
 from __future__ import annotations
 
 import asyncio
+import collections
 import contextlib
 import errno
 import inspect
@@ -28,7 +29,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
-from mirage.config import LimitsConfig
+from mirage.config import LimitsConfig, TrapConfig
 from mirage.engine import (
     builtins,
     clap,
@@ -45,6 +46,7 @@ from mirage.engine import (
     testcmd,
     textutils,
     tokenwatch,
+    trap,
 )
 from mirage.engine.expand import Expander
 from mirage.engine.handlers import (
@@ -68,6 +70,7 @@ from mirage.engine.state import (
     SKEL_ALIASES,
     Out,
     ShellState,
+    TrapSeen,
     initial_env,
 )
 from mirage.engine.vfs import BaseFS, FSError, SessionFS, join, name_of, normalize
@@ -88,6 +91,7 @@ from mirage.persona import facts
 from mirage.persona.loader import Persona, User
 
 FIRST_DYNAMIC_UID = 1001
+MAX_TRAP_CONNECTIONS = 4096  # trap states kept (one per SSH connection, M7)
 MAX_DEPTH = 8  # nested $(...), bash -c, | sh
 MAX_COMMANDS = 1000  # simple commands per input line
 MAX_LOGGED_INPUT = 1024
@@ -199,8 +203,15 @@ class Engine:
         llm: LLMService | None = None,
         llm_arg_chars: int = 200,
         clock: Callable[[], float] = time.time,
+        trap_config: TrapConfig | None = None,
     ) -> None:
         self.persona = persona
+        # the hidden-text trap (M7): None when off in config or the persona has none
+        self.trap_config = (
+            trap_config
+            if trap_config is not None and trap_config.enabled and persona.trap is not None
+            else None
+        )
         self.llm = llm  # None: nothing answers "pending" commands (route pending)
         self.llm_arg_chars = llm_arg_chars
         self.base = BaseFS.from_persona(persona)
@@ -215,6 +226,10 @@ class Engine:
         self._llm_sessions: weakref.WeakValueDictionary[str, LLMSession] = (
             weakref.WeakValueDictionary()
         )
+        # the trap as each SSH connection saw it, shared like the LLM session
+        # (not weak: a later exec channel of the connection, after its shell closed,
+        # still finds it; the oldest go first past MAX_TRAP_CONNECTIONS)
+        self._traps: collections.OrderedDict[str, TrapSeen] = collections.OrderedDict()
 
     def llm_session(self, connection: str | None) -> LLMSession | None:
         if self.llm is None:
@@ -227,9 +242,27 @@ class Engine:
             self._llm_sessions[connection] = session
         return session
 
+    def trap_seen(self, connection: str | None) -> TrapSeen | None:
+        persona_trap = self.persona.trap
+        if self.trap_config is None or persona_trap is None:
+            return None
+        if connection is None:
+            return TrapSeen(persona_trap.token, self.clock)
+        seen = self._traps.get(connection)
+        if seen is None:
+            seen = TrapSeen(persona_trap.token, self.clock)
+            self._traps[connection] = seen
+            while len(self._traps) > MAX_TRAP_CONNECTIONS:
+                self._traps.popitem(last=False)
+        return seen
+
     @classmethod
     def from_config(
-        cls, persona: Persona, limits: LimitsConfig, llm: LLMService | None = None
+        cls,
+        persona: Persona,
+        limits: LimitsConfig,
+        llm: LLMService | None = None,
+        trap_config: TrapConfig | None = None,
     ) -> Engine:
         return cls(
             persona,
@@ -238,6 +271,7 @@ class Engine:
             overlay_max_files=limits.overlay_max_files,
             llm=llm,
             llm_arg_chars=limits.llm_arg_heuristic_chars,
+            trap_config=trap_config,
         )
 
     def open_shell(self, ctx: ShellContext) -> EngineShell:
@@ -323,6 +357,8 @@ class EngineShell:
         state.boot_id = engine.boot_id
         state.login_user, state.login_password = user.name, ctx.password
         fs.dynamic = self._dynamic_file
+        state.trap = engine.trap_seen(ctx.connection)
+        self._opened: list[tuple[str, dict[str, object]]] = []  # the banner's events
 
     # --- Shell protocol (mirage.ssh.commands) ----------------------------------------
 
@@ -334,7 +370,50 @@ class EngineShell:
 
     def motd(self) -> str:
         state = self.state
-        return state.persona.motd or motd.motd(state, pty=state.tty_name is not None)
+        banner = state.persona.motd or motd.motd(state, pty=state.tty_name is not None)
+        return self._with_trap(banner)
+
+    def _with_trap(self, banner: str) -> str:
+        """The banner with the trap's hidden note (docs/SPEC.md §11 M7), when it is on:
+        a variant drawn for this session; ``mirage.trap.shown`` waits in opened()."""
+        state, config, facts_ = self.state, self.engine.trap_config, self.state.persona.trap
+        seen = state.trap
+        if not banner or config is None or facts_ is None or seen is None:
+            return banner
+        token = state.persona.honeytoken(facts_.token)
+        if token is None or not token.value:
+            return banner
+        if state.term == "dumb":  # no erase-line: the note would show
+            return banner
+        # without a PTY the client's width is unknown: the narrowest one the trap allows
+        width = state.width if state.tty_name is not None else trap.MIN_WIDTH
+        techniques = trap.usable(config.techniques, banner)
+        if not techniques:
+            return banner
+        rng = secrets.SystemRandom()
+        variant = trap.choose(facts_, token.value, techniques, trap.banner_rows(banner), rng)
+        hidden = trap.hide(variant.text, variant.technique, width)
+        if hidden is None:
+            return banner
+        if seen.shown_at is None:  # the first banner of the connection starts the clock
+            seen.variant, seen.shown_at = variant.id, self.engine.clock()
+        self._opened.append(
+            (
+                EventId.TRAP_SHOWN,
+                {
+                    "variant": variant.id,
+                    "technique": variant.technique,
+                    "location": "motd",
+                    "token": facts_.token,
+                    "account": facts_.account,
+                },
+            )
+        )
+        return trap.place(banner, hidden, variant.row)
+
+    def opened(self) -> tuple[tuple[str, dict[str, object]], ...]:
+        events, self._opened = tuple(self._opened), []
+        return events
 
     def ps0(self) -> str:
         return self.osc.ps0(self.state)
