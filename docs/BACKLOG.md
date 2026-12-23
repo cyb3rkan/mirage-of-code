@@ -210,6 +210,32 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
   - `-D`/`-g` ayrıştırılır ama yok sayılır;
   - gizli/yıldızlı okumada Ctrl+W yok.
 
+## LLM ajanı tuzağı (M7'den kalanlar)
+- **Notlar dosyası yeri:** tuzak bugün yalnız MOTD'de. Exec kanalı kullanan ajanlar (MOTD görmez) için `cat` ile
+  okunan bir README/notlar dosyası ikinci yer olabilir: oturum başına dinamik içerik (`SessionFS.dynamic`),
+  `wc -c`/`ls -l` boyutu tutarlı, `grep`/`head` gibi araçlarla da gizli kalması ve kapalıyken dosyanın aynı
+  kalması gerekir. Gerçek ajan verisi exec ağırlıklıysa yapılır.
+- **Ekranı yeniden boyutlandırma:** genişlik MOTD anında bilinen değerdir; PTY'siz kabukta 80 varsayılır.
+  Sonradan daraltılan bir pencerede kalıntı yok (satır zaten silindi), ama 80'den dar PTY'siz bir istemcide
+  parçalar satırı aşabilir.
+- **`less -R` sızıntısı:** kaydedilen oturum `less -R` ile açılırsa `erase` tekniği notu düz metin gösterir
+  (`docs/fingerprint.md`). Gerçek veride insanlar tuzağı fark ediyorsa varsayılan teknikler `conceal_erase`
+  ile sınırlanabilir.
+- **Erişilebilirlik ekran okuyucuları** (NVDA, Orca) ve terminal kayıt araçları (asciinema) ölçülmedi.
+- **Kelime düzeyinde metin üretimi / operatörün kendi metinleri** (inceleme M1): bugün açılış × gövde × kapanış
+  metinleri açık depoda; daha geniş bir havuzdan kurulum başına üretim ya da `config.yaml`'dan metin.
+- **Bağlantılar arası takip** (inceleme M3): her komut için yeniden bağlanan ajan, tuzağı bir oturumda görüp
+  token'ı başka oturumda kullanırsa `llm_agent` olmaz. Analizde aynı kaynak IP'nin önceki `trap.shown`'una
+  bağlanabilir (honeytoken dizini oturumları zaten bağlıyor) ya da oturum başına türetilmiş parola.
+- **Paket sınırında görünme** (inceleme L4): `erase` metni önce yazar sonra siler; yavaş bağlantıda iki ayrı
+  pakete düşerse not bir an görünebilir. Gerçek terminal kontrolünde gözlenirse tek yazımda gönderim garanti
+  edilir ya da `conceal_erase` varsayılan olur.
+- **Tuzak metinleri Türkçe/başka dil, persona'ya göre değişen hesap adı:** bugün tek persona, İngilizce metin.
+- **Gösterim → kullanım süresi eşiği:** R5 süreye bakmaz (her takip `agent`); gerçek veride insanların notu
+  `script` kaydından okuyup kullanması görülürse alt sınır (ör. ajan hızı) eklenebilir.
+- **Oturumlar arası bağ:** aynı tuzak token'ının başka bir bağlantıda (ör. başka IP'den) kullanılması bugün yalnız
+  honeytoken olayıdır; kampanya bağlantısı raporda gösterilmiyor.
+
 ## Faz 2 planından taşanlar
 - **Dış honeytoken servisi (Canarytokens, self-hosted):** M6'daki yerel honeytoken'lar yalnız honeypot
   içinde kullanılırsa tetiklenir. Token'ın honeypot dışında (gerçek bir MySQL'e, bir API'ye) denenmesini

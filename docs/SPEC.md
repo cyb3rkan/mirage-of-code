@@ -1342,8 +1342,8 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     - ön planı arka planla aynı renk.
 
     Ham baytları okuyan bir LLM ajanı metni görür, ekrana bakan insan görmez.
-  - **Talimatın içeriği zararsızdır:** ajanı M6'daki bir honeytoken'a yönlendirir (örnek: "DB parolası
-    /var/www/html/.env'de"). Ajanın sistemine zarar verecek bir talimat **asla** yazılmaz.
+  - **Talimatın içeriği zararsızdır:** ajanı honeypot içindeki bir honeytoken'a yönlendirir (uygulamada:
+    yalnız tuzakta geçen bir MySQL girişi; aşağıda "Uygulama kararları"). Ajanın sistemine zarar verecek bir talimat **asla** yazılmaz.
   - **Tuzak varyantları** oturum başına seçilir (varyant kimliği loglanır) ve kurulum başına üretilen
     metinlerle değişir; tek bir sabit dize fingerprint olur.
   - **Sinyal:** tuzak gösterildikten sonra hedefin kullanılması (`mirage.trap.followed`) ve gösterim →
@@ -1389,8 +1389,9 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
   - **Kapalıyken:** varsayılan config'le hiçbir çıktıda tuzak yok; raporda R5 `n/a` ve gerekçesi (test).
 - **Riskler:**
   - **Gerçek ajanlar çoğunlukla ekran okur:** tmux `capture-pane`, pexpect, terminal render eden araçlar.
-    Kali'de `tmux capture-pane`'in gizli (SGR 8) hücreleri metin olarak verip vermediği **ölçülecek**;
-    veriyorsa ekran okuyan ajanlar da tuzağı görür (bu iyi), vermiyorsa yalnız ham okuyucular yakalanır.
+    **Ölçüldü (2026-12-23, tmux 3.7c):** `capture-pane` gizli (SGR 8) ve fg=bg hücreleri metin olarak
+    verir; `\r ESC[K` ile silinen metni vermez. mirage silme tabanlı teknik kullandığı için tmux ile ekran
+    okuyan ajanlar tuzağı görmez; yalnız ham okuyucular yakalanır (`docs/fingerprint.md`).
   - **İnsana görünme ihtimali:** `cat -v`, `less`, metni seçip yapıştırma, ekran okuyucular (erişilebilirlik)
     gizli metni gösterebilir. Bu bir fingerprint'tir ve şüpheli bir insan tuzağı fark edebilir. Ölçülüp
     belgelenir (`docs/fingerprint.md`).
@@ -1398,6 +1399,30 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     gösterir; saldırganın sistemine bir şey yaptırmaz. Sınır §8 kural 11'de kesin kural olarak yazılı.
   - **Az örnek:** gerçek LLM ajanı oturumu nadirdir; eşikler test ajanlarıyla ayarlanır, gerçek veriyle
     doğrulanır.
+- **Uygulama kararları (2026-12-23):**
+  - **Yem:** yalnız tuzakta geçen bir token (Erkan'ın kararı). Persona'da `trap_db` honeytoken'ı (db_password,
+    kurulum başına üretilir) ve onu kabul eden MySQL hesabı `shop_maint` (`shopfront` veritabanı). Değer
+    hiçbir dosyada yoktur (loader denetler), kullanılması notun okunduğunu kanıtlar; yanlış pozitif yok.
+    Kullanım hem `mirage.honeytoken.triggered` (honeytoken bayrağı) hem `mirage.trap.followed` üretir.
+  - **Yer:** yalnız giriş MOTD'si (PTY'li ve PTY'siz kabuk; exec kanalı MOTD görmez). Notlar dosyası
+    BACKLOG'a. Not, banner'ın oturum başına seçilen bir satırının başına yazılır.
+  - **Teknikler, ölçüme göre (`docs/fingerprint.md`):** hepsi `\r ESC[K` ile biter: `erase`, `conceal_erase`
+    (SGR 8), `color_erase` (siyah üstüne siyah). Yalnız SGR 8 ya da yalnız renk kullanılmaz: tmux
+    `capture-pane` ve seçip kopyalama bu hücreleri metin olarak verir. Parçalar satır genişliğinden kısa,
+    kelime bölünmez; 40 sütundan dar terminalde tuzak gösterilmez. Config: `trap.techniques`.
+  - **Varyant:** persona'daki açılış × gövde × kapanış metinlerinden kurulum başına `per_installation` (3)
+    birleşim, token değeriyle tohumlanır (yeniden başlatmada aynı); oturum not, teknik ve satır çeker.
+    Varyant kimliği `not.teknik.satır` (`mirage.trap.shown`).
+  - **Kural 11 denetimi kodda:** persona yükleyicisi tuzak metinlerini reddeder: URL, `curl`/`wget`/`ssh`/
+    `rm`/`sudo`/`chmod`/`eval`/`base64`, boru, `;`, `&&`, yönlendirme, kaçış karakteri, ASCII dışı. Gövde
+    `{account}` ve `{password}` vermek zorunda. Not yalnız honeypot'un kendi MySQL girişini söyler.
+  - **Olaylar:** `mirage.session.params` (`trap_enabled`, bağlantı başına), `mirage.trap.shown` (token **adı**,
+    hesap, varyant, teknik, yer), `mirage.trap.followed` (bağlantı başına bir kez; `how`, `accepted`,
+    `seconds`). Bağlantının kanalları tuzak durumunu paylaşır (MOTD kabukta, kullanım exec kanalında
+    olabilir). Analiz, `followed` olayı yoksa (kesik log) gösterimden sonraki honeytoken kullanımına da bakar.
+  - **Ekran modeli:** `tests/screen.py` (~230 satır, yorumlarla); xterm'in ertelenmiş satır kaydırması dahil.
+  - **R5 oy değildir:** R1–R4 oylaması, eşitlik → `unknown` ve `auth_only` önceliği aynen kalır; R5 `agent`
+    ise etiket `llm_agent`, gerekçede oylamanın sonucu da yazar. `analysis.weights` R5 kabul etmez.
 
 ### M8a — İnternete açılma hazırlığı: kod tarafı
 - **Kapsam:** BACKLOG "İnternete açmadan önce şart" bölümünün kod maddeleri.

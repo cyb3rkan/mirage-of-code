@@ -1,8 +1,8 @@
 # mirage-of-code
 
 An SSH honeypot that serves an attacker a believable Ubuntu shell and, after the session,
-explains who the attacker was: **bot**, **human**, or **unknown**, with a reason for every
-rule (and an `llm_agent_candidate` flag).
+explains who the attacker was: **bot**, **human**, **llm_agent** (with the optional trap) or
+**unknown**, with a reason for every rule (and an `llm_agent_candidate` flag).
 
 - **Shell:** an in-memory filesystem and a persona (hostname, kernel, users, nginx/MySQL/PHP)
   measured on a real Ubuntu host. Static output comes first; a local LLM (Ollama) answers
@@ -11,7 +11,8 @@ rule (and an `llm_agent_candidate` flag).
 - **Report:** `mirage report` classifies a session offline from the log (mirage, Cowrie and the
   CyberLab dataset format).
 
-Status: phase 1 is complete; phase 2 is in progress (ATT&CK mapping and honeytokens done).
+Status: phase 1 is complete; phase 2 is in progress (ATT&CK mapping, honeytokens and the
+LLM-agent trap done).
 The full design is in [`docs/SPEC.md`](docs/SPEC.md), written in Turkish.
 
 ## Security warning
@@ -188,6 +189,17 @@ Every use and every read of a token is logged, and so is every password typed at
 prompt (`mirage.prompt.password`); those keys are never logged as typed commands. `mirage report` links all sessions that
 touched the same token, even from different addresses (`links` in `--list`).
 
+## LLM-agent trap (optional, off by default)
+
+With `trap.enabled: true` in `config.yaml`, the login banner carries a short note that is
+written and erased on the same row (`\r ESC[K`, optionally concealed or black on black): a
+human on a terminal never sees it, a program reading the raw bytes does. The note gives a
+MySQL login of the honeypot itself whose password is in no file; a session that uses it is
+labelled `llm_agent` (rule R5). The note never asks for anything outside the honeypot.
+Off, the report says R5 `n/a` and why. How tools show the hidden text (`cat -v`, `less -R`,
+tmux) is in [`docs/fingerprint.md`](docs/fingerprint.md). Test agents:
+`scripts/agent_sim.py --reader raw|screen` (optionally `--llm MODEL` with a local Ollama).
+
 ## Architecture
 
 ```
@@ -198,7 +210,7 @@ src/mirage/
               LLM fallback (Ollama, prompt, output filter)
   persona/    the single source of truth for the host (files, users, versions, error texts)
   storage/    events.py: every event as Cowrie-compatible JSONL
-  analysis/   offline: log -> features -> rules R1-R4 -> verdict, ATT&CK, honeytokens -> report
+  analysis/   offline: log -> features -> rules R1-R5 -> verdict, ATT&CK, honeytokens -> report
   render.py   escapes every attacker-derived string shown to the operator
 ```
 

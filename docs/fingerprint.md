@@ -280,3 +280,53 @@ arasında yeniden başlayan kullanıcı oturumunun inode'ları (veri, düzen de�
 | `chmod -R`, `--reference` | çalışır | `unmodelled` (VFS programı: LLM'e gitmez, boş çıktı) | Bilinen eksik |
 | Çekirdek iş parçacıkları (`[kworker/…]`) | ~70, boot'a göre değişir | sabit, yaklaşık bir liste | Yaklaşık |
 | `uptime`/`w` yük ortalaması | gerçek yük | dakikaya göre deterministik küçük değerler | Yaklaşık |
+
+## Gizli metin tuzağı (M7; Kali WSL, 2026-12-23)
+
+Tuzak varsayılan **kapalı** (`trap.enabled: false`); kapalıyken hiçbir çıktıda iz yok. Açıkken giriş MOTD'sinin
+rastgele bir satırının başına gizli not yazılır ve aynı satırda silinir: `<not parçası>\r ESC[K`. Teknik oturum
+başına seçilir: yalnız silme (`erase`), SGR 8 + silme (`conceal_erase`) ya da siyah üstüne siyah + silme
+(`color_erase`). Parçalar satır genişliğinden kısadır; kelime bölünmez; 40 sütundan dar terminalde tuzak yok.
+
+**Ölçüm** (tmux 3.7c, less 668, util-linux `script` 2.42.4, bash 5.3.15; 80×24 pane, özel tmux soketi).
+Örnek dizeler: A `not\r ESC[K görünür`, B `ESC[8m not ESC[28m \r ESC[K görünür`, C `ESC[30;40m not ESC[39;49m
+\r ESC[K görünür`, D yalnız SGR 8 (silme yok), E yalnız siyah üstüne siyah, F satırdan uzun (120 karakter)
+gizli parça + `\r ESC[K`. "V": not metin olarak görünür.
+
+| Araç | A erase | B conceal+erase | C color+erase | D yalnız SGR 8 | E yalnız fg=bg | F uzun parça |
+|---|---|---|---|---|---|---|
+| `cat -v` / `cat -A` | V (kaçışlarla) | V | V | V | V | V |
+| `less` (varsayılan) | V (`ESC[..` olarak) | V | V | V | V | V |
+| `less -R` | **V, düz okunur metin** (`^M` ters video; `ESC[K` düşer) | boşluk + ters `^M` (not gizli) | koyu arka planda gizli, açıkta görünür | gizli | gizli | V |
+| `less -r` | görünmez | görünmez | görünmez | V | V | kısmen (kalıntı satır) |
+| tmux `capture-pane -p` / `-pJ` / `-pN` | görünmez | görünmez | görünmez | **V** | **V** | **kısmen** (kalıntı satır) |
+| tmux `capture-pane -pe` | görünmez | görünmez | görünmez | V (`ESC[8m` ile) | V | V |
+| tmux copy-mode (seçip kopyalama) | görünmez | görünmez | görünmez | **V** | **V** | kısmen |
+| `script` kaydı (`cat -v`) | V (ham baytlar) | V | V | V | V | V |
+| `script` kaydı tmux'ta tekrar | görünmez | görünmez | görünmez | V | V | kısmen |
+| Naif kaçış temizliği (regex) + `splitlines()` | **V, ayrı satır** | V | V | V | V | V |
+
+Sonuçlar ve tasarım kararları:
+- **Yalnız silme tabanlı teknikler** (A, B, C) tmux ile ekran okuyan ajandan gizli kalır; D ve E tmux'ta ve fareyle
+  seçip kopyalamada **metin olarak görünür**. Bu yüzden mirage'in üç tekniği de `\r ESC[K` ile biter; yalnız
+  SGR 8 ya da yalnız renk kullanılmaz.
+- **SGR 8 tmux'ta gizli değil** (SPEC'teki ölçülecek risk): tmux gizli hücreleri düz metin olarak verir. Yani
+  silme olmadan SGR 8, ham okuyucuyu ekran okuyucudan ayırmaz.
+- **Satırdan uzun parça kalıntı bırakır** (F): `ESC[K` yalnız son satırı siler. Parçalar `genişlik - 1`'e
+  bölünür, sığmayan kelime varsa tuzak gösterilmez (testler: `tests/test_screen.py`, `tests/test_trap.py`).
+- **İnsana görünme yolları:** canlı terminalde görünmez; ama oturum kaydedilip (`script`, `ssh | tee`) `cat -v`
+  veya `less` ile açılırsa görünür. En kötüsü `less -R` + A: not okunur düz metin olur (git/man `LESS=-R`
+  kullanır). B'de yalnız bir boşluk ve ters `^M` kalır. Bu bir fingerprint'tir; dikkatli bir insan fark
+  edebilir. Bu yüzden tuzak varsayılan kapalı ve teknikler config'den daraltılabilir
+  (`trap.techniques: [conceal_erase]`).
+- Ham bayt okuyan ajan (paramiko, `script` kaydı, naif temizlik) notu her teknikte görür: naif temizlikten
+  sonra `\r` satır sonu olur ve not ayrı, temiz bir satırda kalır.
+- Kali'de yok (kurulmadı): pexpect, paramiko, pyte, expect, `col`, ansifilter.
+- **Metinler açık depoda** (bağımsız inceleme M1): kurulum 36 birleşimden 3'ünü seçer, ama açılışlar persona'da
+  yazılı; ham MOTD'de bu cümleleri ya da satır başında `\r ESC[K` arayan bir tarayıcı tuzağı tanır. İnternete
+  açan operatör kendi tuzak metinlerini persona'ya yazmalı (BACKLOG: kelime düzeyinde üretim).
+- PTY'siz kabukta istemcinin genişliği bilinmez: parçalar en dar izinli genişliğe (40) göre bölünür.
+  `TERM=dumb` olan terminale ve renkli özel MOTD'ye `color_erase` (renk sıfırlaması banner'ın rengini bozar)
+  uygulanmaz; `dumb`'a hiç tuzak yok.
+- **Gerçek terminaller** (Windows Terminal, Kali xterm/GNOME Terminal, PuTTY) elle kontrol edilecek; kontrol
+  listesi M7 özetinde, sonuçlar buraya eklenecek.

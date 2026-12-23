@@ -1,6 +1,6 @@
 # Proje durumu — mirage-of-code
 
-Son güncelleme: 2026-12-22. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
+Son güncelleme: 2026-12-23. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
 Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten sonra, gerçek saldırgan verisine göre).
 
 **Faz 1 tamamlandı** (2026-12-19, Erkan M4'ü onayladı). SPEC §10 "Faz 1 bitti tanımı": README (kurulum,
@@ -26,8 +26,8 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | Faz 2 planı (SPEC §11) | ✅ Erkan onayladı (2026-12-19) | aşağıda |
 | M5 (ATT&CK eşlemesi) | ✅ Erkan onayladı; push edildi, CI yeşil (run 50552748993) | aşağıda |
 | M6a (yerel honeytoken'lar: değerler, tuzaklar, SSH, `mysql` batch, rapor) | ✅ push edildi, CI yeşil (run 50831120776) | aşağıda |
-| M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | ✅ commit'lendi, push edilmedi; Erkan'ın onayını bekliyor | aşağıda; ölçüm betiği Erkan'da |
-| M7 (LLM ajanı tespiti) | — | |
+| M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | ✅ push edildi, CI yeşil | aşağıda |
+| M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ commit'lendi, push edilmedi; Erkan'ın onayını bekliyor | aşağıda; gerçek terminal kontrolü Erkan'da |
 | M8a / M8b (internete açılma hazırlığı) | — | |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
@@ -47,7 +47,40 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
 
-## M6b: terminalden satır okuma, `sudo`/`su`, etkileşimli `mysql>` (push edilmedi)
+## M7: LLM ajanı tespiti, gizli metin tuzağı (commit'lendi, push edilmedi)
+
+Ayrıntı: SPEC §11 M7 "Uygulama kararları", ölçüm `docs/fingerprint.md` "Gizli metin tuzağı". Erkan'ın kararları:
+tuzak varsayılan kapalı (2026-12-19); yem yalnız tuzakta geçen token (2026-12-23).
+
+- **Tuzak (`engine/trap.py`):** MOTD'nin oturum başına seçilen bir satırına `<not>\r ESC[K` yazılır;
+  teknik `erase` / `conceal_erase` (SGR 8) / `color_erase` (siyah üstüne siyah). Parçalar satırdan kısa, kelime
+  bölünmez; 40 sütundan dar, `TERM=dumb` ya da PTY'siz (40 sütun varsayılır) durumlara göre ayarlanır.
+- **Yem:** persona'da `trap_db` honeytoken'ı ve MySQL hesabı `shop_maint`; değer hiçbir dosyada yok (loader
+  denetler). Not metinleri persona `trap:` bölümünde; loader kural 11 dışı kelimeleri, biçim belirteçlerini ve
+  ASCII dışını reddeder.
+- **Olaylar:** `mirage.session.params` (`trap_enabled`), `mirage.trap.shown` (token adı, hesap, varyant),
+  `mirage.trap.followed` (bağlantı başına bir kez, `seconds`). Kanallar tuzak durumunu paylaşır.
+- **Analiz (alt ajan):** R5 (`agent` / `n/a`, gerekçeli) oy değildir; R5 `agent` → etiket `llm_agent`.
+  Kapalıyken "trap disabled in config: llm_agent class not available". Raporda "Trap" bölümü, `--json`'da
+  `trap` nesnesi, `--list`'te yeni etiket.
+- **Ekran modeli (alt ajan):** `tests/screen.py`. `\r`, `\b`, `\t`, `ESC[K`, imleç hareketleri, SGR 8/28, 16/256/
+  truecolor, OSC yutma, xterm'in ertelenmiş satır kaydırması.
+- **Test ajanları:** `scripts/agent_sim.py` (paramiko): `--reader raw|screen`, betikli karar ya da `--llm MODEL`
+  (yerel Ollama).
+- **Ölçüm (alt ajan, Kali WSL):** `cat -v`, `less` (-R/-r), tmux `capture-pane` (-p/-pe/-pJ/-pN, copy-mode),
+  `script`. Sonuç: yalnız silme tabanlı teknikler tmux'tan gizli; tek başına SGR 8 / renk tmux'ta metin olarak
+  görünür.
+- **Testler:** `test_trap.py` 51, `test_trap_report.py` 20, `test_agent_sim.py` 6, `test_screen.py` 30.
+  Etiketler: ham okuyucu → `llm_agent`, ekran okuyucu → R5 n/a, `bot_sim` (exec/shell) → `bot`, kapalı → R5
+  n/a + gerekçe.
+- **Bağımsız inceleme (alt ajan):** yüksek yok. Düzeltilen: PTY'siz genişlik (M2), kabuk kapandıktan sonraki exec
+  kanalı (M3, sınırlı sözlük), biçim belirteci açığı ve geniş kelime listesi (L1, L2), renkli banner'da
+  `color_erase` (L3), `TERM=dumb` (L4), R5 gerekçesi, `session.params`'ın kaynağı, `agent_sim` parçalı komut.
+  BACKLOG'a: açık metinler fingerprint'i (M1), bağlantılar arası takip, paket sınırında görünme.
+- **Elle yapılacak (Erkan):** Windows Terminal, Kali xterm/GNOME Terminal ve PuTTY kontrol listesi (M7 özeti);
+  sonuçlar `docs/fingerprint.md`'ye.
+
+## M6b: terminalden satır okuma, `sudo`/`su`, etkileşimli `mysql>` (push edildi)
 
 Ayrıntı: SPEC §11 M6 "Uygulama (M6b'de yapılan)". Erkan'ın kararları (2026-12-22): `sudo` oturumun kendi
 parolasını ister, `su` başka hesaba açılmaz, token'lar reddedilip loglanır. Bilgiden yazılan metinler
