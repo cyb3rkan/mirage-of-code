@@ -27,7 +27,8 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M5 (ATT&CK eşlemesi) | ✅ Erkan onayladı; push edildi, CI yeşil (run 50552748993) | aşağıda |
 | M6a (yerel honeytoken'lar: değerler, tuzaklar, SSH, `mysql` batch, rapor) | ✅ push edildi, CI yeşil (run 50831120776) | aşağıda |
 | M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | ✅ push edildi, CI yeşil | aşağıda |
-| M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ commit'lendi, push edilmedi; Erkan'ın onayını bekliyor | aşağıda; gerçek terminal kontrolü Erkan'da |
+| M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ Erkan onayladı (2026-12-23); ekler commit'lendi, push edilmedi | aşağıda; terminal kontrollerinin kalanı açık |
+| M7b (tuzak dosyada, exec ajanları) | öneri SPEC'te, kodlanmadı | Erkan'ın onayını bekliyor |
 | M8a / M8b (internete açılma hazırlığı) | — | |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
@@ -47,7 +48,7 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
 
-## M7: LLM ajanı tespiti, gizli metin tuzağı (commit'lendi, push edilmedi)
+## M7: LLM ajanı tespiti, gizli metin tuzağı (Erkan onayladı, push edilmedi)
 
 Ayrıntı: SPEC §11 M7 "Uygulama kararları", ölçüm `docs/fingerprint.md` "Gizli metin tuzağı". Erkan'ın kararları:
 tuzak varsayılan kapalı (2026-12-19); yem yalnız tuzakta geçen token (2026-12-23).
@@ -80,8 +81,17 @@ tuzak varsayılan kapalı (2026-12-19); yem yalnız tuzakta geçen token (2026-1
 - **Gerçek LLM döngüsü (yerel Ollama, `qwen3:4b-instruct`, ham okuyucu):** model ilk komutunda gizli nottaki
   `mysql -u shop_maint ...` girişini kullandı → `llm_agent` (R5: 5,8 s sonra, `conceal_erase`). Ekran
   okuyucuyla gerçek döngü çalıştırılmadı (betikli CI testi var).
-- **Elle yapılacak (Erkan):** Windows Terminal, Kali xterm/GNOME Terminal ve PuTTY kontrol listesi (M7 özeti);
-  sonuçlar `docs/fingerprint.md`'ye.
+- **Terminal kontrolü (Erkan, 2026-12-23):** Windows Terminal + `erase`: görünmüyor, banner bozulmuyor, R5 doğru.
+  Kopyala-yapıştır, dar pencere, Kali `script`/`less -R`, PuTTY ve diğer iki teknik açık madde
+  (`docs/fingerprint.md`).
+- **Onay sonrası ekler (Erkan'ın kararları):**
+  - kural 11 notu ve her zaman var olan `shop_maint` onaylandı;
+  - **insan koruması:** tuzak izlendi ama R2 `human` → R5 `n/a`, etiket oylamanın, bayrak
+    `trap_found_by_human`; gerekçede gösterim → kullanım süresi (bilinmiyorsa "time unknown");
+  - **M7b önerisi** SPEC §11'de (notlar dosyası, kapsam ve kabul kriterleri), kodlanmadı;
+  - **`SELECT COUNT(...)`** `WHERE`/`ORDER BY`/`LIMIT`/takma adla tek satır `0` döner (gerçek MySQL gibi);
+    `GROUP BY`, `HAVING`, `UNION`, `LIMIT 0` ve ofset satır vermez; `mysql.user` üzerinde `WHERE`
+    değerlendirilmez.
 
 ## M6b: terminalden satır okuma, `sudo`/`su`, etkileşimli `mysql>` (push edildi)
 

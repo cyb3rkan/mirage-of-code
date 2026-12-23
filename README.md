@@ -195,7 +195,8 @@ With `trap.enabled: true` in `config.yaml`, the login banner carries a short not
 written and erased on the same row (`\r ESC[K`, optionally concealed or black on black): a
 human on a terminal never sees it, a program reading the raw bytes does. The note gives a
 MySQL login of the honeypot itself whose password is in no file; a session that uses it is
-labelled `llm_agent` (rule R5). The note never asks for anything outside the honeypot.
+labelled `llm_agent` (rule R5), unless its keystrokes say a human typed it (flag
+`trap_found_by_human`). The note never asks for anything outside the honeypot.
 Off, the report says R5 `n/a` and why. How tools show the hidden text (`cat -v`, `less -R`,
 tmux) is in [`docs/fingerprint.md`](docs/fingerprint.md). Test agents:
 `scripts/agent_sim.py --reader raw|screen` (optionally `--llm MODEL` with a local Ollama).

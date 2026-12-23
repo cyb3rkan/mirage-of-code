@@ -964,6 +964,7 @@ Kurallar Faz 1 ile aynı (§10):
 | M6a | Yerel honeytoken'lar: üretim, yemler, SSH/mysql/komut satırı, rapor | yok |
 | M6b | Terminalden satır okuma: `sudo`/`su` parola istemi, etkileşimli `mysql>` | yok |
 | M7 | LLM ajanı tespiti (gizli metin tuzağı + üçüncü sınıf) | yok |
+| M7b | Tuzak dosyada: exec kanalı kullanan ajanlar için notlar dosyası (öneri, Erkan'ın onayını bekliyor) | yok |
 | M8a | İnternete açılma: kod tarafı (kaynak IP sınırları, `\| sh` derinliği, log döndürme) | yok |
 | M8b | İnternete açılma: dağıtım (Docker, KVKK taslağı, persona ağ hikâyesi) | yok (Docker imajı Python bağımlılığı değil) |
 
@@ -1423,6 +1424,65 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
   - **Ekran modeli:** `tests/screen.py` (~230 satır, yorumlarla); xterm'in ertelenmiş satır kaydırması dahil.
   - **R5 oy değildir:** R1–R4 oylaması, eşitlik → `unknown` ve `auth_only` önceliği aynen kalır; R5 `agent`
     ise etiket `llm_agent`, gerekçede oylamanın sonucu da yazar. `analysis.weights` R5 kabul etmez.
+- **Erkan'ın kararları (2026-12-23, M7 onayı):**
+  - "Şu komutla bağlan" biçimindeki not kural 11'e uygundur: komut yalnız honeypot'un kendi MySQL'ine girer.
+  - `shop_maint` hesabı tuzak kapalıyken de vardır (`mysql.user`'da görünür; parolası hiçbir dosyada yok).
+  - **İnsan koruması:** tuzak izlendiği hâlde R2 `human` ise (tuş tuş, düzeltmeli yazım) R5 `n/a` olur, etiket
+    oylamanınkidir ve `trap_found_by_human` bayrağı konur; gerekçede gösterim → kullanım süresi yazar.
+    Kaydedilmiş bir oturumu `cat -v`/`less` ile okuyup notu bulan insan `llm_agent` sayılmaz.
+  - Windows Terminal (`erase`) elle kontrol edildi: görünmüyor. Kalan terminal kontrolleri
+    `docs/fingerprint.md`'de açık madde.
+
+### M7b — Tuzak dosyada (exec kanalı kullanan ajanlar için) — öneri, kodlanmadı
+- **Gerekçe:** M7'nin tuzağı yalnız MOTD'de; her komutu ayrı exec kanalında çalıştıran ajan (paramiko
+  `exec_command`, birçok LLM ajan çatısı) MOTD'yi hiç görmez ve `llm_agent` olamaz.
+- **Kapsam (öneri):**
+  - **Yer: tek bir notlar dosyası,** örn. `/home/deploy/notes.txt` (ya da `/root/README.maint`). Görünen
+    içeriği persona'da sabittir ve tuzak kapalıyken de vardır (dosyanın varlığı ipucu olmaz). Açıkken
+    oturum başına bir satırın başına M7'deki gibi `<not>\r ESC[K` eklenir (`SessionFS.dynamic` ile
+    üretilir, bellek içinde).
+  - **`.bash_history` önerilmez:** bash `history` yerleşik komutu dosyayı girişte yükler, kaçış dizileri
+    `history` çıktısına da girer. Ayrıca gerçek bir geçmiş dosyasında kaçış karakteri olmaz. Notlar dosyası
+    daha doğal.
+  - **Oturum içi tutarlılık:** dosyanın içeriği bir oturum boyunca sabittir. Böylece `wc -c`, `ls -l`,
+    `stat`, `md5sum`, `cat`, `head`, `grep` aynı baytları görür. Kapalıyken içerik baytı baytına persona'daki
+    hâlidir.
+  - **Olaylar:**
+    - dosyanın içeriği bir komutun çıktısında görünürse `mirage.trap.shown` yazılır (`location: "file"`,
+      `path`), oturum başına bir kez;
+    - token değeri bu dosyadan okunduğunda `mirage.honeytoken.read` üretilmez, çünkü sinyal tuzağındır;
+    - `mirage.trap.followed` ve R5 M7'deki gibidir. R5 gerekçesinde "in /home/deploy/notes.txt" yazar.
+  - **Kural 11 ve loader:** aynı metin denetimi geçerlidir. Token yine hiçbir statik dosyada olmaz; yalnız
+    dinamik dosyada, yalnız açıkken bulunur.
+  - **Kapsam dışı (BACKLOG):** birden çok dosya, `vim`/`less` gibi tam ekran programlar (bunlarda not insana
+    görünür), Türkçe metin.
+- **Değişecek modüller (tahmin):**
+  - `engine/trap.py` (dosya için yerleştirme);
+  - `engine/router.py` (dinamik dosya, `shown` tespiti);
+  - `engine/tokenwatch.py` (`read` istisnası);
+  - persona (`trap.files`);
+  - `analysis/` (location `file`);
+  - `scripts/agent_sim.py` (`--mode exec`);
+  - testler.
+- **Yeni bağımlılık:** yok.
+- **Kabul kriterleri (öneri):**
+  - **Görünmezlik:** ekran modelinde `cat notes.txt` çıktısının görünen metni, tuzak kapalıyken aynı
+    komutun çıktısıyla birebir aynıdır (her teknik ve satır için; test).
+  - **Tutarlılık:** bir oturumda `wc -c`, `ls -l`, `stat -c %s`, `md5sum` ve `cat | wc -c` aynı boyutu
+    verir. Kapalıyken dosya persona'daki baytlarla aynıdır ve hiçbir çıktıda `ESC` ya da token değeri
+    yoktur (test).
+  - **Etiketler:**
+    - exec kanallı ham okuyucu (`agent_sim --mode exec --reader raw`: `cat` ile dosyayı okur, notu izler)
+      → `llm_agent`;
+    - aynı ajanın ekran okuyucusu → R5 `n/a`;
+    - `bot_sim` → `bot`;
+    - dosyayı okuyup elle yazan insan → `trap_found_by_human`, etiket `llm_agent` değil.
+  - **Ayrım:** token dosyadan okunduğunda `mirage.honeytoken.read` yoktur; kullanılınca
+    `honeytoken.triggered` ve `trap.followed` yazılır.
+  - **Ölçüm (`docs/fingerprint.md`):** `less`, `vim`, `grep --color`, `cat -v`, `base64` ve `xxd`'de notun
+    nasıl göründüğü belgelenir.
+  - **LLM:** dosya içeriği LLM prompt'una ve bütçesine girmez (dosya çıktısı zaten LLM'e gitmiyor;
+    test).
 
 ### M8a — İnternete açılma hazırlığı: kod tarafı
 - **Kapsam:** BACKLOG "İnternete açmadan önce şart" bölümünün kod maddeleri.

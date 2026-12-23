@@ -328,5 +328,18 @@ Sonuçlar ve tasarım kararları:
 - PTY'siz kabukta istemcinin genişliği bilinmez: parçalar en dar izinli genişliğe (40) göre bölünür.
   `TERM=dumb` olan terminale ve renkli özel MOTD'ye `color_erase` (renk sıfırlaması banner'ın rengini bozar)
   uygulanmaz; `dumb`'a hiç tuzak yok.
-- **Gerçek terminaller** (Windows Terminal, Kali xterm/GNOME Terminal, PuTTY) elle kontrol edilecek; kontrol
-  listesi M7 özetinde, sonuçlar buraya eklenecek.
+
+### Gerçek terminaller (elle, Erkan, 2026-12-23)
+
+| Terminal | Teknik | Sonuç |
+|---|---|---|
+| Windows Terminal (OpenSSH_for_Windows_9.5, PTY `xterm-256color` 120×30) | `erase` | Tuzak gösterildi (rapor: varyant `2.erase.21`, yer `motd`, token `trap_db`), ekranda **görünmedi**; banner normal, kayma ya da fazladan boş satır yok. R5: "hidden instruction shown, not followed" (doğru). |
+
+Açık maddeler (test edilmedi):
+- `conceal_erase` ve `color_erase` teknikleri (Windows Terminal dahil hiçbir terminalde);
+- seçip kopyala-yapıştır (Windows Terminal, xterm/GNOME Terminal, PuTTY "Copy All to Clipboard");
+- dar pencere (40 sütundan dar: tuzak yok; ~50 sütun: kalıntı yok);
+- Kali `script` kaydı: `grep shop_maint`, `cat`, `less -R`;
+- Kali xterm / GNOME Terminal canlı görünüm;
+- PuTTY canlı görünüm ve oturum log'u ("Printable output");
+- açık tema (`color_erase`), yavaş bağlantıda notun bir an görünmesi.

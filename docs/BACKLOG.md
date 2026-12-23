@@ -211,18 +211,13 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
   - gizli/yıldızlı okumada Ctrl+W yok.
 
 ## LLM ajanı tuzağı (M7'den kalanlar)
-- **Notlar dosyası yeri:** tuzak bugün yalnız MOTD'de. Exec kanalı kullanan ajanlar (MOTD görmez) için `cat` ile
-  okunan bir README/notlar dosyası ikinci yer olabilir: oturum başına dinamik içerik (`SessionFS.dynamic`),
-  `wc -c`/`ls -l` boyutu tutarlı, `grep`/`head` gibi araçlarla da gizli kalması ve kapalıyken dosyanın aynı
-  kalması gerekir. Gerçek ajan verisi exec ağırlıklıysa yapılır.
-- **Ekranı yeniden boyutlandırma:** genişlik MOTD anında bilinen değerdir; PTY'siz kabukta 80 varsayılır.
-  Sonradan daraltılan bir pencerede kalıntı yok (satır zaten silindi), ama 80'den dar PTY'siz bir istemcide
-  parçalar satırı aşabilir.
+- **Notlar dosyası yeri:** SPEC §11 M7b'ye taşındı (öneri, Erkan'ın kararı 2026-12-23).
+- **Ekranı yeniden boyutlandırma:** genişlik MOTD anında bilinen değerdir; PTY'siz kabukta 40 varsayılır
+  (inceleme M2). Sonradan daraltılan bir pencerede kalıntı yok (satır zaten silindi); 40'tan dar PTY'siz bir
+  istemcide parçalar satırı aşabilir.
 - **`less -R` sızıntısı:** kaydedilen oturum `less -R` ile açılırsa `erase` tekniği notu düz metin gösterir
   (`docs/fingerprint.md`). Gerçek veride insanlar tuzağı fark ediyorsa varsayılan teknikler `conceal_erase`
   ile sınırlanabilir.
-- **`mysql>` `SELECT COUNT(*) … WHERE …`** (M7 Ollama denemesinde görüldü): sahte tablolarda "Empty set"
-  döner; gerçek MySQL bir satır `0` verir. M6 MySQL modülünün gerçekçilik açığı.
 - **Erişilebilirlik ekran okuyucuları** (NVDA, Orca) ve terminal kayıt araçları (asciinema) ölçülmedi.
 - **Kelime düzeyinde metin üretimi / operatörün kendi metinleri** (inceleme M1): bugün açılış × gövde × kapanış
   metinleri açık depoda; daha geniş bir havuzdan kurulum başına üretim ya da `config.yaml`'dan metin.
@@ -233,8 +228,10 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
   pakete düşerse not bir an görünebilir. Gerçek terminal kontrolünde gözlenirse tek yazımda gönderim garanti
   edilir ya da `conceal_erase` varsayılan olur.
 - **Tuzak metinleri Türkçe/başka dil, persona'ya göre değişen hesap adı:** bugün tek persona, İngilizce metin.
-- **Gösterim → kullanım süresi eşiği:** R5 süreye bakmaz (her takip `agent`); gerçek veride insanların notu
-  `script` kaydından okuyup kullanması görülürse alt sınır (ör. ajan hızı) eklenebilir.
+- **Gösterim → kullanım süresi eşiği:** R5 süreye bakmaz; elle yazılan girişi R2 ayırır
+  (`trap_found_by_human`, Erkan'ın kararı 2026-12-23). PTY'siz (exec) kullanımda R2 `n/a`'dır: orada süre
+  ya da satır bazlı yazım ölçüsü gerekirse gerçek veriye göre eklenir. Koruma bugün oturum düzeyinde R2'ye
+  bakar, giriş satırının kendi tuşlarına değil (parola `mysql -p` isteminde yazılırsa tuşlar loglanmaz).
 - **Oturumlar arası bağ:** aynı tuzak token'ının başka bir bağlantıda (ör. başka IP'den) kullanılması bugün yalnız
   honeytoken olayıdır; kampanya bağlantısı raporda gösterilmiyor.
 
