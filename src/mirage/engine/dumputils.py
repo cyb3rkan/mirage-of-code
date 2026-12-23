@@ -23,6 +23,7 @@ from mirage.engine.vfs import FSError, SessionFS, lookup_operand, normalize
 from mirage.models import EventId
 
 MAX_DEVICE_BYTES = 1 << 16  # read from /dev/zero or /dev/urandom with a count
+ROW_COST = 128  # of MAX_LINE_BYTES per row, also one collapsed into ``*``
 MAX_ROW = 4096  # bytes per output row (od -w)
 DECODED_LOG_CHARS = 1024
 _NUMBER = re.compile(r"(0[xX][0-9a-fA-F]{1,15}|[0-9]{1,18})([bKkM]?)")
@@ -41,6 +42,7 @@ def read_bytes(state: ShellState, operand: str, limit: int | None = None) -> byt
             return b""
         if limit is None or limit > MAX_DEVICE_BYTES:
             raise Unhandled  # never ends
+        spend(state, limit)
         if path == "/dev/zero":
             return bytes(limit)
         if path in ("/dev/urandom", "/dev/random"):
@@ -275,7 +277,7 @@ def _od_widths(formats: list[tuple[str, bool]]) -> dict[str, list[int]]:
     return result
 
 
-def _od_rows(opts: _Od, data: bytes, base: int, finished: bool) -> Iterator[str]:
+def _od_rows(state: ShellState, opts: _Od, data: bytes, base: int, finished: bool) -> Iterator[str]:
     digits, kind = _RADIX[opts.radix]
     widths = _od_widths(opts.formats)
 
@@ -285,6 +287,7 @@ def _od_rows(opts: _Od, data: bytes, base: int, finished: bool) -> Iterator[str]
     previous: bytes | None = None
     starred = False
     for start in range(0, len(data), opts.width):
+        spend(state, ROW_COST)
         end = min(start + opts.width, len(data))
         row = data[start:end]
         if row == previous and not opts.duplicates and end - start == opts.width:
@@ -326,12 +329,12 @@ def od(state: ShellState, argv: list[str], out: Out) -> int:
             )
         except FSError as exc:
             errors.append(f"od: {operand}: {exc.message}\n")
-    out.err("".join(errors))
     if opts.skip > len(data):
-        if not errors:
-            out.err("od: tried to skip past end of input\n")
+        out.err("".join(errors) or "od: tried to skip past end of input\n")
         return 1
-    out.out(_capped(_od_rows(opts, data[opts.skip :], opts.skip, not errors)))
+    text = _capped(_od_rows(state, opts, data[opts.skip :], opts.skip, not errors))
+    out.err("".join(errors))
+    out.out(text)
     return 1 if errors else 0
 
 
@@ -417,7 +420,13 @@ def _painted(row: bytes, text: Callable[[int], str]) -> str:
 
 
 def _xxd_rows(
-    data: bytes, base: int, flags: set[str], cols: int, group: int, color: bool
+    state: ShellState,
+    data: bytes,
+    base: int,
+    flags: set[str],
+    cols: int,
+    group: int,
+    color: bool,
 ) -> Iterator[tuple[bool, str]]:
     """(all zero, text) of each row."""
     digits = 8 if "b" in flags else 2
@@ -431,6 +440,7 @@ def _xxd_rows(
 
     full = cols * digits + (cols - 1) // group
     for start in range(0, len(data), cols):
+        spend(state, ROW_COST)
         row = data[start : start + cols]
         groups = [row[i : i + group] for i in range(0, len(row), group)]
         pad = full - len(row) * digits - (len(groups) - 1)
@@ -595,7 +605,8 @@ def _xxd_text(
     base = offset + (_strtol(values["o"]) if "o" in values else 0)
     if base < 0:
         raise Unhandled
-    rows = _xxd_rows(data, base, flags, cols, group if 0 < group < cols else cols, color)
+    group = group if 0 < group < cols else cols
+    rows = _xxd_rows(state, data, base, flags, cols, group, color)
     return _capped(_autoskip(rows) if "a" in flags else (text for _, text in rows))
 
 

@@ -97,3 +97,20 @@ async def test_output_and_work_are_bounded(engine, name):
     with pytest.raises(Unhandled):
         for _ in range(100):
             getattr(dumputils, name)(state, argv, Out())
+
+
+@pytest.mark.parametrize(("name", "argv"), [("xxd", ["-a", "-c", "1"]), ("od", ["-tx1", "-w1"])])
+async def test_collapsed_rows_are_work_too(engine, name, argv):
+    state = shell(engine).state
+    state.fs.write_file("/tmp/zero", bytes(900_000), uid=1000, gids={1000}, append=False)
+    out = Out()
+    with pytest.raises(Unhandled):  # a few characters of output, 900,000 rows
+        getattr(dumputils, name)(state, [*argv, "/tmp/zero"], out)
+    assert out.chunks == []
+
+
+async def test_device_bytes_are_work_too(engine):
+    state = shell(engine).state
+    dumputils.read_bytes(state, "/dev/urandom", 65_536)
+    dumputils.read_bytes(state, "/dev/zero", 65_536)
+    assert state.bytes_worked == 131_072
