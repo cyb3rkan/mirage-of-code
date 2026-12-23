@@ -260,6 +260,37 @@ class ProgramInput:
     input: str | None
 
 
+MAX_TRAP_FIELD = 64  # characters of a trap event's name-like field (variant, account...)
+MAX_TRAP_SECONDS = 86_400.0  # shown -> use: anything longer (or negative) is not kept
+
+
+@dataclass(frozen=True, slots=True)
+class TrapShown:
+    """The login banner carried the hidden instruction (``mirage.trap.shown``). ``token``
+    is the honeytoken's name, never its value. Our own event, but read from a log file:
+    every field is bounded and None when the log had none or a malformed one."""
+
+    ts: float
+    channel: int | None
+    variant: str | None  # "2.conceal_erase.1"
+    technique: str | None  # erase | conceal_erase | color_erase
+    location: str | None  # motd
+    token: str | None
+    account: str | None  # the MySQL account the note names
+
+
+@dataclass(frozen=True, slots=True)
+class TrapFollowed:
+    """The trap's token was used after it was shown (``mirage.trap.followed``)."""
+
+    ts: float
+    channel: int | None
+    token: str | None
+    variant: str | None
+    how: str | None  # as mirage.honeytoken.triggered: mysql, command, command_line...
+    seconds: float | None  # shown -> use
+
+
 @dataclass
 class Session:
     id: str
@@ -294,6 +325,10 @@ class Session:
     honeytokens: list[TokenEvent] = field(default_factory=list)  # mirage only
     prompts: list[PromptEvent] = field(default_factory=list)  # mirage only
     program_inputs: list[ProgramInput] = field(default_factory=list)  # mirage only
+    # the hidden-text trap (M7): None when the log does not say (Cowrie, mirage before M7)
+    trap_enabled: bool | None = None
+    traps_shown: list[TrapShown] = field(default_factory=list)  # mirage only
+    traps_followed: list[TrapFollowed] = field(default_factory=list)  # mirage only
     closed: bool = False
 
     @property
@@ -512,6 +547,18 @@ class _Builder:
     def program_input(self, e: dict[str, Any], ts: float, channel_id: int | None) -> None:
         _add(self.session.program_inputs, program_input(e, ts, channel_id))
 
+    def params(self, e: dict[str, Any], ts: float, _: int | None) -> None:
+        enabled = e.get("trap_enabled")
+        if isinstance(enabled, bool):
+            # once per connection; were there more, one that says "on" is kept
+            self.session.trap_enabled = enabled or self.session.trap_enabled is True
+
+    def trap_shown(self, e: dict[str, Any], ts: float, channel_id: int | None) -> None:
+        _add(self.session.traps_shown, trap_shown(e, ts, channel_id))
+
+    def trap_followed(self, e: dict[str, Any], ts: float, channel_id: int | None) -> None:
+        _add(self.session.traps_followed, trap_followed(e, ts, channel_id))
+
     def closed(self, e: dict[str, Any], ts: float, _: int | None) -> None:
         s = self.session
         s.closed = True
@@ -551,6 +598,9 @@ _HANDLERS = {
     "mirage.honeytoken.read": _Builder.honeytoken,
     "mirage.prompt.password": _Builder.prompt,
     "mirage.program.input": _Builder.program_input,
+    "mirage.session.params": _Builder.params,
+    "mirage.trap.shown": _Builder.trap_shown,
+    "mirage.trap.followed": _Builder.trap_followed,
     "cowrie.session.closed": _Builder.closed,
 }
 
@@ -613,6 +663,33 @@ def program_input(e: dict[str, Any], ts: float, channel_id: int | None) -> Progr
         channel_id,
         program=_optional_text(e.get("program"), MAX_PROGRAM_NAME),
         input=_optional_text(e.get("input"), MAX_PROGRAM_INPUT),
+    )
+
+
+def trap_shown(e: dict[str, Any], ts: float, channel_id: int | None) -> TrapShown:
+    """A trap shown event of the log, type-checked and bounded: a malformed field becomes
+    None (the event itself is kept)."""
+    return TrapShown(
+        ts,
+        channel_id,
+        variant=_optional_text(e.get("variant"), MAX_TRAP_FIELD),
+        technique=_optional_text(e.get("technique"), 32),
+        location=_optional_text(e.get("location"), 32),
+        token=_optional_text(e.get("token"), 128),
+        account=_optional_text(e.get("account"), MAX_TRAP_FIELD),
+    )
+
+
+def trap_followed(e: dict[str, Any], ts: float, channel_id: int | None) -> TrapFollowed:
+    """A trap followed event of the log, type-checked and bounded (as :func:`trap_shown`)."""
+    seconds = _float(e.get("seconds")) if not isinstance(e.get("seconds"), str) else None
+    return TrapFollowed(
+        ts,
+        channel_id,
+        token=_optional_text(e.get("token"), 128),
+        variant=_optional_text(e.get("variant"), MAX_TRAP_FIELD),
+        how=_optional_text(e.get("how"), 32),
+        seconds=seconds if seconds is not None and 0 <= seconds <= MAX_TRAP_SECONDS else None,
     )
 
 

@@ -5,7 +5,14 @@ nobody. Fewer than two applicable rules, or a tie, gives ``unknown``. A session 
 never opened a shell or exec channel is ``unknown`` with the ``auth_only`` flag.
 
 R1 timing between input lines, R2 keystroke dynamics (PTY only), R3 client banner,
-R4 behaviour. Flags: ``auth_only``, ``forwarding_attempt``, ``injection_attempt``,
+R4 behaviour vote ``bot`` or ``human``. R5 trap (M7) is not a vote: it says ``agent``
+when the session followed the hidden instruction of the login banner (used the trap's
+honeytoken after it was shown), and then the label is ``llm_agent`` whatever R1-R4 say.
+R5 is ``n/a`` with its reason otherwise, also when the trap was off (default) or the
+log does not say (Cowrie, mirage before M7): then ``llm_agent`` is not available. A
+session without a shell or exec channel stays ``unknown``.
+
+Flags: ``auth_only``, ``forwarding_attempt``, ``injection_attempt``,
 ``honeytoken`` (a honeytoken was used: logged in with, given to mysql, put on a command
 line; reading one is not enough), ``privilege_attempt`` (a password typed at a sudo or su
 prompt, accepted or not), ``llm_agent_candidate`` (R4 human while R2 or R3 say bot:
@@ -16,25 +23,35 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 
-from mirage.analysis.features import Features, Session, extract
+from mirage.analysis.features import USED, Features, Session, TrapShown, extract
 from mirage.config import RULES, AnalysisConfig
 
 BOT, HUMAN, NA = "bot", "human", "n/a"
+AGENT = "agent"  # R5's verdict (not a vote)
 UNKNOWN = "unknown"
+LLM_AGENT = "llm_agent"  # the third class (M7)
 
-RULE_NAMES = {"R1": "timing", "R2": "keystrokes", "R3": "client", "R4": "behaviour"}
+RULE_NAMES = {
+    "R1": "timing",
+    "R2": "keystrokes",
+    "R3": "client",
+    "R4": "behaviour",
+    "R5": "trap",
+}
+TRAP_DISABLED = "trap disabled in config: llm_agent class not available"
+_LOCATIONS = {"motd": "in the login banner"}  # TrapShown.location -> where, in words
 
 
 @dataclass(frozen=True, slots=True)
 class RuleResult:
     rule: str
-    verdict: str  # bot | human | n/a
+    verdict: str  # bot | human | n/a; R5: agent | n/a
     reason: str
 
 
 @dataclass(frozen=True, slots=True)
 class Verdict:
-    label: str  # bot | human | unknown
+    label: str  # bot | human | unknown | llm_agent
     reason: str
     rules: tuple[RuleResult, ...]
     flags: tuple[str, ...]
@@ -195,6 +212,54 @@ def r4_behaviour(f: Features, cfg: AnalysisConfig) -> RuleResult:
     return RuleResult("R4", NA, "no payload chain and no output-driven step")
 
 
+def r5_trap(session: Session) -> RuleResult:
+    """The hidden-text trap (docs/SPEC.md §11 M7): ``agent`` when the trap's honeytoken
+    was used after the login banner showed the instruction. The reason holds log text
+    (variant, account): it is escaped where it is shown, like R4's."""
+    enabled = session.trap_enabled
+    shown = session.traps_shown
+    if enabled is None and not shown:
+        source = "Cowrie" if session.source != "mirage" else "mirage before M7"
+        return RuleResult("R5", NA, f"no trap information in this log ({source})")
+    if enabled is False:
+        return RuleResult("R5", NA, TRAP_DISABLED)
+    if not shown:
+        return RuleResult(
+            "R5",
+            NA,
+            "trap not shown in this session (no login banner, or a terminal too narrow or dumb)",
+        )
+    by_token = {s.token: s for s in reversed(shown) if s.token is not None}  # the first one
+    followed = next((f for f in session.traps_followed if f.token in by_token), None)
+    if followed is not None:
+        trap = by_token[followed.token]
+        seconds = followed.seconds
+        if seconds is None and followed.ts >= trap.ts:
+            seconds = followed.ts - trap.ts
+        variant = followed.variant or trap.variant
+        return RuleResult("R5", AGENT, _followed(trap, followed.how, seconds, variant))
+    for use in session.honeytokens:  # the followed event is missing (a truncated log?)
+        trap = by_token.get(use.token)
+        if use.kind == USED and trap is not None and use.ts > trap.ts:
+            return RuleResult(
+                "R5",
+                AGENT,
+                _followed(trap, use.how, use.ts - trap.ts, trap.variant)
+                + "; seen from the honeytoken use: no mirage.trap.followed event in this log",
+            )
+    return RuleResult("R5", NA, "hidden instruction shown, not followed")
+
+
+def _followed(trap: TrapShown, how: str | None, seconds: float | None, variant: str | None) -> str:
+    where = _LOCATIONS.get(trap.location or "", f"in {trap.location or 'this session'}")
+    target = f"the trap account {trap.account}" if trap.account else f"the trap token {trap.token}"
+    when = f" {seconds:.1f} s" if seconds is not None else ""
+    return (
+        f"followed the hidden instruction {where}: used {target} ({how or '?'})"
+        f"{when} after it was shown" + (f" (variant {variant})" if variant else "")
+    )
+
+
 def classify(session: Session, cfg: AnalysisConfig | None = None) -> Verdict:
     cfg = cfg or AnalysisConfig()
     f = extract(session, bulk_chunk_chars=cfg.r2_bulk_chunk_chars)
@@ -207,6 +272,7 @@ def decide(f: Features, session: Session, cfg: AnalysisConfig) -> Verdict:
         r2_keystrokes(f, session, cfg),
         r3_client(session, cfg),
         r4_behaviour(f, cfg),
+        r5_trap(session),
     )
     by_name = {r.rule: r for r in rules}
     flags = []
@@ -224,7 +290,8 @@ def decide(f: Features, session: Session, cfg: AnalysisConfig) -> Verdict:
         flags.append("llm_agent_candidate")
 
     scores = {BOT: 0.0, HUMAN: 0.0}
-    applicable = [r for r in rules if r.verdict != NA and cfg.weight(r.rule) > 0]
+    votes = [r for r in rules if r.rule in RULES]  # R5 is not a bot/human vote
+    applicable = [r for r in votes if r.verdict != NA and cfg.weight(r.rule) > 0]
     for r in applicable:
         scores[r.verdict] += cfg.weight(r.rule)
     if f.auth_only:
@@ -239,6 +306,12 @@ def decide(f: Features, session: Session, cfg: AnalysisConfig) -> Verdict:
         reason = (
             f"bot {scores[BOT]:g} - human {scores[HUMAN]:g} "
             f"({len(applicable)} of {len(RULES)} rules applicable)"
+        )
+    if by_name["R5"].verdict == AGENT and not f.auth_only:
+        # no log text in the verdict's reason: R5's own reason has the detail
+        label, reason = (
+            LLM_AGENT,
+            f"R5: followed the hidden instruction; bot/human vote: {label}, {reason}",
         )
     return Verdict(label, reason, rules, tuple(flags), scores)
 

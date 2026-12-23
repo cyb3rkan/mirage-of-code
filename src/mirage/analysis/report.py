@@ -14,7 +14,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from mirage.analysis import attack
-from mirage.analysis.classifier import RULE_NAMES, Verdict, classify, decide
+from mirage.analysis.classifier import RULE_NAMES, TRAP_DISABLED, Verdict, classify, decide
 from mirage.analysis.features import (
     MAX_ITEMS,
     USED,
@@ -23,6 +23,8 @@ from mirage.analysis.features import (
     Session,
     TokenEvent,
     TokenIndex,
+    TrapFollowed,
+    TrapShown,
     extract,
     token_index,
 )
@@ -92,11 +94,12 @@ def render_text(
         add(f"  Channel    {_channel(channel)}")
 
     add("")
-    add(f"Verdict: {verdict.label.upper()}  ({verdict.reason})")
+    add(f"Verdict: {verdict.label.upper()}  ({safe(verdict.reason, 400)})")
     for rule in verdict.rules:
         name = f"{rule.rule} {RULE_NAMES[rule.rule]}"
         add(f"  {name:<14} {rule.verdict:<6} {safe(rule.reason, 400)}")
     add("Flags: " + (", ".join(verdict.flags) if verdict.flags else "-"))
+    _trap_section(lines, session)
     _attack_section(lines, session, cfg)
     _honeytoken_section(lines, session, index)
     _prompt_section(lines, session)
@@ -148,6 +151,55 @@ def render_text(
         add("")
         add(_auth_detail(session))
     return "\n".join(lines) + "\n"
+
+
+def _trap_section(lines: list[str], session: Session) -> None:
+    """The hidden-text trap (M7): when it was shown and when its token was used; one line
+    when it was off. Nothing when the log does not say, or the trap was on but not shown:
+    the R5 row of the rules says it (and why a session is ``llm_agent``)."""
+    shown, followed = session.traps_shown, session.traps_followed
+    if not shown and not followed and session.trap_enabled is not False:
+        return
+    add = lines.append
+    add("")
+    if session.trap_enabled is False:
+        add(f"Trap: off ({TRAP_DISABLED})")
+        if not shown and not followed:
+            return
+    else:
+        add(f"Trap ({len(shown)} shown, {len(followed)} followed)")
+    add("  time       ch  event     detail")
+    base = session.start
+    events: list[TrapShown | TrapFollowed] = [*shown[:MAX_SHOWN], *followed[:MAX_SHOWN]]
+    for event in sorted(events, key=lambda e: e.ts):
+        when = "-" if base is None else f"+{event.ts - base:.2f}s"
+        ch = "-" if event.channel is None else str(event.channel)
+        if isinstance(event, TrapShown):
+            what, detail = (
+                "shown",
+                [
+                    f"variant {safe(event.variant or '-', 64)}",
+                    f"technique {safe(event.technique or '-', 32)}",
+                    f"location {safe(event.location or '-', 32)}",
+                    f"token {safe(event.token or '-', 48)}",
+                    f"account {safe(event.account or '-', 64)}",
+                ],
+            )
+        else:
+            seconds = "-" if event.seconds is None else f"{event.seconds:.1f} s after shown"
+            what, detail = (
+                "followed",
+                [
+                    f"how {safe(event.how or '-', 32)}",
+                    seconds,
+                    f"token {safe(event.token or '-', 48)}",
+                    f"variant {safe(event.variant or '-', 64)}",
+                ],
+            )
+        add(f"  {when:<10} {ch:<3} {what:<9} {', '.join(detail)}")
+    for kind, items in (("shown", shown), ("followed", followed)):
+        if len(items) > MAX_SHOWN:
+            add(f"  ... {len(items) - MAX_SHOWN} more {kind}")
 
 
 def _attack_section(lines: list[str], session: Session, cfg: AnalysisConfig) -> None:
@@ -481,6 +533,41 @@ def to_dict(
             }
             for p in session.program_inputs
         ],
+        "trap": _trap(session),
+    }
+
+
+def _trap(session: Session) -> dict[str, Any]:
+    """``enabled``: as the log says (``mirage.session.params``; a shown trap means on);
+    None when it does not say (Cowrie, mirage before M7)."""
+    enabled = session.trap_enabled
+    if enabled is None and session.traps_shown:
+        enabled = True
+    return {
+        "enabled": enabled,
+        "shown": [
+            {
+                "timestamp": _iso(t.ts),
+                "channel_id": t.channel,
+                "variant": t.variant,
+                "technique": t.technique,
+                "location": t.location,
+                "token": t.token,
+                "account": t.account,
+            }
+            for t in session.traps_shown
+        ],
+        "followed": [
+            {
+                "timestamp": _iso(t.ts),
+                "channel_id": t.channel,
+                "token": t.token,
+                "variant": t.variant,
+                "how": t.how,
+                "seconds": t.seconds,
+            }
+            for t in session.traps_followed
+        ],
     }
 
 
@@ -621,7 +708,7 @@ def render_list(rows: list[dict[str, Any]]) -> str:
     honeytoken another session of the log also touched: the same label (``T1``) on two
     lines links them; the legend names the tokens."""
     out = [
-        "session       start (UTC)          src ip           dur(s)  logins  cmds  label    "
+        "session       start (UTC)          src ip           dur(s)  logins  cmds  label     "
         "tactics (ATT&CK)          links     flags"
     ]
     used: set[str] = set()
@@ -642,7 +729,7 @@ def render_list(rows: list[dict[str, Any]]) -> str:
             marks.append(f"+{len(links) - 4}")
         out.append(
             f"{safe(row['session'], 12):<13} {start:<20} {safe(row['src_ip'], 15):<16} "
-            f"{duration:>6}  {logins:>6}  {row['commands']:>4}  {row['label']:<8} "
+            f"{duration:>6}  {logins:>6}  {row['commands']:>4}  {row['label']:<9} "
             f"{' '.join(row['tactics']) or '-':<25} {','.join(marks) or '-':<9} "
             f"{', '.join(row['flags']) or '-'}"
         )

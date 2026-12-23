@@ -508,7 +508,8 @@ def test_report_escapes_attacker_text():
 def test_json_report_is_terminal_safe_and_complete():
     data = to_dict(session_of(bot_events()))
     assert data["classification"]["label"] == "bot"
-    assert [r["verdict"] for r in data["classification"]["rules"]] == ["bot", "n/a", "bot", "bot"]
+    verdicts = [r["verdict"] for r in data["classification"]["rules"]]
+    assert verdicts == ["bot", "n/a", "bot", "bot", "n/a"]  # R5: no trap information
     out = dumps(to_dict(session_of(ansi_events())))
     assert "\x1b" not in out and "\\u001b[31mred" in out
 
