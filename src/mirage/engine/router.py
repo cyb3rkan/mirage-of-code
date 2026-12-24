@@ -94,7 +94,7 @@ from mirage.persona import facts
 from mirage.persona.loader import Persona, TrapFacts, User
 
 FIRST_DYNAMIC_UID = 1001
-_WORD_BREAKS = re.compile(r"[\s;&|(){}]+")
+MAX_MODEL_ARGS = 256  # arguments compared with the files that hold LLM text
 MAX_MODEL_FILES = 256  # paths remembered as holding LLM text, per session
 _DECLARERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 MAX_TRAP_CONNECTIONS = 4096  # trap states kept (one per SSH connection, M7)
@@ -640,8 +640,9 @@ class EngineShell:
             self._pending_start = state.line_no if state.mode == "login" else 1
         self._pending.append(raw)
         source = "\n".join(self._pending)
+        expanded: set[str] = set()
         try:
-            items = parse(source, state.aliases if state.interactive else None)
+            items = parse(source, state.aliases if state.interactive else None, expanded)
         except Incomplete:
             return False
         except ShellSyntaxError as exc:
@@ -654,8 +655,7 @@ class EngineShell:
         self._remember(source)
         if items:
             self._ps0(out)
-        used = _WORD_BREAKS.split(source) if state.model_aliases else ()
-        with self._script_origin(any(w in state.model_aliases for w in used)):
+        with self._script_origin(not expanded.isdisjoint(state.model_aliases)):
             await self._execute(items, out, self._pending_start)
         return bool(items)
 
@@ -1144,12 +1144,10 @@ class EngineShell:
         state = self.state
         if not state.model_files:
             return False
-        names = {name_of(path) for path in state.model_files}
-        return any(
-            name_of(arg) in names and self._real_path(arg) in state.model_files
-            for arg in args
-            if arg
-        )
+        named = [arg for arg in args if arg]
+        if len(named) > MAX_MODEL_ARGS:  # too many to look up: when in doubt, the LLM's
+            return True
+        return any(self._real_path(arg) in state.model_files for arg in named)
 
     def _real_path(self, arg: str) -> str:
         path = normalize(arg, self.state.cwd)
@@ -1348,14 +1346,14 @@ class EngineShell:
         s = self.state
         saved = (s.cwd, dict(s.env), dict(s.variables), dict(s.aliases), s.shell_name, s.dialect,
                  s.command_string, s.line_no, s.depth, s.stdout_tty, s.umask,
-                 s.script_depth, s.forks, set(s.model_vars))  # fmt: skip
+                 s.script_depth, s.forks, set(s.model_vars), set(s.model_aliases))  # fmt: skip
         s.forks += 1
         try:
             yield
         finally:
             (s.cwd, s.env, s.variables, s.aliases, s.shell_name, s.dialect,
              s.command_string, s.line_no, s.depth, s.stdout_tty, s.umask,
-             s.script_depth, s.forks, s.model_vars) = saved  # fmt: skip
+             s.script_depth, s.forks, s.model_vars, s.model_aliases) = saved  # fmt: skip
 
     # --- builtins that need the executor ----------------------------------------------------
 

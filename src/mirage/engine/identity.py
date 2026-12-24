@@ -27,6 +27,7 @@ class Frame:
     variables: dict[str, str]
     model_vars: set[str]
     aliases: dict[str, str]
+    model_aliases: set[str]
     top_shell: str
     umask: int
     search_as: tuple[int, set[int]] | None
@@ -60,6 +61,7 @@ def push(
             variables=dict(state.variables),
             model_vars=set(state.model_vars),
             aliases=dict(state.aliases),
+            model_aliases=set(state.model_aliases),
             top_shell=state.top_shell,
             umask=state.umask,
             search_as=state.fs.search_as,
@@ -86,7 +88,7 @@ def pop(state: ShellState) -> str:
     state.user, state.gids = frame.user, frame.gids
     state.cwd, state.env = frame.cwd, frame.env
     state.variables, state.aliases = frame.variables, frame.aliases
-    state.model_vars = frame.model_vars
+    state.model_vars, state.model_aliases = frame.model_vars, frame.model_aliases
     state.top_shell = frame.top_shell
     state.shell_name = frame.top_shell
     state.umask = frame.umask

@@ -98,6 +98,7 @@ class _Parser:
         self.pos = 0
         self.aliases = aliases
         self.alias_count = 0
+        self.expanded: set[str] = set()  # the aliases that were used
         self.depth = 0  # open ( / { groups
 
     # --- token helpers --------------------------------------------------------------
@@ -236,6 +237,7 @@ class _Parser:
         if name is None or name not in self.aliases or self.alias_count >= MAX_ALIAS_EXPANSIONS:
             return
         self.alias_count += 1
+        self.expanded.add(name)
         assert isinstance(token, Word)  # noqa: S101 - keyword() checked it
         replacement = [
             Word(t.parts, token.start, token.end)
@@ -308,9 +310,16 @@ class _Parser:
         return cmd
 
 
-def parse(text: str, aliases: dict[str, str] | None = None) -> list[AndOr]:
-    """Parse ``text`` (may contain newlines). Raises Incomplete / ShellSyntaxError."""
+def parse(
+    text: str, aliases: dict[str, str] | None = None, expanded: set[str] | None = None
+) -> list[AndOr]:
+    """Parse ``text`` (may contain newlines). Raises Incomplete / ShellSyntaxError.
+    The names of the aliases it used are added to ``expanded``."""
     tokens = tokenize(text)
     if tokens and isinstance(tokens[-1], Op) and tokens[-1].text in ("|", "&&", "||", "|&"):
         raise Incomplete()
-    return _Parser(text, tokens, aliases or {}).script()
+    parser = _Parser(text, tokens, aliases or {})
+    items = parser.script()
+    if expanded is not None:
+        expanded |= parser.expanded
+    return items

@@ -372,6 +372,9 @@ async def test_names_of_refused_variables_are_not_kept(persona):
     [
         ["X=$(apt moo)", "sudo -i", "X=1", "exit", 'eval "$X"'],
         ['alias q="$(apt moo)"', "q"],
+        ['alias q="$(apt moo)"', "alias p=q", "p"],
+        ['alias q="$(apt moo)"', "(alias q=id)", "q"],
+        ['alias q="$(apt moo)"', "sudo -i", "alias q=id", "exit", "q"],
     ],
 )
 async def test_the_mark_survives_nested_shells_and_aliases(persona, lines):
