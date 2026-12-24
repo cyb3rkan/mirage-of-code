@@ -1517,6 +1517,31 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     bölüyordu.
   - `agent_sim` seçeneğinin adı `--channel exec` (`--mode` yerine).
 
+### M7c — Bağlantılar arası R5 (Erkan'ın isteği, 2026-12-24)
+- **Gerekçe:** her komut için yeniden bağlanan ajan notu A bağlantısında okuyup B'de kullanır; R5 yalnız tek bağlantıya bakıyordu.
+- **Varyantlar ayırt edici değildi:** `not.teknik.satır` yalnız metni ve gizleme biçimini değiştiriyordu, parola bütün kurulumda
+  aynıydı. Artık **her bağlantının notunda kendine özgü parola** var; banner ve dosya aynı parolayı gösterir.
+- **Parola (`honeytokens.py`):** 8 bayt rastgele + 10 bayt MAC (anahtarlı BLAKE2b), base64url: 24 karakter, diğer
+  `db_password`'larla aynı biçim. Anahtar ayrı bir token'dır (`trap.key`: `trap_note_key`), hiçbir yerde gösterilmez.
+  `trap_db`'nin kendisi anahtar olamaz: M7c'den önceki notlar onu gösteriyordu. Eski değerle giriş artık reddedilir ama
+  `honeytoken.triggered` olarak loglanır.
+  Hiçbir şey saklanmaz: yeniden başlatmadan sonra da tanınır, saldırgan geçerli parola uyduramaz.
+- **Sabit boyut (M7b) korunur:** uzunluk ve kelime sayısı parolanın değerine değil uzunluğuna bağlı (test: 20 bağlantı, tek boyut).
+- **Olaylar:** `mirage.trap.shown`, `mirage.trap.followed` ve tuzak token'ının `mirage.honeytoken.triggered` olayı `note` taşır
+  (parolanın sha256'sının ilk 16 hanesi; parola değil). Başka bağlantının notu kullanılınca `followed`'da `seconds` ve
+  `variant` null'dur; ikisini analiz A'nın olaylarından bulur. Bağlantı başına en çok 16 `followed`.
+- **R5:** bağ yalnız `note` ile kurulur. B (kullanan) ve A (okuyan) aynı aktördür: ikisi de `agent`, gerekçede öteki oturum ve
+  süre yazar. Aynı notu gören ya da kullanan oturumlardan **birinde** R2 `human` ise hepsi `trap_found_by_human` olur
+  (istisna: notu gördüğü oturumda kendisi kullanan program `agent` kalır). A log'da yoksa (silinmişse) B yine `agent`.
+- **IP yalnız not düşülür** ("same/different source address"), asla bağlamaz: NAT arkasındaki iki saldırganın notları farklıdır.
+- **Rapor:** `links` sütununda `N1` hem A hem B satırında; ortak token adı (`trap_db`) artık oturumları birbirine bağlamaz.
+- **`agent_sim --reconnect`:** her komut yeni SSH bağlantısında. Kabul: `llm_agent` (test, gerçek SSH ile).
+- **Kalan fingerprint:** notu iki bağlantıda okuyan biri farklı parolalar görür ve ikisi de çalışır.
+- **Tuzak sonradan kapatılırsa:** eski notların parolası yine kabul edilir ve `note` ile loglanır; o oturumda R5 kapalı (`n/a`)
+  kalır, notu gösteren oturum `agent` olabilir.
+- **Sınırlar:** satırın ilk 1024 karakteri + argümanların 1024 karakteri, SSH girişinde 256 + 256 karakter aranır.
+- **M7c öncesi loglar:** `note` yok; R5 eskisi gibi tek oturum içinde çalışır.
+
 ### M8a — İnternete açılma hazırlığı: kod tarafı
 - **Planlarken değerlendir (Erkan, 2026-12-23):** kaynak IP başına tutulacak durum, R5'i bağlantılar arası çalıştırıp her
   komutta yeniden bağlanan ajanı da yakalayabilir (BACKLOG "LLM ajanı tuzağı").
@@ -1566,7 +1591,7 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     `.gz`. Yazma ve döndürme tek kilitte; yeniden adlandırma başarısızsa aynı dosyaya yazmaya devam edilir.
   - **Saklama:** otomatik silme yok. `mirage logs prune` ve `mirage logs pseudonymize` (varsayılan yaş 90 gün, `--dry-run`)
     yalnız döndürülmüş dosyalara dokunur. Takma ad geri döndürülebilir: sırrı bilen IPv4 uzayını deneyebilir (anonim değil).
-  - **Bağlantılar arası R5:** bu durumla yapılabilir ama sınıflandırıcıyı da değiştirir; öneri BACKLOG'da.
+  - **Bağlantılar arası R5:** ayrı iş olarak yapıldı (M7c).
 
 ### M8b — İnternete açılma hazırlığı: dağıtım
 - **Kapsam:**

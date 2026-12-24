@@ -88,6 +88,14 @@ uv run python scripts/bot_sim.py --password <password> --mode shell
 uv run pytest -n auto                      # tests (no SSH client, no Ollama needed)
 ```
 
+`logs pseudonymize` replaces an attacker address with `ip-<16 hex digits>`, an HMAC-SHA256 of
+the address keyed with `data/pseudonym_secret` (made on first use, gitignored, 0600 on POSIX;
+`logging.pseudonym_secret` in `config.yaml`). The same address keeps the same pseudonym as long
+as the key is the same. If the key is lost or replaced, files already changed keep their old
+pseudonyms, new ones differ, and the two can no longer be matched; a damaged key file is an
+error, never silently replaced. Whoever has the key can recover the addresses by trying them
+all, so keep it out of shared logs (deleting it makes the pseudonyms final).
+
 ## Example report
 
 This report comes from a `bot_sim.py --mode exec` session. Addresses and the password were
@@ -201,13 +209,17 @@ human on a terminal never sees it, a program reading the raw bytes does. The not
 MySQL login of the honeypot itself whose password is in no file; a session that uses it is
 labelled `llm_agent` (rule R5), unless its keystrokes say a human typed it (flag
 `trap_found_by_human`). The note never asks for anything outside the honeypot.
+Every connection gets a password of its own, so an agent that reconnects for each command is
+found too: the report links the session that read the note to the one that used it, and labels
+both. The source address is only mentioned, never used to link (NAT).
 Programs that run every command in its own exec channel never see the banner, so
 `/home/deploy/notes.txt` carries a note too (`mirage.trap.shown`, location `file`). The file
 is there with the trap off as well, without the note; with it on, its size, mtime and `file`
 answer are the same in every session (its contents, and so its `md5sum`, are not).
 Off, the report says R5 `n/a` and why. How tools show the hidden text (`cat -v`, `less -R`,
 tmux) is in [`docs/fingerprint.md`](docs/fingerprint.md). Test agents:
-`scripts/agent_sim.py --reader raw|screen --channel shell|exec` (optionally `--llm MODEL` with a local Ollama).
+`scripts/agent_sim.py --reader raw|screen --channel shell|exec` (`--reconnect`: a new
+connection for every command; optionally `--llm MODEL` with a local Ollama).
 
 ## Architecture
 

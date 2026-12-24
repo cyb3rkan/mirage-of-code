@@ -30,6 +30,7 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ Erkan onayladı (2026-12-23); push edildi, CI kırmızı (run 51389458193, Ubuntu): dosya sırasına bağlı test, düzeltildi | aşağıda; terminal kontrollerinin kalanı açık |
 | M7b (tuzak dosyada, exec ajanları) | ✅ Erkan onayladı (2026-12-23); push edildi, CI yeşil (`cb39d50`, run 51436044214) | aşağıda |
 | M8a (internete açılma: kod tarafı) | commit'lendi, push edilmedi; Erkan'ın incelemesi bekleniyor | aşağıda |
+| M7c (bağlantılar arası R5) | commit'lendi, push edilmedi; Erkan'ın incelemesi bekleniyor | aşağıda |
 | M8b (internete açılma: dağıtım) | — | |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
@@ -49,6 +50,20 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
 
+## M7c: bağlantılar arası R5 (push edilmedi)
+
+Ayrıntı: SPEC §11 M7c.
+
+- **Bağ:** her bağlantının notunda kendine özgü parola (rastgele + MAC, saklanmaz). Log'da parolanın kimliği (`note`) yazar;
+  A'nın notu B'de kullanılırsa ikisi de `llm_agent`. IP bağlamaz, yalnız gerekçede not düşülür.
+- **Yeni token:** `trap_note_key` (MAC anahtarı), ilk `mirage serve`'de `data/honeytokens.json`'a kendiliğinden eklenir.
+- **Rapor:** gerekçe "trap shown in session A, followed in session B, N s later"; `links` sütununda `N1`.
+- **`agent_sim --reconnect`:** her komut yeni bağlantıda; ham okuyucu `llm_agent`, ekran okuyucu değil (test).
+- **Alt ajanlar:** analiz tarafını biri yazdı, incelemeyi kodu yazmamış başka biri yaptı.
+- **Bağımsız inceleme:** 2 orta, 6 düşük; hepsi düzeltildi. Orta: eski kurulumda anahtar, daha önce gösterilmiş paroladan
+  türüyordu; insan koruması aynı notu kullanan üçüncü oturuma ulaşmıyordu.
+- **Kalan:** aynı ajanın notla ilgisi olmayan bağlantıları (`id`, `ls`) `bot` kalır (BACKLOG).
+
 ## M8a: internete açılma hazırlığı, kod tarafı (push edilmedi)
 
 Ayrıntı: SPEC §11 M8a "Uygulama kararları".
@@ -64,8 +79,7 @@ Ayrıntı: SPEC §11 M8a "Uygulama kararları".
 - **İkinci inceleme (yalnız düzeltmeler) + otomatik tarama:** hepsi düzeltildi. Başlıcaları: IPv6'lı saldırganın uzun parolası
   `logs pseudonymize`'ı kilitliyordu (karesel regex); LLM metniyle karıştırılan URL/yük rapordan düşebiliyordu (artık yalnız
   işaretlenir); sınırsız değişken adı kümesi; işaretin `export`, `sudo -i`, alias ve `/var/run` yolunda kaybolması.
-- **Kalan (BACKLOG):** saklamanın zamanlanması (M8b), kodlanmış adreslerin takma adı, çok adresli saldırgan, bağlantılar arası
-  R5 önerisi (Erkan'ın kararı).
+- **Kalan (BACKLOG):** saklamanın zamanlanması (M8b), kodlanmış adreslerin takma adı, çok adresli saldırgan.
 
 ## M7b: tuzak dosyada, exec kanalı ajanları (Erkan onayladı, push edildi)
 

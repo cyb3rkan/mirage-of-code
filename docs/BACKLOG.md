@@ -228,15 +228,11 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **Erişilebilirlik ekran okuyucuları** (NVDA, Orca) ve terminal kayıt araçları (asciinema) ölçülmedi.
 - **Kelime düzeyinde metin üretimi / operatörün kendi metinleri** (inceleme M1): bugün açılış × gövde × kapanış
   metinleri açık depoda; daha geniş bir havuzdan kurulum başına üretim ya da `config.yaml`'dan metin.
-- **Bağlantılar arası R5: öneri (M8a'da değerlendirildi, Erkan'ın kararı bekleniyor).** Yapılabilir, ama M8a'ya alınmadı: olay
-  alanları, R5, R2 insan koruması ve rapor da değişir. Öneri ayrı küçük bir iş:
-  1. `TrapSeen` bağlantı yerine kaynak adrese bağlanır (`SourceTable`, 24 saat). `followed` olayı `shown_session` taşır.
-  2. Ek kazanç: yeniden bağlanan aynı `notes.txt`'yi görür; bugün `md5sum` her bağlantıda değişiyor (parmak izi).
-  3. R5, not başka oturumda gösterildiyse bunu gerekçede yazar.
-  NAT riski düşük: token yalnız gizli notta var, kullanan onu okumuş ya da okuyandan almıştır.
-- **Bağlantılar arası takip** (inceleme M3; exec ajanlarını hedefleyen M7b'den sonra daha önemli): her komut için yeniden bağlanan ajan, tuzağı bir oturumda görüp
-  token'ı başka oturumda kullanırsa `llm_agent` olmaz. Analizde aynı kaynak IP'nin önceki `trap.shown`'una
-  bağlanabilir (honeytoken dizini oturumları zaten bağlıyor) ya da oturum başına türetilmiş parola.
+- **Bağlantılar arası takip: M7c ile kapandı** (SPEC §11 M7c). Kalanlar:
+  - notu okumayan ve kullanmayan bağlantılar (yalnız `id` çalıştıran) bağlanmaz: elde yalnız IP var, NAT'ta yanıltır;
+  - notu ekranda tanınmayan biçimde okuyan (`xxd`, `base64 notes.txt`) bağlantıda `trap.shown` yazılmaz; kullanan
+    bağlantı yine `llm_agent` olur ama raporda okuyan bağlantının adı çıkmaz;
+  - `notes.txt`'nin `md5sum`'ı her bağlantıda değişir (M7b'den beri), artık not içindeki parola da değişir.
 - **Paket sınırında görünme** (inceleme L4): `erase` metni önce yazar sonra siler; yavaş bağlantıda iki ayrı
   pakete düşerse not bir an görünebilir. Gerçek terminal kontrolünde gözlenirse tek yazımda gönderim garanti
   edilir ya da `conceal_erase` varsayılan olur.
