@@ -1,0 +1,37 @@
+# Optional: Ollama next to the honeypot (docs/deploy.md, "LLM").
+#   docker compose -f docker-compose.yml -f docker-compose.llm.yml up -d
+# The two share an internal network without a way out: the model has to be in the volume
+# before. In deploy/config.yaml: llm.base_url: http://ollama:11434
+services:
+  honeypot:
+    networks: [front, llm]
+    depends_on: [ollama]
+
+  ollama:
+    image: "ollama/ollama:${OLLAMA_VERSION:?set OLLAMA_VERSION to a fixed release}"
+    networks: [llm]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    read_only: true
+    tmpfs: ["/tmp"]
+    volumes: ["ollama:/root/.ollama"]
+    dns: ["192.0.2.1"]
+    pids_limit: 256
+    # not measured: enough for a 3B model; more memory for a larger one
+    mem_limit: 6g
+    memswap_limit: 6g
+    cpus: 2.0
+    restart: unless-stopped
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+
+networks:
+  llm:
+    internal: true
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: mirage-llm
+
+volumes:
+  ollama:

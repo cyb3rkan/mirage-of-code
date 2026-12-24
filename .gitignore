@@ -29,3 +29,6 @@ data/pseudonym_secret
 
 # Agent instruction copies for other tools (CLAUDE.md is the source)
 AGENTS.md
+
+# The container's configuration (deploy/config.docker.example.yaml is committed)
+deploy/config.yaml

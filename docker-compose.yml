@@ -1,0 +1,47 @@
+# The honeypot container (docs/deploy.md). Example for one Linux host; it publishes on
+# loopback only until MIRAGE_PUBLISH says otherwise.
+#
+# Outgoing traffic is NOT blocked by this file: load deploy/nftables/mirage-egress.nft
+# first and run deploy/check.sh. The bridge names below are the ones it filters.
+name: mirage
+
+services:
+  honeypot:
+    build: .
+    image: mirage-of-code:local
+    user: "10001:10001"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:size=16m,mode=1777,noexec,nosuid,nodev
+      - /run/mirage:size=64k,uid=10001,gid=10001,mode=0700,noexec,nosuid,nodev
+    volumes:
+      - ./deploy/config.yaml:/etc/mirage/config.yaml:ro
+      - data:/data
+    ports:
+      # Default: this computer only. On the server: MIRAGE_PUBLISH=0.0.0.0:22 (port 22 of the
+      # host becomes 2222 of the container; the host's own sshd has to be moved before).
+      # IPv4 only: over IPv6 Docker's proxy would hide the attacker's address.
+      - "${MIRAGE_PUBLISH:-127.0.0.1:2222}:2222"
+    networks: [front]
+    # Docker's resolver answers in the container and asks these servers: none (TEST-NET-1).
+    dns: ["192.0.2.1"]
+    pids_limit: 128
+    mem_limit: 1g
+    memswap_limit: 1g
+    cpus: 1.0
+    restart: unless-stopped
+    stop_grace_period: 20s
+    logging:
+      driver: json-file
+      options: {max-size: 10m, max-file: "3"}
+
+networks:
+  front:
+    enable_ipv6: false
+    driver_opts:
+      com.docker.network.bridge.name: mirage0
+
+volumes:
+  data:

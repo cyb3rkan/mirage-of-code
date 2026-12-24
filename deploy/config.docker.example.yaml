@@ -1,0 +1,33 @@
+# Configuration for the container. Copy to deploy/config.yaml (git-ignored) and edit; the
+# container's user (10001) must be able to read it. Every option: config.example.yaml.
+server:
+  host: 0.0.0.0                # inside the container; docker-compose.yml decides what is open
+  allow_non_loopback: true
+  port: 2222
+  host_key_dir: /data/host_keys
+  heartbeat_file: /run/mirage/heartbeat
+  # Keep it true on the internet. It refuses to start until persona.provider is selected.
+  strict_fingerprint: true
+
+auth:
+  policy: list
+  credentials:
+    - {username: root, password: "123456"}
+    - {username: admin, password: admin}
+
+persona:
+  name: web-prod-02
+  directory: /app/data/personas
+  provider_directory: /app/data/providers
+  provider: null               # not selected (docs/deploy.md)
+
+llm:
+  model: null                  # see "LLM" in docs/deploy.md
+
+logging:
+  event_log: /data/logs/mirage.json
+  retention_days: 90
+  pseudonym_secret: /data/pseudonym_secret
+
+honeytokens:
+  file: /data/honeytokens.json

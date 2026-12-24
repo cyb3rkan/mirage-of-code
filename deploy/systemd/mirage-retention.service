@@ -1,0 +1,11 @@
+[Unit]
+Description=mirage honeypot: delete, then pseudonymize old event logs
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=oneshot
+# Rotated logs only. Ages: docs/privacy.md (90 days: logging.retention_days). Deleting comes
+# first: a damaged file fails pseudonymize, and systemd runs nothing after a failed line.
+ExecStart=/usr/bin/docker exec mirage-honeypot-1 mirage logs prune --older-than 365 --config /etc/mirage/config.yaml
+ExecStart=/usr/bin/docker exec mirage-honeypot-1 mirage logs pseudonymize --config /etc/mirage/config.yaml

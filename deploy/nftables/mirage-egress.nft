@@ -1,0 +1,50 @@
+#!/usr/sbin/nft -f
+# The honeypot's containers answer connections and never open one: not to the internet, not
+# to a DNS server, not to this host (docs/deploy.md). The operator reaches the honeypot with
+# `docker exec`, which is no network traffic; the host's own traffic is not touched.
+#
+# Load before Docker starts (deploy/systemd/mirage-egress.service) and check with
+# deploy/check.sh. A drop here is final whatever Docker's own rules accept. Loading it again
+# replaces it. NEVER `flush ruleset` (as /etc/nftables.conf does by default) on a running
+# host: that removes this table and Docker's.
+
+table inet mirage_egress
+delete table inet mirage_egress
+
+table inet mirage_egress {
+    # the bridges of docker-compose.yml and docker-compose.llm.yml
+    set bridges {
+        type ifname
+        elements = { "mirage0", "mirage-llm" }
+    }
+
+    counter dropped { }
+
+    # traceroute to port 22 would end one hop later than to the host's other ports
+    chain prerouting {
+        type filter hook prerouting priority mangle; policy accept;
+        iifname != @bridges tcp dport 22 ip ttl 1 ip ttl set 2
+    }
+
+    chain forward {
+        type filter hook forward priority filter - 10; policy accept;
+        # honeypot <-> Ollama, inside their own network (seen here with br_netfilter only)
+        iifname "mirage-llm" oifname "mirage-llm" accept
+        # one hop more than the host's other ports would show the container (measured: 63)
+        iifname "mirage0" ip ttl set 64
+        iifname @bridges jump replies_only
+    }
+
+    # to this host: its services, Docker's gateway address
+    chain input {
+        type filter hook input priority filter - 10; policy accept;
+        iifname @bridges jump replies_only
+    }
+
+    chain replies_only {
+        ct state established ct direction reply accept
+        ct state related icmp type { destination-unreachable, time-exceeded, parameter-problem } accept
+        limit rate 6/minute log prefix "mirage-egress drop: "
+        counter name dropped drop
+    }
+}

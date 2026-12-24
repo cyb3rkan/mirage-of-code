@@ -1,0 +1,14 @@
+# Only what the image needs: an unlisted file (config.yaml, logs, host keys, honeytokens)
+# never reaches the build.
+*
+!pyproject.toml
+!uv.lock
+!README.md
+!LICENSE
+!src
+!data
+data/*
+!data/personas
+!data/providers
+**/__pycache__
+**/*.pyc

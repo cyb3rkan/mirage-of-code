@@ -86,3 +86,73 @@ jobs:
 
       - name: Tests
         run: uv run pytest
+
+  # The image is built and run on the runner only; nothing is pushed anywhere.
+  container:
+    name: container (egress block)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Build the image
+        run: docker compose build
+
+      # No provider profile is selected: with strict_fingerprint that alone must stop it, and
+      # it must be the only problem (liboqs and libnettle are in the image).
+      - name: Strict mode refuses to start without a provider profile
+        run: |
+          cp deploy/config.docker.example.yaml deploy/config.yaml
+          chmod 644 deploy/config.yaml
+          status=0
+          docker compose run --rm --no-deps honeypot serve --check \
+            --config /etc/mirage/config.yaml > check.txt 2>&1 || status=$?
+          cat check.txt
+          test "$status" -eq 3
+          grep -q 'no provider profile selected' check.txt
+          ! grep -q 'algorithms not available' check.txt
+
+      - name: Start it (not strict)
+        run: |
+          sed -i 's/strict_fingerprint: true/strict_fingerprint: false/' deploy/config.yaml
+          docker compose up -d --wait --wait-timeout 90
+
+      - name: Without the nftables table the check must fail
+        run: |
+          if sudo deploy/check.sh > open.txt; then cat open.txt; exit 1; fi
+          cat open.txt
+          grep -q 'GOT OUT' open.txt
+
+      - name: With it nothing gets out
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends nftables
+          sudo install -D -m 0644 deploy/nftables/mirage-egress.nft /etc/mirage/mirage-egress.nft
+          sudo install -m 0644 deploy/systemd/*.service deploy/systemd/*.timer /etc/systemd/system/
+          sudo systemctl daemon-reload
+          sudo systemctl start mirage-egress.service
+          sudo systemctl restart mirage-egress.service # loading it twice is fine
+          sudo deploy/check.sh
+
+      - name: A flushed ruleset is back when Docker restarts
+        run: |
+          for unit in docker nftables; do
+            sudo install -D -m 0644 -t "/etc/systemd/system/$unit.service.d" \
+              "deploy/systemd/$unit.service.d/mirage-egress.conf"
+          done
+          sudo systemctl daemon-reload
+          sudo nft flush ruleset
+          sudo systemctl restart docker
+          docker compose up -d --wait --wait-timeout 90
+          sudo deploy/check.sh
+
+      - name: Retention runs in the container
+        run: sudo systemctl start mirage-retention.service
+
+      - name: It still answers, and stops cleanly
+        run: |
+          timeout 5 bash -c 'exec 3<>/dev/tcp/127.0.0.1/2222; head -c 20 <&3' | grep -q 'SSH-2.0-OpenSSH'
+          docker compose stop
+          test "$(docker inspect -f '{{.State.ExitCode}}' mirage-honeypot-1)" -eq 0

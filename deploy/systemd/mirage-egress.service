@@ -1,0 +1,18 @@
+[Unit]
+Description=Block outgoing traffic of the mirage honeypot containers
+Documentation=https://github.com/cyb3rkan/mirage-of-code/blob/main/docs/deploy.md
+# After a distribution's own ruleset (it may start with "flush ruleset"), before Docker
+After=nftables.service
+Before=docker.service
+# Covers boot, and a restart of nftables.service. A start or reload of that service, and a
+# flush by hand, are covered by the drop-ins in docker.service.d/ and nftables.service.d/
+PartOf=nftables.service
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/sbin/nft -f /etc/mirage/mirage-egress.nft
+
+[Install]
+# Docker does not start if this fails: no honeypot without the block
+RequiredBy=docker.service
