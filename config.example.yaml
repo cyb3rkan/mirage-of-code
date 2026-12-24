@@ -14,6 +14,7 @@ server:
   host_key_dir: data/host_keys
   login_timeout_seconds: 120 # OpenSSH LoginGraceTime
   strict_fingerprint: false  # true in production: refuse to start if e.g. liboqs is missing
+  heartbeat_file: null       # touched while the server runs; read by `mirage health`
 
 auth:
   # list            -> only the credentials below are accepted
@@ -36,6 +37,14 @@ auth:
 persona:
   name: web-prod-02
   directory: data/personas
+  # The network story of the VPS provider: a profile measured on one of its VMs,
+  # data/providers/<name>.yaml (copy TEMPLATE.yaml). null: not selected, the network is a
+  # development placeholder and server.strict_fingerprint refuses to start.
+  provider: null
+  provider_directory: data/providers
+  # This VM's own values, required with a provider (and only then). Quote the MAC.
+  address: null                # IPv4 address of the persona's interface
+  mac: null                    # e.g. "aa:bb:cc:dd:ee:ff", with the profile's mac_oui
 
 llm:
   base_url: http://localhost:11434   # Ollama native API

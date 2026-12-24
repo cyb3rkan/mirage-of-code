@@ -52,6 +52,9 @@ class ServerConfig(_Section):
     # Refuse to start if any persona algorithm cannot be offered (e.g. liboqs missing).
     # Off for development on Windows; turn on in production (docs/deploy.md).
     strict_fingerprint: bool = False
+    # Touched every few seconds while the server runs; `mirage health` reads its age (a
+    # container's health check: no connection, so no session in the log). None: off.
+    heartbeat_file: Path | None = None
 
     @field_validator("host")
     @classmethod
@@ -100,6 +103,32 @@ class AuthConfig(_Section):
 class PersonaConfig(_Section):
     name: str = "web-prod-02"
     directory: Path = Path("data/personas")
+    # The VPS provider's network story: the profile <provider_directory>/<provider>.yaml.
+    # None: not selected, the persona's own placeholder network is used.
+    provider: str | None = None
+    provider_directory: Path = Path("data/providers")
+    # This VM's own values (a shared profile would give every installation the same ones)
+    address: str | None = None
+    mac: str | None = None
+
+    @field_validator("provider")
+    @classmethod
+    def _safe_provider(cls, value: str | None) -> str | None:
+        # "template": TEMPLATE.yaml on a case-insensitive file system
+        if value is not None and (not _PERSONA_NAME_RE.fullmatch(value) or value == "template"):
+            raise ValueError("must be a lowercase slug (a-z, 0-9, '.', '_', '-'), not 'template'")
+        return value
+
+    @model_validator(mode="after")
+    def _own_values_with_a_provider(self) -> PersonaConfig:
+        values = {"address": self.address, "mac": self.mac}
+        if self.provider is None:
+            if any(v is not None for v in values.values()):
+                raise ValueError("persona.address and persona.mac need persona.provider")
+        elif any(v is None for v in values.values()):
+            missing = ", ".join(f"persona.{k}" for k, v in values.items() if v is None)
+            raise ValueError(f"persona.provider is set: {missing} is required too")
+        return self
 
     @field_validator("name")
     @classmethod
@@ -111,6 +140,10 @@ class PersonaConfig(_Section):
     @property
     def path(self) -> Path:
         return self.directory / self.name
+
+    @property
+    def provider_path(self) -> Path | None:
+        return self.provider_directory / f"{self.provider}.yaml" if self.provider else None
 
 
 class LLMConfig(_Section):
@@ -349,7 +382,14 @@ class MirageConfig(_Section):
         return self.model_copy(
             update={
                 "server": self.server.model_copy(
-                    update={"host_key_dir": resolve(self.server.host_key_dir)}
+                    update={
+                        "host_key_dir": resolve(self.server.host_key_dir),
+                        "heartbeat_file": (
+                            resolve(self.server.heartbeat_file)
+                            if self.server.heartbeat_file is not None
+                            else None
+                        ),
+                    }
                 ),
                 "auth": self.auth.model_copy(
                     update={
@@ -361,7 +401,10 @@ class MirageConfig(_Section):
                     }
                 ),
                 "persona": self.persona.model_copy(
-                    update={"directory": resolve(self.persona.directory)}
+                    update={
+                        "directory": resolve(self.persona.directory),
+                        "provider_directory": resolve(self.persona.provider_directory),
+                    }
                 ),
                 "logging": self.logging.model_copy(
                     update={

@@ -43,6 +43,25 @@ class FingerprintError(RuntimeError):
     """The persona's SSH fingerprint cannot be reproduced on this host."""
 
 
+def fingerprint_problems(persona: Persona) -> list[str]:
+    """What would give this host away as not the persona's server; with
+    ``server.strict_fingerprint`` any of them keeps the honeypot from starting."""
+    problems = []
+    dropped = plan_algorithms(persona.ssh).dropped
+    if dropped:
+        missing = "; ".join(f"{k}: {', '.join(v)}" for k, v in dropped.items())
+        problems.append(
+            f"persona algorithms not available ({missing}): install liboqs/libnettle "
+            "(docs/deploy.md)"
+        )
+    if persona.provider is None:
+        problems.append(
+            "no provider profile selected (persona.provider): the network story (address, MAC, "
+            "interface) is a placeholder; see docs/deploy.md"
+        )
+    return problems
+
+
 class Honeypot:
     def __init__(
         self,
@@ -150,11 +169,10 @@ class Honeypot:
             )
 
     async def start(self) -> asyncssh.SSHAcceptor:
-        if self.plan.dropped and self.config.server.strict_fingerprint:
-            missing = "; ".join(f"{k}: {', '.join(v)}" for k, v in self.plan.dropped.items())
+        problems = fingerprint_problems(self.persona)
+        if problems and self.config.server.strict_fingerprint:
             raise FingerprintError(
-                f"persona algorithms not available ({missing}); install liboqs/libnettle "
-                "(docs/deploy.md) or set server.strict_fingerprint: false"
+                "; ".join(problems) + "; or set server.strict_fingerprint: false"
             )
         keys = await asyncio.to_thread(
             load_or_create_host_keys, self.config.server.host_key_dir, self.persona.ssh.host_keys

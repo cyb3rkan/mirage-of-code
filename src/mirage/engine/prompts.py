@@ -15,6 +15,7 @@ Only persona facts go in: nothing about the machine mirage really runs on.
 
 from __future__ import annotations
 
+import ipaddress
 import re
 from collections.abc import Callable, Iterable, Mapping, Sequence
 
@@ -92,6 +93,12 @@ def system_prompt(persona: Persona, canary: str) -> str:
     """The fixed system prompt: rules, persona facts, canary."""
     hw = persona.hardware
     net = persona.network
+    altname = f" (altname {net.altname})" if net.altname else ""
+    public = (
+        "this is the public address"
+        if ipaddress.IPv4Address(net.address).is_global
+        else "the provider NATs the public address"
+    )
     mem_gib = hw.mem_total_kib / 1024 / 1024
     disk_gib = hw.disk_total_kib / 1024 / 1024
     login_users = [
@@ -106,8 +113,9 @@ def system_prompt(persona: Persona, canary: str) -> str:
         f"{mem_gib:.1f} GiB RAM, "
         + ("no swap." if hw.swap_total_kib == 0 else f"{hw.swap_total_kib // 1024} MiB swap."),
         f"Root file system ext4 on {hw.disk_device} ({disk_gib:.0f}G virtio disk).",
-        f"Network: {net.interface} (altname {net.altname}) {net.address}/{net.prefix}, "
-        f"gateway {net.gateway}, MAC {net.mac}; the provider NATs the public address.",
+        f"Network: {net.interface}{altname} {net.address}/{net.prefix}, "
+        f"gateway {net.gateway}, MAC {net.mac}; {public}.",
+        *([f"DNS servers (uplink): {', '.join(net.dns)}."] if net.dns else []),
         f"Booted {timefmt.strftime(persona.boot_time.timestamp(), '%Y-%m-%d %H:%M')} UTC; "
         f"time zone {persona.timezone}.",
         f"Users with a login shell: {', '.join(login_users)}.",

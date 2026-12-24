@@ -165,9 +165,8 @@ async def test_linux_offers_exact_persona_algorithms(make_honeypot):
     assert lists[4] == lists[5] == list(fp.mac_algs)
 
 
-async def test_strict_fingerprint_refuses_to_start_when_algorithms_missing(make_honeypot):
-    if sys.platform == "linux":
-        pytest.skip("all algorithms are available on the Linux CI runner")
+async def test_strict_fingerprint_refuses_to_start(make_honeypot):
+    # everywhere: no provider profile; on Windows also algorithms (test_provider.py)
     with pytest.raises(FingerprintError, match=r"deploy\.md"):
         await make_honeypot(server={"strict_fingerprint": True})
 

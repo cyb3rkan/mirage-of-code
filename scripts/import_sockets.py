@@ -9,10 +9,11 @@ persona's pids:
         data/personas/web-prod-02
 
 Sockets of processes the persona does not have (the collector's own SSH session,
-desktop daemons...) are left out, the reference VM's interfaces and addresses are
-replaced by the persona's (one NIC). The attacker's own TCP connection is added at
-run time (mirage.engine.handlers.sockets). Output columns: netid, state, recv_q,
-send_q, local, peer, holders ("pid:fd,pid:fd", in ss order).
+desktop daemons...) are left out, the reference VM's interface and address become the
+placeholders {interface} and {address} (load_persona fills in the persona's). The
+attacker's own TCP connection is added at run time (mirage.engine.handlers.sockets).
+Output columns: netid, state, recv_q, send_q, local, peer, holders ("pid:fd,pid:fd", in
+ss order).
 """
 
 from __future__ import annotations
@@ -62,7 +63,6 @@ def _ref_processes(ps: str) -> dict[int, str]:
 
 def convert(an: str, anp: str, ps: str, persona_dir: Path) -> tuple[list[str], int]:
     persona = load_persona(persona_dir)
-    net = persona.network
     ref_args = _ref_processes(ps)
     by_args: dict[str, list[int]] = {}
     for fact in persona.processes:
@@ -91,8 +91,8 @@ def convert(an: str, anp: str, ps: str, persona_dir: Path) -> tuple[list[str], i
         if "eth1" in local or "10.40.40." in local or "10.40.40." in peer:
             dropped += 1
             continue  # the reference VM's second NIC and its management connection
-        local = re.sub(r"\d+\.\d+\.\d+\.\d+%eth0", f"{net.address}%{net.interface}", local)
-        local = local.replace("eth0", net.interface)
+        local = re.sub(r"\d+\.\d+\.\d+\.\d+%eth0", "{address}%{interface}", local)
+        local = local.replace("eth0", "{interface}")
         holders: list[tuple[int, int]] = []
         if netid == "nl":
             proto, _, portid = local.partition(":")

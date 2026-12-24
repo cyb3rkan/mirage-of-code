@@ -87,7 +87,7 @@ def ip(state: ShellState, args: list[str], out: Out) -> int:
     else:
         text = (
             f"{paint(_V4, net.gateway + ' ')}dev {paint(_IFNAME, net.interface + ' ')}"
-            f"lladdr {paint(_MAC, '52:54:00:12:35:02 ')}REACHABLE \n"
+            f"lladdr {paint(_MAC, net.gateway_mac + ' ')}REACHABLE \n"
         )
     if device is not None:
         text = _only_device(text, device)
@@ -125,13 +125,12 @@ def _lo_header(paint: _Paint, mode: bool) -> str:
 def _nic_header(state: ShellState, paint: _Paint, mode: bool) -> str:
     net = state.persona.network
     default = "mode DEFAULT " if mode else ""
-    mac_alt = net.mac.replace(":", "")
+    altnames = (net.altname, "enx" + net.mac.replace(":", "")) if net.altname else ()
     return (
-        f"2: {paint(_IFNAME, net.interface + ': ')}<BROADCAST,MULTICAST,UP,LOWER_UP> mtu 1500 "
-        f"qdisc mq state {paint(_UP, 'UP ')}{default}group default qlen 1000\n"
+        f"2: {paint(_IFNAME, net.interface + ': ')}<BROADCAST,MULTICAST,UP,LOWER_UP> "
+        f"mtu {net.mtu} qdisc mq state {paint(_UP, 'UP ')}{default}group default qlen 1000\n"
         f"    link/ether {paint(_MAC, net.mac)} brd {paint(_MAC, 'ff:ff:ff:ff:ff:ff')}\n"
-        f"    altname {net.altname}\n"
-        f"    altname enx{mac_alt}\n"
+        + "".join(f"    altname {name}\n" for name in altnames)
     )
 
 

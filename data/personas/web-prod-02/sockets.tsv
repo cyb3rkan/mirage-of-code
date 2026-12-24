@@ -38,7 +38,7 @@ nl	UNCONN	0	0	16:0	*
 nl	UNCONN	0	0	16:741	*	
 nl	UNCONN	0	0	16:741	*	
 nl	UNCONN	0	0	18:0	*	
-p_raw	UNCONN	0	0	[35020]:ens3	*	741:35
+p_raw	UNCONN	0	0	[35020]:{interface}	*	741:35
 u_dgr	ESTAB	0	0	* 11984	* 11985	741:16
 u_str	ESTAB	0	0	/run/systemd/journal/stdout 14558	* 14095	442:27,1:111
 u_dgr	ESTAB	0	0	* 6166	* 6165	1:23
@@ -171,10 +171,10 @@ u_str	ESTAB	0	0	@91bd5731d7742f5b/bus/systemd-network/bus-api-network 12604	* 13
 u_str	ESTAB	0	0	@7e7ff6d860391a28/bus/systemd/bus-api-system 13447	* 13451	1:146
 u_str	LISTEN	0	4096	@ISCSIADM_ABSTRACT_NAMESPACE 12097	* 0	1:85
 u_dgr	UNCONN	0	0	@6556297762639919195 7203	* 0	505:7
-icmp6	UNCONN	0	0	*%ens3:58	*:*	741:33
+icmp6	UNCONN	0	0	*%{interface}:58	*:*	741:33
 udp	UNCONN	0	0	127.0.0.54:53	0.0.0.0:*	501:18
 udp	UNCONN	0	0	127.0.0.53%lo:53	0.0.0.0:*	501:16
-udp	UNCONN	0	0	10.114.0.7%ens3:68	0.0.0.0:*	741:38
+udp	UNCONN	0	0	{address}%{interface}:68	0.0.0.0:*	741:38
 udp	UNCONN	0	0	127.0.0.1:323	0.0.0.0:*	1024:4
 udp	UNCONN	0	0	[::1]:323	[::]:*	1024:5
 tcp	LISTEN	0	4096	127.0.0.53%lo:53	0.0.0.0:*	501:17

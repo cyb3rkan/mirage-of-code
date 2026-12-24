@@ -4,18 +4,20 @@ A persona directory holds ``persona.yaml`` (facts), ``files/`` (contents of the
 virtual file system, laid out like the real paths), ``outputs/`` (prepared command
 outputs), ``programs.tsv`` (the installed programs: metadata and package) and
 ``sockets.tsv`` (the sockets ss lists, with the pids holding them). Everything is read
-once at startup into memory; attacker input never reaches this module.
+once at startup into memory; attacker input never reaches this module. The network of a
+VPS provider can replace the persona's own (persona/provider.py).
 """
 
 from __future__ import annotations
 
+import ipaddress
 import os
 import re
 import string
 from collections.abc import Callable, Mapping
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
 
 import yaml
 from pydantic import (
@@ -28,6 +30,9 @@ from pydantic import (
 )
 
 from mirage import honeytokens
+
+if TYPE_CHECKING:
+    from mirage.persona.provider import Provider
 
 PERSONA_FILE = "persona.yaml"
 FILES_DIR = "files"
@@ -145,7 +150,8 @@ class SSHFingerprint(_Model):
 
 def _absolute_posix(value: str) -> str:
     p = PurePosixPath(value)
-    if not p.is_absolute() or ".." in p.parts or str(p) != value:
+    # PurePosixPath keeps exactly two leading slashes ("//etc" is not "/etc" there)
+    if not p.is_absolute() or value.startswith("//") or ".." in p.parts or str(p) != value:
         raise ValueError(f"must be a normalized absolute path, got {value!r}")
     return value
 
@@ -200,20 +206,60 @@ class HardwareFacts(_Model):
         return self
 
 
+# MAC prefixes of hypervisors the persona (KVM) does not claim to run on: a copied real MAC
+# would show the host's own virtualisation (docs/SPEC.md §5.2).
+OTHER_HYPERVISOR_OUIS = {
+    "00:15:5d": "Hyper-V",
+    "00:03:ff": "Microsoft",
+    "00:05:69": "VMware",
+    "00:0c:29": "VMware",
+    "00:1c:14": "VMware",
+    "00:50:56": "VMware",
+    "08:00:27": "VirtualBox",
+    "0a:00:27": "VirtualBox",
+    "00:1c:42": "Parallels",
+    "00:16:3e": "Xen",
+}
+
+
+def unicast_mac(value: str) -> str:
+    if not re.fullmatch(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}", value):
+        raise ValueError("must be a MAC address (aa:bb:cc:dd:ee:ff, lowercase)")
+    if int(value[:2], 16) & 1 or value == "00:00:00:00:00:00":
+        raise ValueError("must be a unicast MAC address")
+    return value
+
+
+def ipv4(value: str) -> str:
+    try:
+        return str(ipaddress.IPv4Address(value))
+    except ValueError as exc:
+        raise ValueError(f"must be an IPv4 address: {exc}") from exc
+
+
 class NetworkFacts(_Model):
+    """The VM's one NIC. persona.yaml holds a development placeholder; a provider profile
+    (persona/provider.py) replaces the whole section."""
+
     interface: str = "ens3"
-    altname: str = "enp0s3"
+    altname: str | None = "enp0s3"  # None: ip shows no altname lines
     mac: str
     address: str  # IPv4 address of the interface (also SSH_CONNECTION's server side)
     prefix: int = Field(default=24, ge=8, le=32)
+    mtu: int = Field(default=1500, ge=576, le=65535)
     gateway: str
+    gateway_mac: str  # ip neigh
+    dns: tuple[str, ...] = ()  # uplink servers; empty: not known, nothing shows them
 
-    @field_validator("mac")
+    @field_validator("mac", "gateway_mac")
     @classmethod
     def _mac(cls, value: str) -> str:
-        if not re.fullmatch(r"52:54:00(:[0-9a-f]{2}){3}", value):
-            raise ValueError("must be a KVM/QEMU MAC (52:54:00:xx:xx:xx, lowercase)")
-        return value
+        return unicast_mac(value)
+
+    @field_validator("address", "gateway")
+    @classmethod
+    def _ipv4(cls, value: str) -> str:
+        return ipv4(value)
 
 
 class ProcessFact(_Model):
@@ -604,6 +650,9 @@ class Persona(_Model):
     kernel: KernelFacts
     hardware: HardwareFacts
     network: NetworkFacts
+    # Name of the provider profile applied to `network`; None: not selected. Filled by
+    # load_persona(), never written in persona.yaml.
+    provider: str | None = None
     # Last boot of the server (uptime, who -b, ps START, /proc mtimes).
     boot_time: datetime
     # Daemons shown by ps (besides kernel threads and the attacker's own session).
@@ -641,6 +690,13 @@ class Persona(_Model):
             raise ValueError("a root user is required")
         if self.sudo is not None and self.sudo.group not in {g.name for g in self.groups}:
             raise ValueError(f"sudo.group {self.sudo.group!r} is not a group")
+        if self.provider is None:  # a profile's prefix was measured on the provider's VM
+            for mac in (self.network.mac, self.network.gateway_mac):
+                if mac[:8] in OTHER_HYPERVISOR_OUIS:
+                    raise ValueError(
+                        f"network: {mac} is a {OTHER_HYPERVISOR_OUIS[mac[:8]]} MAC, the persona "
+                        "is a KVM VM"
+                    )
         gids = {g.gid for g in self.groups}
         if len(gids) != len(self.groups) or len({g.name for g in self.groups}) != len(gids):
             raise ValueError("group names and gids must be unique")
@@ -915,6 +971,45 @@ def _read_service_status(root: Path, services: object) -> object:
     return filled
 
 
+def network_fields(hostname: str, net: NetworkFacts) -> dict[str, str]:
+    """The placeholders ({address} ...) of sockets.tsv and of a provider profile's files."""
+    return {
+        "hostname": hostname,
+        "address": net.address,
+        "prefix": str(net.prefix),
+        "gateway": net.gateway,
+        "interface": net.interface,
+        "mac": net.mac,
+    }
+
+
+def fill_network(text: str, fields: Mapping[str, str]) -> str:
+    """Replace the placeholders; ValueError for an unknown one, which the attacker would read.
+    Other braces stay as they are: JSON, ``${shell}``, ``{{jinja}}``."""
+
+    def value(match: re.Match[str]) -> str:
+        if match[1] not in fields:
+            raise ValueError(f"unknown placeholder {match[0]}")
+        return fields[match[1]]
+
+    return re.sub(r"(?<![{$])\{([a-z_]+)\}(?!\})", value, text)
+
+
+def _with_socket_addresses(persona: Persona) -> Persona:
+    """Fill the network placeholders of sockets.tsv."""
+    fields = network_fields(persona.hostname, persona.network)
+    sockets = []
+    for socket in persona.sockets:
+        try:
+            local, peer = fill_network(socket.local, fields), fill_network(socket.peer, fields)
+        except ValueError as exc:
+            raise PersonaError(f"{SOCKETS_FILE}: {exc}") from None
+        if "{" in local + peer:
+            raise PersonaError(f"{SOCKETS_FILE}: unknown placeholder in {local} {peer}")
+        sockets.append(socket.model_copy(update={"local": local, "peer": peer}))
+    return persona.model_copy(update={"sockets": tuple(sockets)})
+
+
 TokenSource = Callable[[Mapping[str, str]], Mapping[str, str]]
 
 
@@ -1133,12 +1228,17 @@ def _with_honeytokens(
     return {**data, "honeytokens": entries}, filled
 
 
-def load_persona(directory: Path, honeytoken_values: TokenSource | None = None) -> Persona:
+def load_persona(
+    directory: Path,
+    honeytoken_values: TokenSource | None = None,
+    provider: Provider | None = None,
+) -> Persona:
     """Load ``<directory>/persona.yaml`` and ``<directory>/files/``.
 
     ``honeytoken_values`` gives the installation's honeytoken values (name -> kind in,
     name -> value out; :func:`mirage.honeytokens.load_or_create`); without it the
-    placeholders get fresh throwaway values.
+    placeholders get fresh throwaway values. ``provider`` (persona/provider.py) replaces
+    the persona's network before anything is derived from it, and adds its files.
     """
     directory = Path(directory)
     path = directory / PERSONA_FILE
@@ -1154,6 +1254,10 @@ def load_persona(directory: Path, honeytoken_values: TokenSource | None = None) 
         raise PersonaError(f"{path}: 'files' comes from the {FILES_DIR}/ directory")
     if "outputs" in data:
         raise PersonaError(f"{path}: 'outputs' comes from {OUTPUTS_DIR}/{OUTPUT_INDEX}")
+    if "provider" in data:
+        raise PersonaError(f"{path}: 'provider' comes from config.yaml (persona.provider)")
+    if provider is not None:
+        data = {**data, "network": provider.network, "provider": provider.name}
     try:
         files = _read_files(directory / FILES_DIR)
         data, files = _with_honeytokens(data, files, honeytoken_values, path)
@@ -1176,7 +1280,8 @@ def load_persona(directory: Path, honeytoken_values: TokenSource | None = None) 
         persona = Persona.model_validate(
             {**data, "files": files, "outputs": outputs, "packages": packages}
         )
-        return _with_sudoers(_with_datadir(persona))
+        persona = _with_socket_addresses(_with_sudoers(_with_datadir(persona)))
+        return provider.apply(persona) if provider is not None else persona
     except ValidationError as exc:
         raise PersonaError(f"invalid persona {path}:\n{exc}") from exc
     except OSError as exc:

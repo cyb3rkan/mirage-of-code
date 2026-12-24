@@ -1,3 +1,6 @@
+import asyncio
+import os
+import time
 from pathlib import Path
 
 import pytest
@@ -106,3 +109,46 @@ async def test_serve_warms_up_before_it_listens_and_shares_the_sources(tmp_path,
         await cli._serve(cfg, load_persona(PERSONA_DIR))
     assert order == ["warmup", "listen"]
     assert made["server"] is made["llm"]
+
+
+# --- the health check of a container (M8b) -------------------------------------------
+
+
+async def test_the_heartbeat_makes_the_server_healthy(tmp_path):
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("server:\n  heartbeat_file: beat\n", encoding="utf-8")
+    assert runner.invoke(app, ["health", "-c", str(cfg)]).exit_code == 1  # not running
+    task = asyncio.create_task(cli._run(tmp_path / "beat"))
+    await asyncio.sleep(0.1)
+    task.cancel()
+    result = runner.invoke(app, ["health", "-c", str(cfg)])
+    assert result.exit_code == 0 and "healthy" in result.output
+    old = time.time() - 60
+    os.utime(tmp_path / "beat", (old, old))
+    result = runner.invoke(app, ["health", "-c", str(cfg)])
+    assert result.exit_code == 1 and "last heartbeat 60 s ago" in result.output
+
+
+async def test_an_unwritable_heartbeat_does_not_stop_the_server(tmp_path):
+    task = asyncio.create_task(cli._run(tmp_path / "missing" / "beat"))
+    await asyncio.sleep(0.1)
+    assert not task.done()
+    task.cancel()
+
+
+def test_health_without_a_heartbeat_file(tmp_path):
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("{}", encoding="utf-8")
+    assert runner.invoke(app, ["health", "-c", str(cfg)]).exit_code == 2
+
+
+def test_check_refuses_what_strict_fingerprint_refuses(tmp_path, monkeypatch):
+    monkeypatch.setattr(cli, "fingerprint_problems", lambda *a: ["something is missing"])
+    cfg = tmp_path / "config.yaml"
+    persona = f"persona:\n  directory: {(REPO_ROOT / 'data' / 'personas').as_posix()}\n"
+    cfg.write_text(persona, encoding="utf-8")
+    result = runner.invoke(app, ["serve", "--check", "-c", str(cfg)])
+    assert result.exit_code == 0 and "warning: something is missing" in result.output
+    cfg.write_text(persona + "server:\n  strict_fingerprint: true\n", encoding="utf-8")
+    result = runner.invoke(app, ["serve", "--check", "-c", str(cfg)])
+    assert result.exit_code == 3 and "error: something is missing" in result.output

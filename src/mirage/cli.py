@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import secrets
+import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -31,9 +32,10 @@ from mirage.engine.llm import LLMService
 from mirage.engine.ollama import OllamaBackend
 from mirage.engine.router import Engine
 from mirage.persona.loader import Persona, PersonaError, load_persona
+from mirage.persona.provider import load_provider
 from mirage.render import SafeFormatter, escape_terminal
 from mirage.sources import SourceTable
-from mirage.ssh.server import FingerprintError, Honeypot
+from mirage.ssh.server import FingerprintError, Honeypot, fingerprint_problems
 from mirage.storage import rotation
 from mirage.storage.events import EventLog, LogLimits
 
@@ -103,6 +105,33 @@ def _setup_logging(level: str) -> None:
     logging.getLogger("httpx2").setLevel(logging.DEBUG if level == "DEBUG" else logging.WARNING)
 
 
+HEARTBEAT_SECONDS = 5.0
+HEARTBEAT_MAX_AGE = 30.0
+
+
+def _beat(file: Path) -> OSError | None:
+    try:
+        file.write_text(f"{time.time():.0f}\n", encoding="ascii")
+    except OSError as exc:
+        return exc
+    return None
+
+
+async def _run(heartbeat: Path | None) -> None:
+    """Until cancelled; the event loop itself touches the heartbeat file, so a stuck loop
+    is noticed."""
+    if heartbeat is None:
+        await asyncio.Event().wait()
+        return
+    failed = False
+    while True:
+        error = _beat(heartbeat)
+        if error is not None and not failed:  # once: the health check says the rest
+            logging.getLogger(__name__).error("cannot write the heartbeat file: %s", error)
+        failed = error is not None
+        await asyncio.sleep(HEARTBEAT_SECONDS)
+
+
 async def _serve(cfg: MirageConfig, persona: Persona) -> None:
     # one entry per source address: its connections and its LLM budget (M8a)
     sources = SourceTable(cfg.limits.max_sources)
@@ -130,12 +159,27 @@ async def _serve(cfg: MirageConfig, persona: Persona) -> None:
                 f"(persona {persona.hostname}, events -> {cfg.logging.event_log})"
             )
             try:
-                await asyncio.Event().wait()
+                await _run(cfg.server.heartbeat_file)
             finally:
                 await honeypot.stop()
     finally:
         if llm is not None:
             await llm.backend.aclose()
+
+
+def _load_persona(cfg: MirageConfig, *, create: bool) -> Persona:
+    """The persona with the installation's honeytokens: made on the first start, then kept.
+    Without ``create`` the file is read if there is one, and nothing is written."""
+    try:
+        provider = load_provider(cfg.persona.provider_path, cfg.persona.address, cfg.persona.mac)
+        return load_persona(
+            cfg.persona.path,
+            lambda wanted: honeytokens.load_or_create(cfg.honeytokens.file, wanted, create=create),
+            provider,
+        )
+    except PersonaError as exc:
+        typer.echo(f"error: {exc}", err=True)
+        raise typer.Exit(code=2) from exc
 
 
 @app.command()
@@ -147,24 +191,24 @@ def serve(
 ) -> None:
     """Run the SSH honeypot."""
     cfg = _load(config)
-    try:
-        # the installation's honeytokens: made on the first start, then kept
-        # (--check reads the file if there is one and writes nothing)
-        persona = load_persona(
-            cfg.persona.path,
-            lambda wanted: honeytokens.load_or_create(
-                cfg.honeytokens.file, wanted, create=not check
-            ),
-        )
-    except PersonaError as exc:
-        typer.echo(f"error: {exc}", err=True)
-        raise typer.Exit(code=2) from exc
+    # --check, and a start that strict_fingerprint may still refuse, write nothing
+    persona = _load_persona(cfg, create=not check and not cfg.server.strict_fingerprint)
     typer.echo(
         f"config OK: listen {cfg.server.host}:{cfg.server.port}, "
-        f"persona {persona.hostname}, LLM {cfg.llm.model or 'disabled'}"
+        f"persona {persona.hostname}, provider {persona.provider or 'not selected'}, "
+        f"LLM {cfg.llm.model or 'disabled'}"
     )
+    problems = fingerprint_problems(persona)
+    for problem in problems:
+        typer.echo(
+            f"{'error' if cfg.server.strict_fingerprint else 'warning'}: {problem}", err=True
+        )
+    if problems and cfg.server.strict_fingerprint:
+        raise typer.Exit(code=3)
     if check:
         return
+    if cfg.server.strict_fingerprint:
+        persona = _load_persona(cfg, create=True)
     _setup_logging(cfg.logging.level)
     try:
         asyncio.run(_serve(cfg, persona))
@@ -173,6 +217,24 @@ def serve(
     except FingerprintError as exc:
         typer.echo(f"error: {exc}", err=True)
         raise typer.Exit(code=3) from exc
+
+
+@app.command()
+def health(config: ConfigOption = Path("config.yaml")) -> None:
+    """Exit 0 if the running server's heartbeat file is fresh, 1 if not (health checks)."""
+    path = _load(config).server.heartbeat_file
+    if path is None:
+        typer.echo("error: server.heartbeat_file is not set", err=True)
+        raise typer.Exit(code=2)
+    try:
+        age = time.time() - path.stat().st_mtime
+    except OSError as exc:
+        typer.echo(f"unhealthy: {_reason(exc)}", err=True)
+        raise typer.Exit(code=1) from None
+    if age > HEARTBEAT_MAX_AGE:
+        typer.echo(f"unhealthy: last heartbeat {age:.0f} s ago", err=True)
+        raise typer.Exit(code=1)
+    typer.echo("healthy")
 
 
 def _shown(file: Path) -> str:

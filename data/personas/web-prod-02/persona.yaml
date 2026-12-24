@@ -86,15 +86,19 @@ hardware:
   disk_total_kib: 162466516  # 160 GB virtio disk, ext4 root
   disk_used_kib: 21843708
 
-# The provider NATs the public address (as on most clouds): the VM only sees its
-# private address, so no public IP can contradict the one the attacker connected to.
+# Development placeholder: used while no provider profile is selected (config.yaml
+# persona.provider, data/providers/); a profile replaces this whole section. The provider
+# NATs the public address: the VM only sees its private address, so no public IP can
+# contradict the one the attacker connected to.
 network:
   interface: ens3
   altname: enp0s3
   mac: "52:54:00:3f:a7:1c"
   address: 10.114.0.7
   prefix: 20
+  mtu: 1500
   gateway: 10.114.0.1
+  gateway_mac: "52:54:00:12:35:02"
 
 boot_time: 2026-12-12T13:30:00Z   # also the mtime of /dev, /proc, /run, /sys
 

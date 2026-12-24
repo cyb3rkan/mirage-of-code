@@ -8,6 +8,7 @@ Pure functions of the persona (and of the clock for time-dependent values).
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import re
 from dataclasses import dataclass
@@ -457,7 +458,8 @@ def link_local(mac: str) -> str:
     b = [int(x, 16) for x in mac.split(":")]
     b[0] ^= 0x02
     words = [(b[0] << 8) | b[1], (b[2] << 8) | 0xFF, (0xFE << 8) | b[3], (b[4] << 8) | b[5]]
-    return "fe80::" + ":".join(f"{w:x}" for w in words)
+    # inet_ntop's form: a zero first word joins the "::"
+    return str(ipaddress.IPv6Address("fe80::" + ":".join(f"{w:x}" for w in words)))
 
 
 def broadcast(address: str, prefix: int) -> str:
@@ -470,6 +472,34 @@ def network_address(address: str, prefix: int) -> str:
     value = int.from_bytes(bytes(int(x) for x in address.split(".")), "big")
     value &= ~((1 << (32 - prefix)) - 1) & 0xFFFFFFFF
     return ".".join(str(b) for b in value.to_bytes(4, "big"))
+
+
+UPLINK_RESOLV_CONF = "/run/systemd/resolve/resolv.conf"
+
+
+def uplink_resolv_conf(persona: Persona) -> str:
+    """systemd-resolved's list of the uplink servers (its template, resolved-resolv-conf.c).
+    /etc/resolv.conf links to the stub file next to it, which names 127.0.0.53."""
+    servers = "".join(f"nameserver {ip}\n" for ip in persona.network.dns)
+    return f"""\
+# This is {UPLINK_RESOLV_CONF} managed by man:systemd-resolved(8).
+# Do not edit.
+#
+# This file might be symlinked as /etc/resolv.conf. If you're looking at
+# /etc/resolv.conf and seeing this text, you have followed the symlink.
+#
+# This is a dynamic resolv.conf file for connecting local clients directly to
+# all known uplink DNS servers. This file lists all configured search domains.
+#
+# Third party programs should typically not access this file directly, but only
+# through the symlink at /etc/resolv.conf. To manage man:resolv.conf(5) in a
+# different way, replace this symlink by a static file or a different symlink.
+#
+# See man:systemd-resolved.service(8) for details about the supported modes of
+# operation for /etc/resolv.conf.
+
+{servers}search .
+"""
 
 
 # --- generated files ------------------------------------------------------------------
@@ -494,6 +524,8 @@ def generated_files(persona: Persona) -> dict[str, str]:
         "/proc/cpuinfo": cpuinfo(persona),
         "/proc/meminfo": meminfo(persona),
     }
+    if persona.network.dns:
+        files[UPLINK_RESOLV_CONF] = uplink_resolv_conf(persona)
     return files
 
 
