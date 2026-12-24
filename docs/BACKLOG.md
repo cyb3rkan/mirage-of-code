@@ -14,12 +14,11 @@ Durum ve doğrulama komutları: `docs/deploy.md` "Operatör kontrol listesi".
 - **Oturumlar arası LLM önbelleği ve ön üretim:** bugün önbellek bağlantı başına; internette aynı bot
   komutu binlerce kez gelir. Ön üretim (`pregen`) ve kalıcı önbellek CPU yükünü ve gecikme izini düşürür.
 - **Dağıtım sertleştirmesi:** dosyalar hazır (M8b); sunucuda uygulanıp `deploy/check.sh` ile doğrulanacak.
-  Çıkış engeli tablosu elle silinirse uyaran bir izleme yok; Docker'sız kurulumun systemd birimleri de yok.
+  Tabloyu ve diski dakikada bir bekçi denetler (`deploy/guard.sh`); uyarısı yalnız journal'da, dışarıya bildirim yok.
 - **Sağlayıcı profili:** kod hazır (M8b), değerler **seçilmedi**. Sağlayıcının makinesinde ölçülüp `data/providers/<ad>.yaml` yazılacak.
   Statik adres, /32, global IPv6, iki ağ kartı ve sembolik bağlantılar (`/var/lib/cloud/instance`) modellenmiyor.
 - **`PerSourcePenalties` taklidi** (varsayılan kapalı config seçeneği).
-- **Disk doluluk uyarısı:** saklama zamanlayıcısı hazır (`deploy/systemd/`), uyarı yok (bir oturum en çok ~15 MB log yazar, toplam
-  boyut sınırı yok).
+- **Log'un toplam boyut sınırı yok:** disk eşikleri var (uyarı, sonra honeypot durur); bir oturum en çok ~15 MB log yazar.
 - **Takma ad biçimleri (M8a incelemesi):** kodlanmış adresler (`1-2-3-4.isp.net`, ondalık, `::ffff:102:304`, base64) ve olay
   metnindeki başka saldırganların adresleri kalır.
 - **LLM metni işareti:** `read` ile değişkene ve klasör taramasıyla (`grep -r . /tmp`) okunan metin işaretsiz kalır; satır sınırı (5)

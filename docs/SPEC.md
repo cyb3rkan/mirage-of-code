@@ -1618,6 +1618,10 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
   - **Çıkış engeli host'ta, nftables ile:** konteynerin içinden değiştirilemez. Kendi tablosu; yalnız gelen bağlantının cevabı geçer.
     Docker'ın her başlangıcında ve `nftables` yeniden yüklenince tablo da yeniden yüklenir (systemd drop-in'leri).
     `deploy/check.sh` hem hiçbir denemenin çıkmadığını hem de sayacın arttığını arar; tablo yokken başarısız olması CI işinin bir adımıdır.
+  - **Bekçi (`deploy/guard.sh`, systemd timer, dakikada bir):** yüklü tabloyu kural dosyasının boş bir ağ alanına yüklenmiş haliyle
+    karşılaştırır; farklıysa ya da denetleyemezse honeypot'u durdurur. Diskte `mirage disk`'in çıkış koduna bakar (0, 10 uyarı, 11
+    kritik; eşikler `logging.disk_*_percent`). Hiçbir şeyi başlatmaz; operatör başlatana kadar birim başarısız görünür.
+  - **Docker'sız kurulum desteklenmiyor** (Erkan, 2026-12-24).
   - **Sağlık kontrolü ağa bağlanmaz:** sunucu `server.heartbeat_file`'a 5 sn'de bir yazar, `mirage health` yaşına bakar. Bağlanarak
     kontrol log'a sahte oturum yazardı.
   - **LLM isteğe bağlı ek dosyada**, dışa çıkışı olmayan ayrı ağda.

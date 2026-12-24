@@ -103,6 +103,10 @@ logging:
   # deleted or changed until you run one of them.
   retention_days: 90
   pseudonym_secret: data/pseudonym_secret   # made on first use; keep it private
+  # How full the disk of the event log may get, in percent: `mirage disk` reports it, and
+  # on a server deploy/guard.sh warns at the first and stops the honeypot at the second.
+  disk_warning_percent: 80
+  disk_critical_percent: 90
 
 # Local honeytokens (docs/SPEC.md §11 M6): fake credentials in the persona's files.
 # Values are made on the first `mirage serve` and kept in this file (gitignored, 0600).

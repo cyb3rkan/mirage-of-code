@@ -290,6 +290,16 @@ class LoggingConfig(_Section):
     retention_days: int = Field(default=90, ge=1, le=36_500)
     # Secret of the pseudonyms (made on first use, gitignored, 0600 on POSIX)
     pseudonym_secret: Path = Path("data/pseudonym_secret")
+    # `mirage disk`: how full the disk of the event log may get (percent, as df shows it).
+    # The server itself does not look; deploy/guard.sh warns, and stops the container.
+    disk_warning_percent: int = Field(default=80, ge=0, le=99)
+    disk_critical_percent: int = Field(default=90, ge=1, le=99)
+
+    @model_validator(mode="after")
+    def _warning_comes_first(self) -> LoggingConfig:
+        if self.disk_warning_percent >= self.disk_critical_percent:
+            raise ValueError("disk_warning_percent must be below disk_critical_percent")
+        return self
 
 
 RULES = ("R1", "R2", "R3", "R4")

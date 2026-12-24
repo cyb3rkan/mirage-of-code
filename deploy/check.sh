@@ -24,6 +24,7 @@ if [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != tru
     exit 1
 fi
 
+echo "guard:     $(systemctl is-active mirage-guard.timer 2>/dev/null || true) (mirage-guard.timer)"
 echo "published: $(docker port "$container" | tr '\n' ' ')"
 status="$(in_container cat /proc/1/status)"
 field() { awk -v name="$1:" '$1 == name {print $2}' <<<"$status"; }

@@ -1,0 +1,9 @@
+[Unit]
+Description=Check the mirage honeypot's egress block and disk every minute
+
+[Timer]
+OnCalendar=minutely
+AccuracySec=5s
+
+[Install]
+WantedBy=timers.target

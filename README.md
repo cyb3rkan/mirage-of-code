@@ -43,7 +43,7 @@ uv run mirage serve --check           # validate config and persona
 
 `config.yaml` and `data/host_keys/` hold your own secrets and are git-ignored.
 
-For a Linux production install (liboqs for `sntrup761`, systemd), follow
+A Linux server runs it in Docker, the only supported way: follow
 [`docs/deploy.md`](docs/deploy.md). [`docs/fingerprint.md`](docs/fingerprint.md) records how
 the server compares with a real OpenSSH host under `ssh-audit` and `nmap`.
 

@@ -31,7 +31,7 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M7b (tuzak dosyada, exec ajanları) | ✅ Erkan onayladı (2026-12-23); push edildi, CI yeşil (`cb39d50`, run 51436044214) | aşağıda |
 | M8a (internete açılma: kod tarafı) | ✅ push edildi, CI yeşil (`3fc4fb9`, run 51603090504) | aşağıda |
 | M7c (bağlantılar arası R5) | ✅ Erkan onayladı (2026-12-24); push edildi, CI yeşil (run 51603090504) | aşağıda |
-| M8b (internete açılma: dağıtım, sağlayıcıdan bağımsız kısım) | Erkan'ın incelemesi bekleniyor; VPS seçilmedi, hiçbir yere kurulmadı | aşağıda |
+| M8b (internete açılma: dağıtım, sağlayıcıdan bağımsız kısım) | ✅ Erkan onayladı (2026-12-24); GitHub'da henüz yok; bekçi eki incelemede; VPS seçilmedi, hiçbir yere kurulmadı | aşağıda |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
 Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
@@ -56,14 +56,18 @@ Ayrıntı: SPEC §11 M8b "Uygulama kararları"; kurulum ve operatör kontrol lis
 
 - **Konteyner:** uid 10001, salt okunur kök, yalnız `/data` yazılabilir, `cap_drop: ALL`, `mirage health` ile sağlık kontrolü.
 - **Dışa çıkış engeli:** sunucu tarafında nftables tablosu; doğrulama `deploy/check.sh` (tablo yokken hata verir).
+- **Bekçi (ek):** systemd timer dakikada bir tabloyu ve diski denetler; tablo eksik/farklıysa ya da disk kritikse honeypot'u durdurur,
+  hiçbir şeyi başlatmaz. Eşikler `logging.disk_warning_percent` / `disk_critical_percent`.
+- **Docker'sız kurulum desteklenmiyor** (Erkan'ın kararı).
 - **Sağlayıcı profili:** `persona.provider` boş = "seçilmedi"; `strict_fingerprint` açıkken sunucu açılmaz (çıkış kodu 3).
-- **Denendiği yer:** yalnız yerel Docker Desktop. Gerçek Linux sunucusu, gerçek Ollama ve systemd zamanlayıcısı denenmedi;
-  CI'daki `container` işi ilk kez push'tan sonra koşacak.
+- **Denendiği yer:** yalnız yerel Docker Desktop ve onun içinde systemd'li, atılabilir bir Ubuntu 26.04 konteyneri; CI'daki `container` işinin
+  derleme dışındaki adımları orada geçti. Gerçek Linux sunucusu, gerçek Ollama ve saklama zamanlayıcısı denenmedi; CI işi ilk kez
+  push'tan sonra koşacak.
 - **Alt ajanlar:** sağlayıcı profilini biri yazdı, incelemeyi kodu yazmamış başka biri yaptı.
 - **Bağımsız inceleme:** 1 yüksek, 3 orta, 9 düşük; hepsi düzeltildi (biri kısmen: `how: "TODO"` gibi serbest metin denetlenemez).
   Yüksek: `check.sh` çalıştırma izni olmadan commit'lenecekti. Orta: çıkış engeli `nftables` başlatılınca kayboluyordu; bozuk bir log
   dosyası 365 günlük silmeyi durduruyordu; dokümandaki güncelleme komutu honeypot'u 22'den alıyordu.
-- **Kalan:** VPS seçimi ve profilin ölçülmesi; diskin dolması uyarısı ve diğerleri BACKLOG'da.
+- **Kalan:** VPS seçimi ve profilin ölçülmesi; diğerleri BACKLOG'da.
 
 ## M7c: bağlantılar arası R5 (push edildi)
 

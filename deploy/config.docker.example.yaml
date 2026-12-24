@@ -28,6 +28,8 @@ logging:
   event_log: /data/logs/mirage.json
   retention_days: 90
   pseudonym_secret: /data/pseudonym_secret
+  disk_warning_percent: 80     # deploy/guard.sh: a warning in the journal
+  disk_critical_percent: 90    # deploy/guard.sh: stops the honeypot
 
 honeytokens:
   file: /data/honeytokens.json

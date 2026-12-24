@@ -108,7 +108,7 @@ def test_the_probe_counts_every_answer_as_a_way_out(monkeypatch):
     assert module.resolve("nothing.invalid") is None
 
 
-@pytest.mark.parametrize("name", ["check.sh"])
+@pytest.mark.parametrize("name", ["check.sh", "guard.sh"])
 def test_shell_scripts_have_unix_line_ends(name):
     assert b"\r" not in (DEPLOY / name).read_bytes()
 
@@ -116,11 +116,11 @@ def test_shell_scripts_have_unix_line_ends(name):
 @pytest.mark.skipif(
     shutil.which("git") is None or not (ROOT / ".git").exists(), reason="not a git checkout"
 )
-def test_the_check_is_committed_as_executable():
+def test_the_scripts_are_committed_as_executable():
     # asked from git: Windows has no execute bit
-    command = ["git", "ls-files", "-s", "deploy/check.sh"]
+    command = ["git", "ls-files", "-s", "deploy/check.sh", "deploy/guard.sh"]
     listed = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)  # noqa: S603
-    assert listed.stdout.startswith("100755 "), listed
+    assert [line[:7] for line in listed.stdout.splitlines()] == ["100755 "] * 2, listed
 
 
 def test_the_block_is_loaded_whenever_something_may_have_flushed_it():
@@ -134,3 +134,13 @@ def test_the_block_is_loaded_whenever_something_may_have_flushed_it():
 def test_retention_deletes_before_the_step_a_damaged_file_stops():
     unit = read("deploy/systemd/mirage-retention.service")
     assert re.findall(r"^ExecStart=.* mirage logs (\w+)", unit, re.M) == ["prune", "pseudonymize"]
+
+
+def test_the_guard_and_the_disk_command_agree():
+    guard = read("deploy/guard.sh")
+    assert "mirage disk --config" in guard
+    assert '10) warning "$message" ;;' in guard and '11) stop_honeypot "$message" ;;' in guard
+    assert "docker start" not in guard and "docker restart" not in guard
+    # `docker stop` lasts with this policy only: `always` starts it again with Docker
+    assert compose("docker-compose.yml")["services"]["honeypot"]["restart"] == "unless-stopped"
+    assert "OnCalendar=minutely" in read("deploy/systemd/mirage-guard.timer")

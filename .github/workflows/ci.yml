@@ -148,6 +148,56 @@ jobs:
           docker compose up -d --wait --wait-timeout 90
           sudo deploy/check.sh
 
+      - name: Warns about the disk, and stops the honeypot at the critical level
+        run: |
+          sudo install -m 0755 deploy/guard.sh /usr/local/sbin/mirage-guard
+          state() { docker inspect -f '{{.State.Running}}' mirage-honeypot-1; }
+          limits() { # written in place: the container has this very file mounted
+            sed -E "s/(disk_warning_percent:) [0-9]+/\\1 $1/; s/(disk_critical_percent:) [0-9]+/\\1 $2/" \
+              deploy/config.yaml > limits.yaml
+            cat limits.yaml > deploy/config.yaml
+          }
+          journal() { sudo journalctl --sync; sudo journalctl -q -u mirage-guard.service -p "$1"; }
+          limits 98 99
+          sudo systemctl start mirage-guard.service
+          test "$(state)" = true
+          limits 1 99
+          sudo systemctl start mirage-guard.service
+          test "$(state)" = true
+          journal warning | grep 'warning: the event log'
+          limits 0 1
+          if sudo systemctl start mirage-guard.service; then exit 1; fi
+          test "$(state)" = false
+          journal err | grep 'critical: the event log'
+          limits 98 99
+          docker compose up -d --wait --wait-timeout 90
+
+      - name: Stops the honeypot within a minute when the table is gone
+        run: |
+          state() { docker inspect -f '{{.State.Running}}' mirage-honeypot-1; }
+          sudo systemctl enable --now mirage-guard.timer
+          sudo systemctl start mirage-guard.service
+          test "$(state)" = true
+          sudo nft delete table inet mirage_egress
+          for _ in $(seq 45); do test "$(state)" = true || break; sleep 2; done
+          test "$(state)" = false
+          sudo journalctl --sync
+          sudo journalctl -q -u mirage-guard.service -p err | grep 'egress block .* is missing'
+          # it stays stopped, also when Docker (and with it the table) comes back
+          sudo systemctl restart docker
+          sudo nft list table inet mirage_egress > /dev/null
+          if sudo systemctl start mirage-guard.service; then exit 1; fi
+          test "$(state)" = false
+          # one rule missing is as bad as no table
+          docker compose up -d --wait --wait-timeout 90
+          sudo systemctl start mirage-guard.service
+          sudo nft flush chain inet mirage_egress input
+          if sudo systemctl start mirage-guard.service; then exit 1; fi
+          test "$(state)" = false
+          sudo systemctl restart mirage-egress.service
+          docker compose up -d --wait --wait-timeout 90
+          sudo systemctl start mirage-guard.service
+
       - name: Retention runs in the container
         run: sudo systemctl start mirage-retention.service
 

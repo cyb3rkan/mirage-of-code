@@ -2,6 +2,7 @@ import asyncio
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
@@ -152,3 +153,53 @@ def test_check_refuses_what_strict_fingerprint_refuses(tmp_path, monkeypatch):
     cfg.write_text(persona + "server:\n  strict_fingerprint: true\n", encoding="utf-8")
     result = runner.invoke(app, ["serve", "--check", "-c", str(cfg)])
     assert result.exit_code == 3 and "error: something is missing" in result.output
+
+
+# --- mirage disk (deploy/guard.sh reads the exit code) -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("used", "free", "code", "text"),
+    [
+        (790, 210, 0, "79% full"),
+        (791, 209, 10, "warning: the event log's disk is 80% full"),
+        (890, 110, 10, "warning"),
+        (891, 109, 11, "critical: the event log's disk is 90% full"),
+        (1000, 0, 11, "100% full, 0 MB left (limit 90%)"),
+        (0, 0, 0, "0% full"),
+    ],
+)
+def test_disk_levels(tmp_path, monkeypatch, used, free, code, text):
+    asked = []
+
+    def disk_usage(folder):
+        asked.append(folder)
+        # total also has the blocks reserved for root: not counted, as in df
+        return SimpleNamespace(total=used + free + 50, used=used, free=free)
+
+    monkeypatch.setattr(cli.shutil, "disk_usage", disk_usage)
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("logging:\n  event_log: logs/new/mirage.json\n", encoding="utf-8")
+    result = runner.invoke(app, ["disk", "-c", str(cfg)])
+    assert result.exit_code == code and text in result.output
+    assert asked == [tmp_path.resolve()]  # logs/new is not there yet
+
+
+def test_disk_limits_come_from_the_config(tmp_path):
+    cfg = tmp_path / "config.yaml"
+    limits = "logging:\n  disk_warning_percent: {}\n  disk_critical_percent: {}\n"
+    cfg.write_text(limits.format(90, 90), encoding="utf-8")
+    result = runner.invoke(app, ["disk", "-c", str(cfg)])
+    assert result.exit_code == 2 and "must be below" in result.output
+    cfg.write_text(limits.format(0, 1), encoding="utf-8")
+    assert runner.invoke(app, ["disk", "-c", str(cfg)]).exit_code == 11  # a real disk
+
+
+def test_disk_that_cannot_be_checked(tmp_path, monkeypatch):
+    def fail(folder):
+        raise OSError("no such device")
+
+    monkeypatch.setattr(cli.shutil, "disk_usage", fail)
+    cfg = tmp_path / "config.yaml"
+    cfg.write_text("{}\n", encoding="utf-8")
+    assert runner.invoke(app, ["disk", "-c", str(cfg)]).exit_code == 1

@@ -4,7 +4,8 @@
 > Windows yalnız geliştirme içindir. **Sağlayıcı henüz seçilmedi; hiçbir yere kurulmadı.** Adımların parçaları yerelde
 > (Docker Desktop) denendi; CI işi hazır ama ilk kez push'tan sonra koşacak. Bir VPS'te uçtan uca denenmedi.
 
-Önerilen yol Docker'dır (A). Docker'sız kurulum B bölümünde.
+Tek desteklenen yol Docker'dır (A). **Docker'sız kurulum desteklenmiyor** (B): çıkış engeli, bekçi ve kontrol komutu konteynere
+göre yazıldı; onlarsız bir honeypot internete açılmaz.
 
 ## Operatör kontrol listesi: internete açmadan önce
 
@@ -22,12 +23,13 @@ Honeypot, **her satır ✅ olmadan** dışarı açılmaz. Durum sütunu depodaki
 | 8 | Engel yeniden başlatmadan sonra da var | ⬜ sunucuda | `sudo reboot`, sonra 7'yi tekrarla |
 | 9 | Saldırganın gerçek adresi log'a geçiyor | ⬜ sunucuda | Dışarıdan bağlan; `mirage report --list` kendi adresini göstermeli, `172.*` değil |
 | 10 | Log saklama zamanlandı | ⬜ sunucuda (birimler hazır) | `systemctl list-timers mirage-retention.timer` ve `systemctl start mirage-retention.service`; sonra düzenli olarak `systemctl --failed` (bozuk log dosyası takma ad adımını durdurur) |
-| 11 | Disk doluluk uyarısı | ⬜ yapılmadı: sağlayıcının izleme aracına bağlı | %80'de uyarı; dene. Log'un toplam boyut sınırı **yok** |
+| 11 | Disk doluluğu izleniyor | ⬜ sunucuda (bekçi hazır) | A.7'deki deneme: eşiği düşür, `journalctl -u mirage-guard -p warning` uyarıyı göstermeli. Uyarı yalnız journal'a yazılır; e-posta/SMS için sağlayıcının izleme aracı. Log'un toplam boyut sınırı **yok** |
 | 12 | Parmak izi dışarıdan ref ile aynı | ⬜ sunucuda | `ssh-audit`, `nmap` (docs/fingerprint.md); 22 dışındaki açık portlar beklediklerin mi |
 | 13 | LLM: kalıcı önbellek ve ön üretim | ⬜ yapılmadı (BACKLOG) | LLM kapalı açılırsa (`llm.model: null`) gerekmez |
 | 14 | `PerSourcePenalties` taklidi | ⬜ yapılmadı (BACKLOG) | Yapılacak ya da kabul edilen risk olarak Erkan karar verecek |
 | 15 | Takma ad biçimleri, LLM metni işareti, çok adresli saldırgan | ⬜ bilinen sınırlar (BACKLOG) | Yapılacak ya da kabul edilecek: Erkan karar verecek |
-| 16 | Acil durdurma biliniyor | ⬜ sunucuda | `docker compose down` (veriyi silmez); sağlayıcının konsolundan erişim denendi |
+| 16 | Bekçi çalışıyor: engel kaybolursa honeypot durur | ⬜ sunucuda (birimler hazır) | `systemctl is-active mirage-guard.timer`; sonra A.7'deki deneme: tabloyu sil, konteyner bir dakika içinde durmalı ve kendiliğinden açılmamalı |
+| 17 | Acil durdurma biliniyor | ⬜ sunucuda | `docker compose down` (veriyi silmez); sağlayıcının konsolundan erişim denendi |
 
 ## A. Docker ile
 
@@ -82,7 +84,9 @@ sudo nft list table inet mirage_egress
 - Tablo Docker'ın her başlangıcında yeniden yüklenir; yüklenemezse Docker başlamaz. `nftables` servisi başlatılınca ya da yeniden
   yüklenince de geri gelir (iki drop-in dosyası).
 - **Elle `nft flush ruleset` tabloyu siler ve Docker yeniden başlayana kadar engel yoktur.** Docker'ın kendi kuralları da silinir.
-  Ardından `sudo systemctl restart docker` ve `sudo deploy/check.sh`. Bunu kendiliğinden fark eden bir izleme yok (BACKLOG).
+  Bekçi (A.7) bunu en geç bir dakikada fark edip honeypot'u durdurur; o arada engel yoktur. Düzeltmek için
+  `sudo systemctl restart docker`, honeypot'u başlat, `sudo deploy/check.sh`.
+- Kural dosyasını değiştirirsen hemen yükle (`sudo systemctl restart mirage-egress`): bekçi yüklü tabloyu dosyayla karşılaştırır.
 - Sunucunun kendi trafiği (apt, imaj derleme) etkilenmez. İmaj derlenirken ağ gerekir; derleme başka bir köprüdedir.
 
 ### A.4 Yapılandır, önce yalnız localhost'ta çalıştır
@@ -128,12 +132,46 @@ sudo systemctl daemon-reload && sudo systemctl enable --now mirage-retention.tim
 
 90 günden eski log'larda adresler takma ada çevrilir, 365 günden eskiler **silinir** (docs/privacy.md). Etkin log'a dokunulmaz.
 
-### A.7 Güncelleme ve durdurma
+### A.7 Bekçi: çıkış engeli ve disk
+
+```bash
+sudo install -m 0755 deploy/guard.sh /usr/local/sbin/mirage-guard
+sudo install -m 0644 deploy/systemd/mirage-guard.{service,timer} /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now mirage-guard.timer
+```
+
+Dakikada bir çalışır. Her olay journal'a yazılır: `journalctl -u mirage-guard -p warning`.
+
+| Durum | Ne olur |
+|---|---|
+| Tablo yok, bir kuralı farklı ya da denetlenemiyor | Konteyner **durur** |
+| Disk `logging.disk_warning_percent` (80) ve üstü | Uyarı, honeypot çalışır |
+| Disk `logging.disk_critical_percent` (90) ve üstü | Konteyner **durur** |
+| Disk denetlenemiyor | Hata yazılır, honeypot çalışır |
+
+- Bekçi hiçbir şeyi **başlatmaz**; Docker ya da sunucu yeniden başlayınca da honeypot kapalı kalır. Siz başlatana kadar
+  `systemctl --failed` listesinde `mirage-guard.service` görünür. Nedeni düzeltip A.5'teki `up` komutuyla başlatın.
+- Ölçülen disk, `/data` biriminin bulunduğu disktir (`docker exec mirage-honeypot-1 mirage disk --config /etc/mirage/config.yaml`).
+- `deploy/config.yaml` değişince konteyneri yeniden başlatın: çoğu düzenleyici dosyayı yenisiyle değiştirir, konteyner eskisini görür.
+- Yalnız honeypot durdurulur; Ollama konteyneri kullanılıyorsa çalışmaya devam eder.
+
+Deneme (honeypot internete açılmadan önce):
+
+```bash
+sudo nft delete table inet mirage_egress
+sleep 70; docker ps -a --filter name=mirage-honeypot-1     # Exited
+sudo journalctl -u mirage-guard -p err -n 5
+sudo systemctl restart mirage-egress                       # tablo geri; honeypot'u siz başlatın
+```
+
+### A.8 Güncelleme ve durdurma
 
 - Güncelleme: `git pull`, `docker compose build`, `docker compose --env-file /etc/mirage/compose.env up -d --wait`,
   `sudo deploy/check.sh`. `--env-file` unutulursa honeypot 22'den 127.0.0.1:2222'ye döner; `check.sh` ilk satırda yayınlanan adresi
   yazar. Taban imajlar digest ile sabittir; güvenlik
   güncellemesi için `Dockerfile`'daki digest değiştirilmelidir.
+- `deploy/` altındaki dosyalar değiştiyse A.3, A.6 ve A.7'deki `install` komutlarını da yineleyin: sunucudaki kopyalar kendiliğinden
+  güncellenmez.
 - Durdurma: `docker compose down`. `--volumes` **eklemeyin**: log'lar ve host anahtarları silinir (yeni anahtar = dönen
   saldırgana "host key changed" uyarısı).
 
@@ -159,7 +197,10 @@ Sınırlar: tek ağ kartı, DHCP adresi, alt ağın içinde ağ geçidi, IPv6's�
 sağlayıcıda önce `engine/handlers/net.py` değişmeli. `files` yalnız düz dosyadır (`/var/lib/cloud/instance` gibi bağlantılar yok).
 Çekirdek sürümü persona'dan farklıysa profil reddedilir: `/boot`, modüller ve çıktılar yeniden ölçülür.
 
-## B. Docker'sız
+## B. Docker'sız: desteklenmiyor
+
+Honeypot'u Docker olmadan internete açmayın: çıkış engeli, `check.sh`, bekçi ve saklama birimleri yalnız konteyner içindir.
+Aşağıdaki iki adım **yalnız geliştirme** içindir: Linux'ta testleri persona'nın tam algoritma listesiyle çalıştırmak.
 
 ### B.1 Sistem paketleri
 
@@ -198,71 +239,9 @@ ldconfig -p | grep liboqs.so                                   # ctypes.util.fin
 nm -D /usr/local/lib/liboqs.so | grep OQS_KEM_ntruprime_sntrup761_keypair
 ```
 
-### B.3 Uygulama
+### B.3 Test
 
 ```bash
-sudo useradd --system --create-home --shell /usr/sbin/nologin mirage   # root olmayan kullanıcı
-sudo -u mirage -H bash -c '
-  curl -LsSf https://astral.sh/uv/install.sh | sh
-  git clone https://github.com/cyb3rkan/mirage-of-code.git ~/mirage-of-code
-  cd ~/mirage-of-code && ~/.local/bin/uv sync --locked --no-dev
-  cp config.example.yaml config.yaml
-'
-```
-
-`config.yaml`'da üretim için:
-
-```yaml
-server:
-  strict_fingerprint: true   # bir persona algoritması sunulamıyorsa sunucu AÇILMAZ (exit 3)
-```
-
-`strict_fingerprint: true` iken liboqs/libnettle eksikse `mirage serve` şu hatayla durur:
-`persona algorithms not available (kex: sntrup761x25519-sha512, ...)`. Böylece eksik kurulum sessizce
-parmak izi vermez.
-
-### B.4 Doğrulama
-
-```bash
-uv run mirage serve --check
+uv sync
 uv run pytest tests/test_ssh_server.py -k linux_offers_exact   # Linux'ta birebir algoritma testi
 ```
-
-Başka bir makineden (ör. Kali): `ssh-audit -p <port> <adres>` çıktısının `# key exchange algorithms` ve
-`# message authentication code algorithms` bölümleri ref-ubuntu ile aynı olmalı (docs/fingerprint.md).
-
-### B.5 Ağ
-
-`config.yaml`: `server.host: 0.0.0.0` ve `server.allow_non_loopback: true` (bilinçli olarak). Honeypot 2222'de dinler; 22'yi güvenlik
-duvarı yönlendirir. `setcap cap_net_bind_service` **kullanmayın**: uv'nin python'una yetki verir. Önce A.2.
-
-```
-# /etc/mirage/mirage-host.nft  (arayüz adını kendinize göre yazın)
-table inet mirage_host
-delete table inet mirage_host
-table inet mirage_host {
-    chain prerouting {
-        type nat hook prerouting priority dstnat; policy accept;
-        iifname "eth0" tcp dport 22 redirect to :2222
-    }
-    # 2222'ye doğrudan gelen, kapalı port görür: iki portta aynı OpenSSH honeypot'u ele verir
-    chain input {
-        type filter hook input priority filter; policy accept;
-        iifname "eth0" tcp dport 2222 ct original proto-dst 2222 reject with tcp reset
-    }
-    # mirage kullanıcısı yalnız cevap verir; istisna: aynı makinedeki Ollama
-    chain output {
-        type filter hook output priority filter; policy accept;
-        meta skuid "mirage" jump honeypot
-    }
-    chain honeypot {
-        ct state established ct direction reply accept
-        oifname "lo" ip daddr 127.0.0.1 tcp dport 11434 accept
-        counter drop
-    }
-}
-```
-
-Kontrol: `sudo -u mirage python3 -I deploy/egress_probe.py` her satırda `blocked` demeli. Bu tabloyu açılışta yükleyen ve honeypot'u başlatan
-birimler **yok**; yeniden başlatmadan sonra ikisi de elle yapılır. Bu yol CI'da denenmez. `uv sync` ve `git pull` da `mirage` kullanıcısıyla çalıştığı için güncellerken tabloyu kısa süre kaldırmak ve honeypot'u
-durdurmak gerekir.

@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
 import secrets
+import shutil
 import time
 from collections.abc import Callable, Iterator
 from datetime import UTC, datetime, timedelta
@@ -235,6 +237,31 @@ def health(config: ConfigOption = Path("config.yaml")) -> None:
         typer.echo(f"unhealthy: last heartbeat {age:.0f} s ago", err=True)
         raise typer.Exit(code=1)
     typer.echo("healthy")
+
+
+@app.command()
+def disk(config: ConfigOption = Path("config.yaml")) -> None:
+    """Exit 0 if the event log's disk has room, 10 from the warning level on, 11 from the
+    critical level on (logging.disk_*_percent)."""
+    logs = _load(config).logging
+    folder = logs.event_log.parent
+    while not folder.exists() and folder != folder.parent:
+        folder = folder.parent  # nothing logged yet
+    try:
+        usage = shutil.disk_usage(folder)
+    except OSError as exc:
+        typer.echo(f"error: cannot check the disk: {_reason(exc)}", err=True)
+        raise typer.Exit(code=1) from None
+    # like df: without the blocks reserved for root, rounded up
+    percent = math.ceil(100 * usage.used / max(usage.used + usage.free, 1))
+    text = f"the event log's disk is {percent}% full, {usage.free // 1_000_000} MB left"
+    if percent >= logs.disk_critical_percent:
+        typer.echo(f"critical: {text} (limit {logs.disk_critical_percent}%)")
+        raise typer.Exit(code=11)
+    if percent >= logs.disk_warning_percent:
+        typer.echo(f"warning: {text} (limit {logs.disk_warning_percent}%)")
+        raise typer.Exit(code=10)
+    typer.echo(text)
 
 
 def _shown(file: Path) -> str:
