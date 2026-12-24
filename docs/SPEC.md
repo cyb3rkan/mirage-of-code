@@ -671,8 +671,8 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 | `cowrie.command.input` | `input`, `route` (`builtin`/`static`/`vfs`/`handler`/`pregen`/`llm`/`pending`/`unmodelled`/`not_found`/`blocked`; M1'de geçici `echo`), `pasted` |
 | `mirage.command.output` | `input`, `output_len`, `latency_ms`, `route`, `exit_status` |
 | `mirage.input.raw` | `len`, `backspaces`, `tabs`, `arrows`, `controls`, `paste`, `ts_delta_ms` (içerik yok) |
-| `cowrie.session.file_download` | `url`, `outfile` (indirilmez), `source: llm` (yalnız host'u saldırgan değil LLM metni verdiyse, M8a) |
-| `mirage.ioc.decoded` | `encoding` (`base64`), `decoded` (kısaltılmış), `sha256`, `source: llm` (çözülen metin LLM'inse, M8a) |
+| `cowrie.session.file_download` | `url`, `outfile` (indirilmez), `source: llm` (LLM metninden gelmiş olabilir, M8a) |
+| `mirage.ioc.decoded` | `encoding` (`base64`), `decoded` (kısaltılmış), `sha256`, `source: llm` (aynı) |
 | `mirage.syntax.unsupported` | `input` (en çok 1024 karakter), `construct` (ör. `keyword for`, `here-document`) |
 | `mirage.transfer.rejected` | `kind: scp/sftp`, `detail` |
 | `mirage.llm.call` | `model`, `prompt_tokens`, `cached_prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms` (semafor alındıktan sonra), `wait_ms` (semafor), `cached` (bağlantı önbelleği), `outcome` (`ok`/`cache`/`timeout`/`blocked`/`error`/`cancelled`/`interrupted`) |
@@ -1559,9 +1559,9 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
   - **`| sh`: köken takibi.** LLM cevabı işaretlidir; işaret boru, `$(...)`, değişken, yönlendirme ve dosyadan geçerken
     taşınır (`Out.model`, `ShellState.model_*`). İşaretli metni çalıştıran `sh`/`eval`/`source` ya da işaretli argüman alan komut
     modelindir. Satır başına en çok 1 iç içe çağrı (ikincisi `unmodelled`, `nested`), toplam en çok 5 (`line_calls`).
-    İlk sürüm metin eşleştiriyordu; bağımsız inceleme bunun yavaş (31 sn donma) ve yanlış olduğunu gösterdi.
-  - **IOC:** URL modelin metninden geliyorsa ve host giriş satırında yoksa `source: llm` alır; rapor ayrı bölümde gösterir,
-    indirme kanıtı saymaz.
+    İşaret alias ve iç içe kabuklarda (`sudo -i`) da korunur. İlk sürüm metin eşleştiriyordu; bağımsız inceleme bunun yavaş (31 sn donma) ve yanlış olduğunu gösterdi.
+  - **IOC:** modelin metninden gelmiş olabilecek URL ve çözülmüş yük `source: llm` alır. Yalnız işarettir: saldırgan kendi
+    metnini modelinkiyle karıştırabilir, bu yüzden rapor onu listede ve ATT&CK kanıtında tutar, yanına not düşer.
   - **Döndürme (`storage/rotation.py`):** 50 MB'ta ya da yeni UTC gününün ilk olayında; `mirage-<UTC zaman>.json`, arka planda
     `.gz`. Yazma ve döndürme tek kilitte; yeniden adlandırma başarısızsa aynı dosyaya yazmaya devam edilir.
   - **Saklama:** otomatik silme yok. `mirage logs prune` ve `mirage logs pseudonymize` (varsayılan yaş 90 gün, `--dry-run`)

@@ -114,15 +114,16 @@ def render_text(
             add(_command_line(command, base))
         if len(session.commands) > MAX_SHOWN:
             add(f"  ... {len(session.commands) - MAX_SHOWN} more")
+
+    def maybe_llm(key: str) -> str:
+        return " [may be the LLM's own text]" if key in session.from_model else ""
+
     _section(lines, "Downloads (logged, never fetched)", [
-        f"{safe(url, 300)}" + (f" -> {safe(out, 120)}" if out else "")
+        f"{safe(url, 300)}" + (f" -> {safe(out, 120)}" if out else "") + maybe_llm(url)
         for url, out in session.downloads
     ])  # fmt: skip
-    _section(lines, "From the LLM's own text (not the attacker's)", [
-        safe(text, 300) for text in session.from_model
-    ])  # fmt: skip
     _section(lines, "Decoded payloads", [
-        f"{safe(enc, 16)} sha256 {safe(sha, 64)}: {safe(text, 300)}"
+        f"{safe(enc, 16)} sha256 {safe(sha, 64)}: {safe(text, 300)}{maybe_llm(sha)}"
         for enc, text, sha in session.decoded
     ])  # fmt: skip
     _section(lines, "Injection attempts", [

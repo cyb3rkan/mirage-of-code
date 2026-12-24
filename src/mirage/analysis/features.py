@@ -393,7 +393,8 @@ class Session:
     resizes: list[tuple[float, int, int]] = field(default_factory=list)
     env: list[tuple[str, str]] = field(default_factory=list)
     downloads: list[tuple[str, str]] = field(default_factory=list)  # url, outfile
-    # URLs and payloads only the LLM's text held (``apt list | sh``, M8a): no IOCs
+    # those of the URLs and payloads (sha256) that may be the LLM's own text, not the
+    # attacker's (``apt list | sh``, M8a)
     from_model: list[str] = field(default_factory=list)
     decoded: list[tuple[str, str, str]] = field(default_factory=list)  # encoding, text, sha256
     rejected: list[tuple[str, str]] = field(default_factory=list)  # kind, detail
@@ -583,13 +584,11 @@ class _Builder:
     def download(self, e: dict[str, Any], ts: float, _: int | None) -> None:
         if e.get("source") == "llm":
             _add(self.session.from_model, _text(e.get("url"), 2048))
-            return
         _add(self.session.downloads, (_text(e.get("url"), 2048), _text(e.get("outfile"), 512)))
 
     def decoded(self, e: dict[str, Any], ts: float, _: int | None) -> None:
         if e.get("source") == "llm":
-            _add(self.session.from_model, _text(e.get("decoded"), 2048))
-            return
+            _add(self.session.from_model, _text(e.get("sha256"), 64))
         _add(
             self.session.decoded,
             (_text(e.get("encoding"), 32), _text(e.get("decoded")), _text(e.get("sha256"), 64)),

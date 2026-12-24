@@ -94,6 +94,7 @@ from mirage.persona import facts
 from mirage.persona.loader import Persona, TrapFacts, User
 
 FIRST_DYNAMIC_UID = 1001
+_WORD_BREAKS = re.compile(r"[\s;&|(){}]+")
 MAX_MODEL_FILES = 256  # paths remembered as holding LLM text, per session
 _DECLARERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 MAX_TRAP_CONNECTIONS = 4096  # trap states kept (one per SSH connection, M7)
@@ -653,7 +654,9 @@ class EngineShell:
         self._remember(source)
         if items:
             self._ps0(out)
-        await self._execute(items, out, self._pending_start)
+        used = _WORD_BREAKS.split(source) if state.model_aliases else ()
+        with self._script_origin(any(w in state.model_aliases for w in used)):
+            await self._execute(items, out, self._pending_start)
         return bool(items)
 
     def _ps0(self, out: Out) -> None:
@@ -899,10 +902,10 @@ class EngineShell:
                 for name, value in assignments:
                     state.set_var(name, value)
                     if name in model_names or state.model_origin:
-                        state.model_vars.add(name)
+                        self._note_model_var(name)
                 self._routes.append(Route.BUILTIN)
                 return self._sub_status or 0
-            with self._temp_env(assignments):
+            with self._temp_env(assignments, model_names):
                 status = await self._dispatch(argv, inner)
                 if state.model_input:
                     self._note_model_exports(argv)
@@ -912,15 +915,21 @@ class EngineShell:
             self._finish_output(inner, table, out)
 
     @contextmanager
-    def _temp_env(self, assignments: list[tuple[str, str]]) -> Iterator[None]:
+    def _temp_env(
+        self, assignments: list[tuple[str, str]], model_names: set[str]
+    ) -> Iterator[None]:
         """``A=1 cmd``: exported to ``cmd`` only."""
         state = self.state
         saved = [(name, name in state.env, state.env.get(name)) for name, _ in assignments]
+        model_vars = state.model_vars
+        if assignments:
+            state.model_vars = (model_vars - {name for name, _ in assignments}) | model_names
         for name, value in assignments:
             state.env[name] = value[:8192]
         try:
             yield
         finally:
+            state.model_vars = model_vars | (state.model_vars - model_names)
             for name, existed, value in saved:
                 if existed:
                     state.env[name] = value
@@ -1137,19 +1146,28 @@ class EngineShell:
             return False
         names = {name_of(path) for path in state.model_files}
         return any(
-            name_of(arg) in names and normalize(arg, state.cwd) in state.model_files
+            name_of(arg) in names and self._real_path(arg) in state.model_files
             for arg in args
             if arg
         )
 
+    def _real_path(self, arg: str) -> str:
+        path = normalize(arg, self.state.cwd)
+        try:
+            return self.state.fs.resolve(path)  # /var/run/x is /run/x
+        except FSError:
+            return path
+
+    def _note_model_var(self, name: str) -> None:
+        state = self.state
+        if name in state.env or name in state.variables:  # not refused by MAX_VARS
+            state.model_vars.add(name)
+
     def _note_model_exports(self, argv: list[str]) -> None:
         """``export X="$(apt list)"``: X holds LLM text too."""
-        state = self.state
         if argv[0] in _DECLARERS:
             for arg in argv[1:]:
-                name = arg.partition("=")[0]
-                if name in state.env or name in state.variables:
-                    state.model_vars.add(name)
+                self._note_model_var(arg.partition("=")[0])
 
     @contextmanager
     def _script_origin(self, model: bool) -> Iterator[None]:
@@ -1286,11 +1304,11 @@ class EngineShell:
                 continue
             if sink.kind == "fd":
                 out.write(sink.fd, text)
+                if inner.model:
+                    out.mark_model()
             else:
                 files.setdefault(sink.path, []).append(text)
         if inner.model:
-            if any(sink.kind == "fd" for sink in table.values()):
-                out.mark_model()
             for path in files:
                 if len(state.model_files) < MAX_MODEL_FILES:
                     state.model_files.add(path)

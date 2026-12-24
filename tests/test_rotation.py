@@ -6,6 +6,7 @@ import json
 import os
 import re
 import threading
+import time
 from datetime import UTC, datetime, timedelta
 
 import pytest
@@ -572,7 +573,7 @@ def test_pseudonyms_replace_whole_addresses_only():
     assert clean(f"[{six}]:22 2001:DB8::1, 2001:0db8:0000:0000:0000:0000:0000:0001", six) == (
         f"[{v6}]:22 {v6}, {v6}"
     )
-    for text in ("2001:db8::12", "2001:db8::1:5", "12001:db8::1", "1:2001:db8::1"):
+    for text in ("2001:db8::12", "12001:db8::1"):
         assert clean(text, six) == text
 
 
@@ -711,3 +712,33 @@ async def test_a_failed_compression_is_retried_at_the_next_rotation(tmp_path, mo
             await command(log, f"n{number} " + "x" * 60)
     rotated = rotation.rotated_files(path)
     assert len(rotated) > 1 and all(rotation.is_compressed(f) for f in rotated)
+
+
+@pytest.mark.parametrize(
+    "text",
+    # "ADDR:5" and "1:ADDR" are ambiguous (a port, a label or another address): replaced
+    [
+        "{}:5",
+        "addr:{}",
+        "host:{}",
+        "tcp6:{}",
+        "deadbeef:{}",
+        "{}:80",
+        "2001:db8::0.0.0.1",
+        "at {}.",
+    ],
+)
+def test_an_ipv6_address_next_to_other_text_is_replaced(text):
+    pseudonymizer = rotation.Pseudonymizer(b"k" * 32)
+    address = "2001:db8::1"
+    event = pseudonymizer.event({"src_ip": address, "input": text.format(address)})
+    assert event["src_ip"] in event["input"] and "db8" not in event["input"]
+
+
+@pytest.mark.parametrize("unit", ["a", ":", "a:", "ffff::", "1.", "abcd:"])
+@pytest.mark.parametrize("address", ["2001:db8::1", "192.0.2.1"])
+def test_a_hostile_field_does_not_stall_the_pseudonyms(address, unit):
+    pseudonymizer = rotation.Pseudonymizer(b"k" * 32)
+    start = time.perf_counter()
+    pseudonymizer.event({"src_ip": address, "password": unit * (400_000 // len(unit))})
+    assert time.perf_counter() - start < 5  # 64,000 characters took 35 s

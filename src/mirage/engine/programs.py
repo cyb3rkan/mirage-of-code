@@ -56,7 +56,9 @@ def _split_url(raw: str) -> tuple[str, str, int] | None:
 
 def log_download(state: ShellState, url: str, outfile: str) -> None:
     source = {}
-    if state.from_model:  # a URL the LLM made up is no IOC, unless the attacker named it
+    # A URL the LLM may have made up is only flagged: a script can mix its text with the
+    # attacker's, so the report never leaves it out
+    if state.from_model:
         parts = _split_url(url)
         if (parts[1] if parts else url).lower() not in state.input_line.lower():
             source = {"source": "llm"}

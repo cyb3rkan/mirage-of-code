@@ -61,6 +61,9 @@ Ayrıntı: SPEC §11 M8a "Uygulama kararları".
 - **Alt ajanlar:** log yarısını biri yazdı, incelemeyi kodu yazmamış başka biri yaptı.
 - **Bağımsız inceleme:** 2 yüksek, 2 orta, 5 düşük; hepsi ele alındı. Yüksek: metin eşleştirme tek oturumla sunucuyu 31 sn
   donduruyordu; saldırganın URL'si `source: llm` işaretlenebiliyordu. İkisi de köken takibiyle kapandı, senaryolar testte.
+- **İkinci inceleme (yalnız düzeltmeler) + otomatik tarama:** hepsi düzeltildi. Başlıcaları: IPv6'lı saldırganın uzun parolası
+  `logs pseudonymize`'ı kilitliyordu (karesel regex); LLM metniyle karıştırılan URL/yük rapordan düşebiliyordu (artık yalnız
+  işaretlenir); sınırsız değişken adı kümesi; işaretin `export`, `sudo -i`, alias ve `/var/run` yolunda kaybolması.
 - **Kalan (BACKLOG):** saklamanın zamanlanması (M8b), kodlanmış adreslerin takma adı, çok adresli saldırgan, bağlantılar arası
   R5 önerisi (Erkan'ın kararı).
 

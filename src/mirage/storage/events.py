@@ -151,6 +151,7 @@ class EventLog:
         self._retry_at = 0.0
         self._warned = False
         self._compressor: ThreadPoolExecutor | None = None
+        self._queued: set[Path] = set()  # files waiting for it
 
     @property
     def path(self) -> Path:
@@ -366,20 +367,20 @@ class EventLog:
             logger.warning("cannot look for uncompressed logs: %s", exc)
             return
         for file in files:
-            if not rotation.is_compressed(file):
+            if not rotation.is_compressed(file) and file not in self._queued:
                 self._compress(file)
 
     def _compress(self, file: Path) -> None:
         assert self._compressor is not None  # noqa: S101 - set by _open
         try:
-            self._compressor.submit(_compress, file)
+            job = self._compressor.submit(_compress, file)
+            self._queued.add(file)
+            job.add_done_callback(lambda _: self._queued.discard(file))
         except RuntimeError as exc:  # no thread to be had: the next start compresses it
             logger.warning("cannot compress %s now: %s", file.name, exc)
 
 
 def _compress(file: Path) -> None:
-    if not file.exists():  # queued twice: already compressed
-        return
     try:
         rotation.compress(file)
     except OSError as exc:  # stays readable as it is; the next start tries again

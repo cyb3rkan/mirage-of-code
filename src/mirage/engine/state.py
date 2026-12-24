@@ -235,6 +235,7 @@ class ShellState:
     model_input: bool = False
     model_files: set[str] = field(default_factory=set)
     model_vars: set[str] = field(default_factory=set)
+    model_aliases: set[str] = field(default_factory=set)
     model_reads: int = 0  # expansions that gave model text ($(...), a variable)
     # Of this input line: its text, model calls, those made by the model's own text,
     # refusals logged.
@@ -324,7 +325,8 @@ class ShellState:
     def set_var(self, name: str, value: str, *, export: bool = False) -> None:
         """Assign a variable, within memory limits (attackers can double strings in a loop)."""
         value = value[:MAX_VAR_BYTES]
-        self.model_vars.discard(name)
+        if value != self.variables.get(name, self.env.get(name)):  # not `export X`
+            self.model_vars.discard(name)
         known = name in self.env or name in self.variables
         if not known and len(self.env) + len(self.variables) >= MAX_VARS:
             return
@@ -346,6 +348,7 @@ class ShellState:
         if name not in self.aliases and len(self.aliases) >= MAX_ALIASES:
             return
         self.aliases[name] = value[:MAX_VAR_BYTES]
+        (self.model_aliases.add if self.from_model else self.model_aliases.discard)(name)
 
     def error_prefix(self) -> str:
         """How bash prefixes its own error messages in this kind of shell.

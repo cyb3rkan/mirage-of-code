@@ -199,7 +199,21 @@ def load_secret(path: Path, *, create: bool) -> bytes | None:
     return bytes.fromhex(text)
 
 
-_IPV6_LIKE = re.compile(r"[0-9a-f]*:[0-9a-f:]+", re.IGNORECASE)
+# Bounded groups: an unbounded one is quadratic on a long run of hex digits
+_IPV6_LIKE = re.compile(r"(?:(?<![0-9a-f])[0-9a-f]{1,4})?:[0-9a-f:.]{1,60}", re.IGNORECASE)
+
+
+def _readings(text: str) -> Iterator[tuple[str, str, str]]:
+    """What may be the address in ``text``: all of it, or without a label ("tcp6:ADDR"),
+    a port ("ADDR:80") or punctuation. When in doubt, the address is replaced."""
+    heads = (0, text.index(":") + 1)
+    tails = [len(text), text.rindex(":")]
+    if text[-1] in ".:":
+        tails.append(len(text) - 1)
+    for start in heads:
+        for end in tails:
+            if start < end:
+                yield text[:start], text[start:end], text[end:]
 
 
 def _parsed(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -241,11 +255,10 @@ class Pseudonymizer:
             return pseudonym, lambda other: pattern.sub(pseudonym, other)
 
         def replace(match: re.Match[str]) -> str:  # any spelling of the same address
-            found = match[0]
-            for tail in ("", ":"):  # "from 2001:db8::1: refused"
-                if found.endswith(tail) and _parsed(found.removesuffix(tail)) == address:
-                    return pseudonym + tail
-            return found
+            for head, body, tail in _readings(match[0]):
+                if _parsed(body) == address:
+                    return head + pseudonym + tail
+            return match[0]
 
         return pseudonym, lambda other: _IPV6_LIKE.sub(replace, other)
 

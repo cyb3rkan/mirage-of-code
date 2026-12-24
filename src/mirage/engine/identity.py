@@ -25,6 +25,7 @@ class Frame:
     cwd: str
     env: dict[str, str | None]
     variables: dict[str, str]
+    model_vars: set[str]
     aliases: dict[str, str]
     top_shell: str
     umask: int
@@ -57,6 +58,7 @@ def push(
             cwd=state.cwd,
             env=dict(state.env),
             variables=dict(state.variables),
+            model_vars=set(state.model_vars),
             aliases=dict(state.aliases),
             top_shell=state.top_shell,
             umask=state.umask,
@@ -84,6 +86,7 @@ def pop(state: ShellState) -> str:
     state.user, state.gids = frame.user, frame.gids
     state.cwd, state.env = frame.cwd, frame.env
     state.variables, state.aliases = frame.variables, frame.aliases
+    state.model_vars = frame.model_vars
     state.top_shell = frame.top_shell
     state.shell_name = frame.top_shell
     state.umask = frame.umask

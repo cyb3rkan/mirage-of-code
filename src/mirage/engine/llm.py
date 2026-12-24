@@ -474,6 +474,9 @@ class LLMService:
                 state, session, usage, received, "cancelled", start, acquired, first, charge, prompt
             )
             raise
+        self._record(
+            state, session, usage, received, outcome, start, acquired, first, charge, prompt
+        )
         if outcome != "ok" and shown and not at_line_start:
             fd = shown[-1][0]
             out.write(fd, "\n")  # the cut line still ends (the prompt starts on a new line)
@@ -485,9 +488,6 @@ class LLMService:
             # the same command shows the same answer again, a cut one included
             session.cache[key] = Answer(tuple(shown), status)
             session.history.append((request.command, text))
-        self._record(
-            state, session, usage, received, outcome, start, acquired, first, charge, prompt
-        )
         return status
 
     def _record(

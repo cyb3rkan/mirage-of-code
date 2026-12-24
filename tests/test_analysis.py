@@ -687,9 +687,19 @@ def test_cli_empty_session_id_is_no_id():
     assert result.exit_code == 2
 
 
-def test_a_url_of_the_llms_text_is_no_ioc(tmp_path):
+def test_a_url_that_may_be_the_llms_is_flagged_not_hidden(tmp_path):
     base = {"session": "s1", "timestamp": "2026-12-24T10:00:00.000000Z", "src_ip": "192.0.2.1"}
-    event = {**base, "eventid": "cowrie.session.file_download", "url": "http://made-up.example/x"}
-    path = _jsonl(tmp_path, {**event, "source": "llm"})
+    url, sha = "http://mixed.example/x.sh", "ab" * 32
+    path = _jsonl(
+        tmp_path,
+        {**base, "eventid": "cowrie.session.file_download", "url": url, "source": "llm"},
+        {**base, "eventid": "mirage.ioc.decoded", "encoding": "base64", "decoded": "id",
+         "sha256": sha, "source": "llm"},
+        {**base, "eventid": "cowrie.session.file_download", "url": "http://plain.example/y"},
+    )  # fmt: skip
     session = build_sessions(read_events(path))["s1"]
-    assert session.downloads == [] and session.from_model == ["http://made-up.example/x"]
+    assert [u for u, _ in session.downloads] == [url, "http://plain.example/y"]
+    assert [d[2] for d in session.decoded] == [sha]
+    assert session.from_model == [url, sha]
+    text = render_text(session, AnalysisConfig())
+    assert text.count("[may be the LLM's own text]") == 2

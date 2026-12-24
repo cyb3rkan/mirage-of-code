@@ -10,6 +10,7 @@ import pytest
 from mirage.config import AuthConfig, LLMConfig
 from mirage.engine.llm import LLMService, ModelQueue
 from mirage.engine.router import Engine
+from mirage.engine.state import MAX_VARS
 from mirage.models import EventId, Interrupted, Route, ShellContext
 from mirage.persona.loader import load_persona
 from mirage.sources import Source, SourceTable, source_key
@@ -221,6 +222,8 @@ CHAIN = "dpkg -l curl\napt list --installed\nsnap list\n"
         "{ apt moo; } | sh",
         "bash -c 'apt moo' | sh",
         'export X="$(apt moo)"; bash -c "$X"',
+        'X=$(apt moo); export X; bash -c "$X"',
+        "apt moo > /var/run/x; sh /var/run/x",
         # words of the model's commands typed first (independent review)
         ": list --installed dpkg -l curl snap; apt moo | sh",
     ],
@@ -262,6 +265,8 @@ async def test_a_decoded_payload_is_the_attackers_own(persona):
         "dpkg -l nginx; P=cu; dpkg -l ${P}rl; dpkg -l ${P}ps; apt list --upgradable",
         "apt moo > /dev/null; bash -c 'dpkg -l curl; dpkg -l cups; dpkg -l vim'",
         "X=$(apt moo); X=curl; dpkg -l $X; dpkg -l ${X}x; dpkg -l y$X",
+        "X=$(apt moo); X=nginx bash -c 'dpkg -l $X; dpkg -l a$X; dpkg -l b$X'",
+        'eval $(apt moo >/dev/null; echo "dpkg -l a1; dpkg -l b1; dpkg -l c1")',
         "apt moo > /tmp/x; echo 'dpkg -l a1; dpkg -l b1; dpkg -l c1' > /tmp/x; sh /tmp/x",
     ],
 )
@@ -352,3 +357,26 @@ async def test_a_call_without_usage_still_costs_its_prompt(persona, reply):
     await s.shell().run(FREE[0])
     (charge,) = s.table.get(A).llm_calls
     assert charge.tokens > 20
+
+
+async def test_names_of_refused_variables_are_not_kept(persona):
+    shell = Setup(persona, FakeLLM(default="ok\n")).shell(mode="interactive")
+    await shell.run("apt moo > /dev/null; M=$(apt moo)")
+    for start in range(0, 1000, 50):
+        await shell.run("; ".join(f"v{n}=$M" for n in range(start, start + 50)))
+    assert len(shell.state.model_vars) <= MAX_VARS
+
+
+@pytest.mark.parametrize(
+    "lines",
+    [
+        ["X=$(apt moo)", "sudo -i", "X=1", "exit", 'eval "$X"'],
+        ['alias q="$(apt moo)"', "q"],
+    ],
+)
+async def test_the_mark_survives_nested_shells_and_aliases(persona, lines):
+    fake = FakeLLM({"apt moo": CHAIN}, default="ok\n")
+    shell = Setup(persona, fake).shell(mode="interactive")
+    for line in lines:
+        result = await shell.run(line)
+    assert len(fake.calls) == 2 and blocked(result) == ["nested"]
