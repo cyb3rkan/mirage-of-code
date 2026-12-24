@@ -356,6 +356,10 @@ tmux 3.7c'de 40 ve 80 sütunda, tuzaksız dosyanın aynı komutuyla. "Aynı": ek
 Kalan riskler:
 - **İçerik oturumdan oturuma değişir:** `md5sum` farklıdır. İki bağlantıda özet alan ya da dosyayı indirip
   karşılaştıran biri tuzağı fark eder.
+- **İki bağlantıda iki farklı parola (M7c, kabul edilen risk):** gizli notu iki bağlantıda okuyan biri `shop_maint` için
+  farklı parolalar görür ve ikisi de çalışır; gerçek bir sunucuda bu olmaz. Gerekçe: parola notun gizli kısmındadır, ekrana
+  bakan insan onu görmez. Parola bağlantılar arasında sabit kalsaydı, aynı NAT adresinin arkasındaki farklı saldırganları
+  ayırt edecek bir şey kalmaz, yanlışlıkla tek aktör sayılırlardı.
 - **Satırı kesen ya da eşleştiren komutlar:** `cut -d' ' -f1-3`, `awk '{print $2}'`, `head -c 300`, `tail -c 200` notun bir
   parçasını gösterebilir; `sort` tuzaklı satırın yerini değiştirebilir, `grep '^-'` o satırı atlar, `grep -c mysql` 0 yerine 1 verir.
 - **Boyut görünen metinden büyük:** ekranda ~350 karakterlik metin, `wc -c` 945. Tuzak açılıp kapatılırsa boyut

@@ -318,6 +318,29 @@ def pseudonymize(
     return result
 
 
+_PSEUDONYM = re.compile(r"ip-[0-9a-f]{16}")
+
+
+def holds_pseudonyms(file: Path) -> bool:
+    """Whether an event of a rotated log has a pseudonym as its source address (the same
+    text in what an attacker typed does not count). Stops at the first one."""
+    with gzip.open(file, "rb") if is_compressed(file) else file.open("rb") as fh:
+        while line := fh.readline(MAX_LINE_BYTES):
+            if b'"ip-' not in line:
+                continue
+            try:
+                event = json.loads(line)
+            except (ValueError, RecursionError):
+                continue
+            if not isinstance(event, dict):
+                continue
+            several = event.get("src_ips")  # mirage.connection.dropped
+            found = [event.get("src_ip"), *(several if isinstance(several, list) else ())]
+            if any(isinstance(ip, str) and _PSEUDONYM.fullmatch(ip) for ip in found):
+                return True
+    return False
+
+
 class _Unchanged(Exception):
     """Nothing was replaced: drop the temporary file."""
 

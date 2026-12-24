@@ -332,6 +332,24 @@ def logs_prune(
         raise typer.Exit(code=1)
 
 
+def _warn_new_key(key_file: Path, files: list[Path]) -> None:
+    """The key is missing: say so if logs were already changed with it."""
+    for file in files:
+        try:
+            found = rotation.holds_pseudonyms(file)
+        except READ_ERRORS:
+            continue  # damaged: reported when it is its turn
+        if found:
+            typer.echo(
+                f"warning: the pseudonym key {_shown(key_file)} is missing, but {_shown(file)} "
+                "already holds pseudonyms made with it. A new key gives the same address "
+                "another pseudonym: old and new records will not match. To keep them "
+                "matching, stop and restore the old key file.",
+                err=True,
+            )
+            return
+
+
 @logs_app.command("pseudonymize")
 def logs_pseudonymize(
     older_than: OlderThanOption = None,
@@ -347,8 +365,13 @@ def logs_pseudonymize(
         typer.echo(f"skipped {_shown(file)}: not compressed yet (mirage serve does that)")
     if not ready:
         return
+    key_file = cfg.logging.pseudonym_secret
     try:
-        secret = rotation.load_secret(cfg.logging.pseudonym_secret, create=not dry_run)
+        secret = rotation.load_secret(key_file, create=False)
+        if secret is None:
+            _warn_new_key(key_file, _listed(rotation.rotated_files, cfg.logging.event_log))
+            if not dry_run:
+                secret = rotation.load_secret(key_file, create=True)
     except rotation.SecretError as exc:
         typer.echo(f"error: {_reason(exc)}", err=True)
         raise typer.Exit(code=2) from None

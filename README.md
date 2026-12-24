@@ -92,8 +92,8 @@ uv run pytest -n auto                      # tests (no SSH client, no Ollama nee
 the address keyed with `data/pseudonym_secret` (made on first use, gitignored, 0600 on POSIX;
 `logging.pseudonym_secret` in `config.yaml`). The same address keeps the same pseudonym as long
 as the key is the same. If the key is lost or replaced, files already changed keep their old
-pseudonyms, new ones differ, and the two can no longer be matched; a damaged key file is an
-error, never silently replaced. Whoever has the key can recover the addresses by trying them
+pseudonyms, new ones differ, and the two can no longer be matched: the command warns before it
+makes a new key next to such files. A damaged key file is an error, never silently replaced. Whoever has the key can recover the addresses by trying them
 all, so keep it out of shared logs (deleting it makes the pseudonyms final).
 
 ## Example report

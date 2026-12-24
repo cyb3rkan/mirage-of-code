@@ -633,6 +633,38 @@ def test_pseudonymize(config, log):
     assert old.read_bytes() == after[old] and secret.read_text(encoding="ascii") == key
 
 
+@pytest.mark.parametrize("suffix", [".gz", ""])
+@pytest.mark.parametrize("src", [{"src_ip": "ip-" + "0a" * 8}, {"src_ips": ["ip-" + "0a" * 8]}])
+def test_a_missing_key_is_said_before_a_new_one_is_made(config, log, monkeypatch, src, suffix):
+    rotated_name(log, 70).write_bytes(b"damaged")  # does not hide the next one
+    done = write(rotated_name(log, 60, suffix), event() | src)
+    secret = config.parent / "keys" / "secret"
+    dry = logs("pseudonymize", config, "--dry-run", "--older-than", "0")
+    assert "warning: the pseudonym key" in dry.output and done.name in dry.output
+    assert not secret.exists()
+
+    order = []
+    load, warn = rotation.load_secret, cli._warn_new_key
+    monkeypatch.setattr(
+        rotation,
+        "load_secret",
+        lambda p, *, create: (order.append(create), load(p, create=create))[1],
+    )
+    monkeypatch.setattr(cli, "_warn_new_key", lambda *a: (order.append("warn"), warn(*a)))
+    first = logs("pseudonymize", config)
+    assert "old and new records will not match" in first.output
+    assert order == [False, "warn", True] and secret.exists()
+    assert "warning" not in logs("pseudonymize", config).output  # the key is there now
+
+
+def test_no_warning_without_earlier_pseudonyms(config, log):
+    typed = "ip-" + "0a" * 8  # an attacker can type one
+    write(rotated_name(log, 50), event(input=typed, username=typed), event(input=f'"{typed}"'))
+    result = logs("pseudonymize", config)
+    assert result.exit_code == 0 and "warning" not in result.output
+    assert (config.parent / "keys" / "secret").exists()
+
+
 def test_pseudonymize_leaves_a_corrupt_file(config, log):
     broken = rotated_name(log, 50)
     broken.write_bytes(write(rotated_name(log, 60), event()).read_bytes()[:-4])
