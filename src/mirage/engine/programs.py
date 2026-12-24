@@ -55,7 +55,12 @@ def _split_url(raw: str) -> tuple[str, str, int] | None:
 
 
 def log_download(state: ShellState, url: str, outfile: str) -> None:
-    state.emit(EventId.FILE_DOWNLOAD, url=url[:2048], outfile=outfile[:1024])
+    source = {}
+    if state.from_model:  # a URL the LLM made up is no IOC, unless the attacker named it
+        parts = _split_url(url)
+        if (parts[1] if parts else url).lower() not in state.input_line.lower():
+            source = {"source": "llm"}
+    state.emit(EventId.FILE_DOWNLOAD, url=url[:2048], outfile=outfile[:1024], **source)
 
 
 # --- wget -----------------------------------------------------------------------------

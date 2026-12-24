@@ -553,7 +553,8 @@ def xxd(state: ShellState, argv: list[str], out: Out) -> int:
         if raw:
             digest = hashlib.sha256(raw).hexdigest()
             shown = text[:DECODED_LOG_CHARS]
-            state.emit(EventId.IOC_DECODED, encoding="hex", decoded=shown, sha256=digest)
+            source = {"source": "llm"} if state.model_input else {}
+            state.emit(EventId.IOC_DECODED, encoding="hex", decoded=shown, sha256=digest, **source)
     else:
         if skip < 0:
             if source == "-":

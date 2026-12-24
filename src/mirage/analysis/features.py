@@ -16,19 +16,25 @@ import gzip
 import itertools
 import json
 import math
+import os
 import re
 import shlex
 import statistics
-from collections.abc import Iterable, Iterator
+import time
+import zlib
+from collections import OrderedDict
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TextIO
+
+from mirage.storage import rotation
 
 MAX_LINE_CHARS = 1_000_000  # longer lines are skipped (mirage caps an event far below)
 MAX_TEXT = 4096  # characters of an attacker string kept per field
 MAX_ITEMS = 2000  # commands, logins, keystroke chunks... kept per session
-MAX_SESSIONS = 200_000  # sessions read from one log (later ones are not read)
+MAX_SESSIONS = 200_000  # sessions kept from one log (the oldest go first)
 MAX_EPOCH = 253_402_214_400.0  # 9999-12-31 (datetime's last year, any time zone)
 MAX_LATENCY_MS = 86_400_000  # a day: anything longer is not a command's run time
 
@@ -42,22 +48,93 @@ def read_events(path: Path) -> Iterator[dict[str, Any]]:
     longer than :data:`MAX_LINE_CHARS` (read in bounded pieces)."""
     opener = gzip.open if path.suffix == ".gz" else open
     with opener(path, "rt", encoding="utf-8", errors="replace") as fh:
-        skipping = False
-        while chunk := fh.readline(MAX_LINE_CHARS):
-            if skipping:  # the rest of a line that was too long
-                skipping = not chunk.endswith("\n")
-                continue
-            if len(chunk) >= MAX_LINE_CHARS and not chunk.endswith("\n"):
-                skipping = True
-                continue
-            line = chunk.strip().removeprefix("[").removesuffix(",").removesuffix("]").strip()
-            if not line:
-                continue
+        yield from _parse_lines(fh)
+
+
+READ_ERRORS = (OSError, EOFError, zlib.error)  # unreadable, or a broken .gz
+_OPEN_TRIES = 20
+
+
+def read_series(
+    path: Path, on_error: Callable[[Path, Exception], None]
+) -> Iterator[dict[str, Any]]:
+    """The events of a rotated log: its rotated files, oldest first, then ``path`` itself
+    (which may be missing). It can be read while the honeypot writes and rotates.
+
+    A rotated file that cannot be read (to its end) is reported to ``on_error``; the
+    events before the damage and the other files are still read."""
+    active, rotated = _open_series(path)
+    try:
+        for file in rotated:
             try:
-                record = json.loads(line)
-            except (ValueError, RecursionError):  # RecursionError: deeply nested JSON
-                continue
-            yield from _events_of(record)
+                yield from _read_rotated(file)
+            except READ_ERRORS as exc:
+                on_error(file, exc)
+        if active is not None:
+            yield from _parse_lines(active)
+    finally:
+        if active is not None:
+            active.close()
+
+
+def _open_series(path: Path) -> tuple[TextIO | None, list[Path]]:
+    """The open active log and the files rotated before it. If the log was rotated between
+    the two steps, its events would be in both (or in neither): then start over."""
+    for attempt in range(_OPEN_TRIES):
+        if attempt:
+            time.sleep(0.05)
+        try:
+            active = open(path, encoding="utf-8", errors="replace")  # noqa: SIM115
+        except FileNotFoundError:
+            active = None
+        try:
+            rotated = rotation.series(path)
+            try:
+                now = os.stat(path)
+            except FileNotFoundError:
+                now = None
+            if active is None or now is None:
+                same = active is None and now is None
+            else:
+                same = os.path.samestat(os.fstat(active.fileno()), now)
+        except BaseException:
+            if active is not None:
+                active.close()
+            raise
+        if same:
+            return active, rotated
+        if active is not None:
+            active.close()
+    raise OSError("the log is being rotated too often to read it")
+
+
+def _read_rotated(file: Path) -> Iterator[dict[str, Any]]:
+    try:
+        yield from read_events(file)
+    except (FileNotFoundError, PermissionError):  # only from opening it
+        archive = rotation.compressed(file)
+        if rotation.is_compressed(file) or not archive.exists():
+            raise
+        yield from read_events(archive)  # compressed since the files were listed
+
+
+def _parse_lines(fh: TextIO) -> Iterator[dict[str, Any]]:
+    skipping = False
+    while chunk := fh.readline(MAX_LINE_CHARS):
+        if skipping:  # the rest of a line that was too long
+            skipping = not chunk.endswith("\n")
+            continue
+        if len(chunk) >= MAX_LINE_CHARS and not chunk.endswith("\n"):
+            skipping = True
+            continue
+        line = chunk.strip().removeprefix("[").removesuffix(",").removesuffix("]").strip()
+        if not line:
+            continue
+        try:
+            record = json.loads(line)
+        except (ValueError, RecursionError):  # RecursionError: deeply nested JSON
+            continue
+        yield from _events_of(record)
 
 
 def _events_of(record: Any) -> Iterator[dict[str, Any]]:
@@ -316,6 +393,8 @@ class Session:
     resizes: list[tuple[float, int, int]] = field(default_factory=list)
     env: list[tuple[str, str]] = field(default_factory=list)
     downloads: list[tuple[str, str]] = field(default_factory=list)  # url, outfile
+    # URLs and payloads only the LLM's text held (``apt list | sh``, M8a): no IOCs
+    from_model: list[str] = field(default_factory=list)
     decoded: list[tuple[str, str, str]] = field(default_factory=list)  # encoding, text, sha256
     rejected: list[tuple[str, str]] = field(default_factory=list)  # kind, detail
     forwards: list[str] = field(default_factory=list)  # "host:port"
@@ -502,9 +581,15 @@ class _Builder:
         _add(self.session.env, (_text(e.get("name"), 128), _text(e.get("value"), 512)))
 
     def download(self, e: dict[str, Any], ts: float, _: int | None) -> None:
+        if e.get("source") == "llm":
+            _add(self.session.from_model, _text(e.get("url"), 2048))
+            return
         _add(self.session.downloads, (_text(e.get("url"), 2048), _text(e.get("outfile"), 512)))
 
     def decoded(self, e: dict[str, Any], ts: float, _: int | None) -> None:
+        if e.get("source") == "llm":
+            _add(self.session.from_model, _text(e.get("decoded"), 2048))
+            return
         _add(
             self.session.decoded,
             (_text(e.get("encoding"), 32), _text(e.get("decoded")), _text(e.get("sha256"), 64)),
@@ -699,8 +784,13 @@ def trap_followed(e: dict[str, Any], ts: float, channel_id: int | None) -> TrapF
 
 def build_sessions(events: Iterable[dict[str, Any]], prefix: str = "") -> dict[str, Session]:
     """Group events by session id (only ids starting with ``prefix``), in first-seen
-    order. Events without a valid timestamp are skipped."""
-    builders: dict[str, _Builder] = {}
+    order. Events without a valid timestamp are skipped.
+
+    Past :data:`MAX_SESSIONS` the session that appeared first is dropped for each new
+    one. The ids of the last ``MAX_SESSIONS`` dropped sessions are remembered, so that a
+    late event does not bring one back without its beginning."""
+    builders: OrderedDict[str, _Builder] = OrderedDict()
+    dropped: OrderedDict[str, None] = OrderedDict()
     # One log is written by one program: a mirage session that never got past the
     # login has no mirage-only event, but it is still a mirage session.
     mirage = False
@@ -715,8 +805,9 @@ def build_sessions(events: Iterable[dict[str, Any]], prefix: str = "") -> dict[s
             continue
         builder = builders.get(session_id)
         if builder is None:
-            if len(builders) >= MAX_SESSIONS:
+            if session_id in dropped:
                 continue
+            _drop_oldest(builders, dropped)
             builder = builders[session_id] = _Builder(session_id)
         builder.add(event, ts)
     sessions = {}
@@ -729,6 +820,17 @@ def build_sessions(events: Iterable[dict[str, Any]], prefix: str = "") -> dict[s
     return sessions
 
 
+def _drop_oldest(sessions: OrderedDict[str, Any], dropped: OrderedDict[str, None]) -> str | None:
+    """Make room for one more session; the id of the dropped one, if any."""
+    if len(sessions) < MAX_SESSIONS:
+        return None
+    oldest, _ = sessions.popitem(last=False)
+    if len(dropped) >= MAX_SESSIONS:
+        dropped.popitem(last=False)
+    dropped[oldest] = None
+    return oldest
+
+
 # --- honeytokens across sessions ----------------------------------------------------------
 
 _TOKEN_EVENTS = frozenset({"mirage.honeytoken.triggered", "mirage.honeytoken.read"})
@@ -737,8 +839,10 @@ _TOKEN_EVENTS = frozenset({"mirage.honeytoken.triggered", "mirage.honeytoken.rea
 def honeytoken_sessions(events: Iterable[dict[str, Any]]) -> list[Session]:
     """The sessions of a whole log that read or used a honeytoken, with only what linking
     needs: id, src ip, start and their honeytoken events (one light pass, so that the
-    report of one session can name the others without building every session)."""
-    seen: dict[str, list[Any]] = {}  # session id -> [start, src_ip]
+    report of one session can name the others without building every session). Bounded
+    like :func:`build_sessions`."""
+    seen: OrderedDict[str, list[Any]] = OrderedDict()  # session id -> [start, src_ip]
+    dropped: OrderedDict[str, None] = OrderedDict()
     found: dict[str, Session] = {}
     for event in events:
         session_id = event["session"][:64]
@@ -748,8 +852,10 @@ def honeytoken_sessions(events: Iterable[dict[str, Any]]) -> list[Session]:
         eventid = event["eventid"]
         meta = seen.get(session_id)
         if meta is None:
-            if len(seen) >= MAX_SESSIONS:
+            if session_id in dropped:
                 continue
+            if (oldest := _drop_oldest(seen, dropped)) is not None:
+                found.pop(oldest, None)
             meta = seen[session_id] = [ts, _text(event.get("src_ip"), 64)]
         elif ts < meta[0]:
             meta[0] = ts

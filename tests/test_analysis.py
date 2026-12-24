@@ -685,3 +685,11 @@ def test_cli_reports_a_broken_gzip(tmp_path):
 def test_cli_empty_session_id_is_no_id():
     result = invoke("", "--log", str(COWRIE_SAMPLE))
     assert result.exit_code == 2
+
+
+def test_a_url_of_the_llms_text_is_no_ioc(tmp_path):
+    base = {"session": "s1", "timestamp": "2026-12-24T10:00:00.000000Z", "src_ip": "192.0.2.1"}
+    event = {**base, "eventid": "cowrie.session.file_download", "url": "http://made-up.example/x"}
+    path = _jsonl(tmp_path, {**event, "source": "llm"})
+    session = build_sessions(read_events(path))["s1"]
+    assert session.downloads == [] and session.from_model == ["http://made-up.example/x"]

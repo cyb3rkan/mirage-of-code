@@ -22,6 +22,7 @@ from mirage import honeytokens
 from mirage.config import MirageConfig
 from mirage.models import EventId, SessionInfo
 from mirage.persona.loader import Persona
+from mirage.sources import Source, SourceTable
 from mirage.ssh.algorithms import AlgorithmPlan, plan_algorithms, restrict_host_keypairs
 from mirage.ssh.auth import AuthPolicy
 from mirage.ssh.commands import ShellFactory
@@ -49,11 +50,14 @@ class Honeypot:
         persona: Persona,
         events: EventLog,
         shells: ShellFactory,
+        sources: SourceTable | None = None,
     ) -> None:
         self.config = config
         self.persona = persona
         self.events = events
         self.shells = shells
+        # shared with the LLM service (mirage.cli): one entry per source address
+        self.sources = sources if sources is not None else SourceTable(config.limits.max_sources)
         self.policy = AuthPolicy.from_config(config.auth)
         # the LLM-agent trap is on when the shells can show it (Engine.trap_config: on in
         # config and the persona has one); the SSH layer only logs it
@@ -76,14 +80,25 @@ class Honeypot:
     def startups(self) -> int:
         return self._startups
 
-    def try_acquire(self) -> bool:
-        if self._active >= self.config.limits.max_connections:
-            return False
-        self._active += 1
-        return True
+    def refusal(self, src_ip: str) -> str | None:
+        """Why a new connection from ``src_ip`` is dropped (None: it is accepted). A
+        dropped one leaves no state behind."""
+        limits = self.config.limits
+        if self._active >= limits.max_connections:
+            return "max_connections"
+        if self.sources.connections(src_ip) >= limits.max_connections_per_source:
+            return "max_connections_per_source"
+        return "max_startups" if self.should_drop() else None
 
-    def release(self) -> None:
-        self._active = max(0, self._active - 1)
+    def acquire(self, src_ip: str) -> Source:
+        self._active += 1
+        source = self.sources.get(src_ip)
+        source.connections += 1
+        return source
+
+    def release(self, source: Source) -> None:
+        self._active -= 1
+        source.connections -= 1
 
     def should_drop(self) -> bool:
         """OpenSSH should_drop_connection() for the persona's MaxStartups start:rate:full."""
@@ -211,6 +226,7 @@ class MirageServer(asyncssh.SSHServer):
         self.username: str | None = None
         self.password: str | None = None  # the accepted one: sudo asks for it again
         self._conn: asyncssh.SSHServerConnection | None = None
+        self._source: Source | None = None  # set while the connection is counted
         self._accepted = False
         self._preauth = False
         self._client_version_logged = False
@@ -282,13 +298,11 @@ class MirageServer(asyncssh.SSHServer):
         peer = conn.get_extra_info("peername") or ("0.0.0.0", 0)  # noqa: S104 - placeholder
         sock = conn.get_extra_info("sockname") or ("0.0.0.0", 0)  # noqa: S104 - placeholder
         self.info = SessionInfo.new(peer[0], peer[1], sock[0], sock[1])
-        if not self.honeypot.try_acquire():
-            self._drop(conn, "max_connections")
+        reason = self.honeypot.refusal(self.info.src_ip)
+        if reason is not None:
+            self._drop(conn, reason)
             return
-        if self.honeypot.should_drop():
-            self.honeypot.release()
-            self._drop(conn, "max_startups")
-            return
+        self._source = self.honeypot.acquire(self.info.src_ip)
         self.honeypot.startup_begin()
         self._preauth = True
         self._accepted = True
@@ -349,7 +363,9 @@ class MirageServer(asyncssh.SSHServer):
                 EventId.SESSION_CLOSED, duration=round(time.monotonic() - self._start, 3)
             )
         finally:
-            self.honeypot.release()
+            if self._source is not None:
+                self.honeypot.release(self._source)
+                self._source = None
             self.honeypot.unregister(self)
             self._done.set()
 

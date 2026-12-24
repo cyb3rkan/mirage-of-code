@@ -1,9 +1,14 @@
 from pathlib import Path
 
+import pytest
 from typer.testing import CliRunner
 
-from mirage import __version__
+from mirage import __version__, cli
 from mirage.cli import app
+from mirage.config import MirageConfig
+from mirage.persona.loader import load_persona
+from mirage.ssh.server import FingerprintError
+from tests.conftest import PERSONA_DIR
 
 runner = CliRunner()
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -57,3 +62,47 @@ def test_report_without_a_log(tmp_path):
     result = runner.invoke(app, ["report", "--list", "--log", str(tmp_path / "none.json")])
     assert result.exit_code == 2
     assert "no event log" in result.output
+
+
+def test_logs_commands_need_the_named_config(tmp_path, monkeypatch):
+    # a mistyped -c must not fall back to data/logs of the current directory
+    monkeypatch.chdir(tmp_path)
+    old = tmp_path / "data" / "logs" / "mirage-20200101T000000000000Z.json.gz"
+    old.parent.mkdir(parents=True)
+    old.write_bytes(b"")
+    for command in ("prune", "pseudonymize"):
+        result = runner.invoke(app, ["logs", command, "-c", "typo.yaml"])
+        assert result.exit_code == 2
+    assert old.exists()
+
+
+async def test_serve_warms_up_before_it_listens_and_shares_the_sources(tmp_path, monkeypatch):
+    order = []
+    made = {}
+
+    class FakeHoneypot:
+        port = 2222
+
+        def __init__(self, cfg, persona, events, shells, sources):
+            made.update(server=sources, llm=shells.llm.sources)
+
+        async def start(self):
+            order.append("listen")
+            raise FingerprintError("stop here")
+
+    async def warmup(self):
+        order.append("warmup")
+        return True
+
+    monkeypatch.setattr(cli, "Honeypot", FakeHoneypot)
+    monkeypatch.setattr(cli.LLMService, "warmup", warmup)
+    cfg = MirageConfig.model_validate(
+        {
+            "llm": {"model": "m", "canary": "zq7-CANARY-x81bVt2"},
+            "logging": {"event_log": str(tmp_path / "m.json")},
+        }
+    )
+    with pytest.raises(FingerprintError):
+        await cli._serve(cfg, load_persona(PERSONA_DIR))
+    assert order == ["warmup", "listen"]
+    assert made["server"] is made["llm"]

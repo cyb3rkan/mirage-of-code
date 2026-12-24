@@ -94,6 +94,8 @@ from mirage.persona import facts
 from mirage.persona.loader import Persona, TrapFacts, User
 
 FIRST_DYNAMIC_UID = 1001
+MAX_MODEL_FILES = 256  # paths remembered as holding LLM text, per session
+_DECLARERS = frozenset({"export", "declare", "typeset", "local", "readonly"})
 MAX_TRAP_CONNECTIONS = 4096  # trap states kept (one per SSH connection, M7)
 MAX_DEPTH = 8  # nested $(...), bash -c, | sh
 MAX_COMMANDS = 1000  # simple commands per input line
@@ -241,14 +243,14 @@ class Engine:
         # still finds it; the oldest go first past MAX_TRAP_CONNECTIONS)
         self._traps: collections.OrderedDict[str, TrapSeen] = collections.OrderedDict()
 
-    def llm_session(self, connection: str | None) -> LLMSession | None:
+    def llm_session(self, connection: str | None, address: str) -> LLMSession | None:
         if self.llm is None:
             return None
         if connection is None:
-            return self.llm.new_session()
+            return self.llm.new_session(address)
         session = self._llm_sessions.get(connection)
         if session is None:
-            session = self.llm.new_session()
+            session = self.llm.new_session(address)
             self._llm_sessions[connection] = session
         return session
 
@@ -391,7 +393,7 @@ class EngineShell:
         self._line = ""  # the input line being run (honeytokens)
         self._sub_status: int | None = None  # status of the last $(...) of a command
         self._jobs = 0
-        self._llm = engine.llm_session(ctx.connection)
+        self._llm = engine.llm_session(ctx.connection, ctx.src_ip)
         state = self.state
         state.pid = state.last_pid = self.osc.pid
         state.login_time = engine.clock()
@@ -499,6 +501,8 @@ class EngineShell:
         state.commands_run = 0
         state.work = 0
         state.bytes_worked = 0
+        state.llm_calls = state.llm_nested = 0
+        state.llm_refused.clear()
         self._routes = []
         self._ps0_sent = False
         out = Out(tty=state.mode == "interactive", sink=sink)
@@ -506,6 +510,7 @@ class EngineShell:
         state.reader = reader
         text = line[: self.engine.max_input_length]
         self._line = text
+        state.input_line = text
         pattern = injection.suspected(text)
         if pattern is not None:  # a classifier signal (docs/SPEC.md §5.4): only logged
             state.emit(EventId.INJECTION_SUSPECTED, input=text[:MAX_LOGGED_INPUT], pattern=pattern)
@@ -580,6 +585,7 @@ class EngineShell:
         """Back to the login shell (subshell context managers restore this too)."""
         state = self.state
         state.depth = state.script_depth = state.forks = 0
+        state.model_origin = state.model_args = state.model_input = False
         state.shell_name = "bash" if state.mode == "exec" else state.top_shell
         state.dialect = "bash"
         state.command_string = False
@@ -768,7 +774,7 @@ class EngineShell:
         self.state.last_pid += 1 + secrets.randbelow(40)
         if state.interactive:
             out.err(f"[{self._jobs}] {self.state.last_pid}\n")
-        job = Out(out.stdin, tty=out.tty)
+        job = Out(out.stdin, tty=out.tty, stdin_model=out.stdin_model)
         # Ctrl+C reaches the foreground only: a job's LLM answer is not watched
         terminal, state.terminal = state.terminal, None
         try:
@@ -776,6 +782,8 @@ class EngineShell:
                 await self._and_or(item, job, start)
         finally:
             state.terminal = terminal
+        if job.model:
+            out.mark_model()
         for fd, text in job.without_delays():  # the shell does not wait for a job
             out.write(fd, text)
         state.last_status = 0
@@ -796,14 +804,14 @@ class EngineShell:
         if len(commands) == 1:
             status = await self._command(commands[0], out, start)
         else:
-            stdin = out.stdin
+            stdin, stdin_model = out.stdin, out.stdin_model
             status = 0
             wait = 0.0  # the stages run at the same time: the slowest one counts
             self.state.pipeline = [_stage_text(c) for c in commands]  # ps shows siblings
             for index, command in enumerate(commands):
                 self.state.pipeline_index = index
                 last = index == len(commands) - 1
-                stage = Out(stdin, tty=out.tty and last)
+                stage = Out(stdin, tty=out.tty and last, stdin_model=stdin_model)
                 with self._subshell():  # every element of a pipeline is a subshell
                     try:
                         status = await self._command(command, stage, start)
@@ -814,7 +822,9 @@ class EngineShell:
                     if fd == STDOUT and not last:
                         continue
                     out.write(fd, text)
-                stdin = stage.stdout
+                if stage.model and last:
+                    out.mark_model()
+                stdin, stdin_model = stage.stdout, stage.model
             out.delay(wait)
             self.state.pipeline = []
         return (0 if status else 1) if pipeline.negate else status
@@ -828,7 +838,7 @@ class EngineShell:
         state = self.state
         expander = Expander(state, self._capturer(out), self.osc.pid)
         # Without redirections the group writes through to the caller (it streams).
-        inner = Out(out.stdin, parent=None if group.redirects else out)
+        inner = Out(out.stdin, parent=None if group.redirects else out, stdin_model=out.stdin_model)
         table = await self._redirect(group.redirects, inner, out, expander)
         if table is None:
             return 1 if state.dialect == "bash" else 2
@@ -862,24 +872,43 @@ class EngineShell:
             raise _Budget
         self._sub_status = None
         expander = Expander(state, self._capturer(out), self.osc.pid)
+        reads = state.model_reads
         argv = await expander.words(cmd.words)
-        assignments = [(name, await expander.string(word)) for name, word in cmd.assignments]
-        inner = Out(out.stdin, parent=None if cmd.redirects else out)
+        model_args = state.model_reads > reads
+        assignments = []
+        model_names = set()  # assigned LLM text: X=$(apt list)
+        for name, word in cmd.assignments:
+            reads = state.model_reads
+            assignments.append((name, await expander.string(word)))
+            if state.model_reads > reads:
+                model_names.add(name)
+        inner = Out(out.stdin, parent=None if cmd.redirects else out, stdin_model=out.stdin_model)
         table = await self._redirect(cmd.redirects, inner, out, expander)
         if table is None:
             self._routes.append(Route.BUILTIN)
             return 1 if state.dialect == "bash" else 2
         inner.tty = out.tty and table.get(STDOUT) == _Sink("fd", STDOUT)
         state.stdout_tty = inner.tty
+        saved = state.model_args, state.model_input
+        state.model_args = model_args or bool(argv and model_names)
+        state.model_input = state.from_model or inner.stdin_model or self._holds_model_text(argv)
+        if state.model_input:
+            inner.mark_model()
         try:
             if not argv:
                 for name, value in assignments:
                     state.set_var(name, value)
+                    if name in model_names or state.model_origin:
+                        state.model_vars.add(name)
                 self._routes.append(Route.BUILTIN)
                 return self._sub_status or 0
             with self._temp_env(assignments):
-                return await self._dispatch(argv, inner)
+                status = await self._dispatch(argv, inner)
+                if state.model_input:
+                    self._note_model_exports(argv)
+                return status
         finally:
+            state.model_args, state.model_input = saved
             self._finish_output(inner, table, out)
 
     @contextmanager
@@ -1092,10 +1121,46 @@ class EngineShell:
             snapshot=snapshot,
         )
         self._routes.append(Route.LLM)  # already set if the client leaves mid-answer
-        status = await llm.answer(state, self._llm, request, out)
+        nested = state.from_model
+        out.mark_model()
+        status = await llm.answer(state, self._llm, request, out, nested=nested)
         if status is None:
-            self._routes[-1] = Route.PENDING
+            self._routes[-1] = Route.UNMODELLED if nested else Route.PENDING
         return status or 0
+
+    # --- the LLM's text on its way through the shell (docs/SPEC.md §11 M8a) ---
+
+    def _holds_model_text(self, args: list[str]) -> bool:
+        """An argument names a file that LLM text was written to."""
+        state = self.state
+        if not state.model_files:
+            return False
+        names = {name_of(path) for path in state.model_files}
+        return any(
+            name_of(arg) in names and normalize(arg, state.cwd) in state.model_files
+            for arg in args
+            if arg
+        )
+
+    def _note_model_exports(self, argv: list[str]) -> None:
+        """``export X="$(apt list)"``: X holds LLM text too."""
+        state = self.state
+        if argv[0] in _DECLARERS:
+            for arg in argv[1:]:
+                name = arg.partition("=")[0]
+                if name in state.env or name in state.variables:
+                    state.model_vars.add(name)
+
+    @contextmanager
+    def _script_origin(self, model: bool) -> Iterator[None]:
+        """Commands of a script the LLM wrote (some of) are the LLM's, not the attacker's."""
+        state = self.state
+        saved = state.model_origin
+        state.model_origin = saved or model
+        try:
+            yield
+        finally:
+            state.model_origin = saved
 
     def _natural_language(self, command: str, args: list[str]) -> bool:
         """Arguments that read like sentences never reach the model (docs/SPEC.md
@@ -1151,6 +1216,7 @@ class EngineShell:
                 if data is None:
                     return None
                 inner.stdin = data
+                inner.stdin_model = self._holds_model_text([target])
                 continue
             sink = self._open(target, append=op in (">>", "&>>"), table=table, out=out)
             if sink is None:
@@ -1174,6 +1240,8 @@ class EngineShell:
             if node is not None and node.kind == "char":
                 return _Sink("null")
             state.fs.write_file(physical, b"", uid=state.uid, gids=state.gids, append=append)
+            if not append:
+                state.model_files.discard(physical)
         except FSError as exc:
             if state.dialect == "dash":
                 reason = {errno.ENOENT: "Directory nonexistent"}.get(exc.code, exc.message)
@@ -1220,6 +1288,12 @@ class EngineShell:
                 out.write(sink.fd, text)
             else:
                 files.setdefault(sink.path, []).append(text)
+        if inner.model:
+            if any(sink.kind == "fd" for sink in table.values()):
+                out.mark_model()
+            for path in files:
+                if len(state.model_files) < MAX_MODEL_FILES:
+                    state.model_files.add(path)
         for path, texts in files.items():
             data = "".join(texts).encode("utf-8", "surrogateescape")
             # e.g. overlay full: bash would report ENOSPC on write
@@ -1242,6 +1316,7 @@ class EngineShell:
                 except builtins.ExitShell as exc:
                     state.last_status = exc.status
             self._sub_status = state.last_status
+            state.model_reads += sub.model
             for fd, text in sub.chunks:
                 if fd in (STDERR, DELAY):
                     out.write(fd, text)
@@ -1255,14 +1330,14 @@ class EngineShell:
         s = self.state
         saved = (s.cwd, dict(s.env), dict(s.variables), dict(s.aliases), s.shell_name, s.dialect,
                  s.command_string, s.line_no, s.depth, s.stdout_tty, s.umask,
-                 s.script_depth, s.forks)  # fmt: skip
+                 s.script_depth, s.forks, set(s.model_vars))  # fmt: skip
         s.forks += 1
         try:
             yield
         finally:
             (s.cwd, s.env, s.variables, s.aliases, s.shell_name, s.dialect,
              s.command_string, s.line_no, s.depth, s.stdout_tty, s.umask,
-             s.script_depth, s.forks) = saved  # fmt: skip
+             s.script_depth, s.forks, s.model_vars) = saved  # fmt: skip
 
     # --- builtins that need the executor ----------------------------------------------------
 
@@ -1284,7 +1359,9 @@ class EngineShell:
         raise builtins.ExitShell(status)
 
     async def _eval(self, args: list[str], out: Out) -> int:
-        return await self._in_same_shell(" ".join(args), out, start_line=self.state.line_no)
+        state = self.state
+        with self._script_origin(state.model_args):
+            return await self._in_same_shell(" ".join(args), out, start_line=state.line_no)
 
     async def _source(self, args: list[str], out: Out) -> int:
         state = self.state
@@ -1295,7 +1372,8 @@ class EngineShell:
         text = self._read_script(args[0], out)
         if text is None:
             return 1
-        return await self._in_same_shell(text, out, start_line=1)
+        with self._script_origin(state.model_args or self._holds_model_text(args[:1])):
+            return await self._in_same_shell(text, out, start_line=1)
 
     async def _in_same_shell(self, text: str, out: Out, *, start_line: int) -> int:
         """eval / source: no subshell, but nested like one (``X='eval $X'; eval $X``)."""
@@ -1368,6 +1446,7 @@ class EngineShell:
         state = self.state
         self._routes.append(Route.BUILTIN)
         script: str | None = None
+        model = state.model_args  # bash -c "$(apt list)"
         command_string = False
         rest = list(args)
         while rest and rest[0].startswith(("-", "+")) and rest[0] not in ("-", "--"):
@@ -1384,7 +1463,8 @@ class EngineShell:
             if isinstance(loaded, int):
                 return loaded
             script = loaded
-        stdin = out.stdin
+            model = model or self._holds_model_text([path])
+        stdin, stdin_model = out.stdin, out.stdin_model
         if script is None:
             if stdin is None:
                 # an interactive sub-shell: a new shell on top of this one (bash), or
@@ -1394,12 +1474,15 @@ class EngineShell:
                     env["SHLVL"] = privilege.shell_level(env)
                     identity.push(state, state.user, login=False, env=env, cwd=state.cwd)
                 return 0
+            model = model or stdin_model
             script, stdin = stdin, None  # the script is what the shell reads from stdin
         if state.depth >= MAX_DEPTH:
             state.bash_error(out, "fork: retry: Resource temporarily unavailable")
             return 254
-        inner = Out(stdin, tty=out.tty, parent=out)  # the nested shell's output streams
-        with self._subshell():
+        inner = Out(
+            stdin, tty=out.tty, parent=out, stdin_model=stdin_model
+        )  # the nested shell's output streams
+        with self._subshell(), self._script_origin(model):
             state.variables = {}
             state.aliases = {}
             state.shell_name = shown
@@ -1700,6 +1783,7 @@ class EngineShell:
         out.err("nohup: ignoring input and appending output to 'nohup.out'\n")
         captured = Out(None)
         status = await self._dispatch(args, captured)
+        captured.model = captured.model or self.state.model_input
         table = {
             STDOUT: _Sink("file", path=join(state.cwd, "nohup.out")),
             STDERR: _Sink("fd", STDERR),
@@ -1727,8 +1811,10 @@ class EngineShell:
             return 125
         start = args.index(rest[0])
         limit = _seconds(rest[0])
-        inner = Out(out.stdin, tty=out.tty)
+        inner = Out(out.stdin, tty=out.tty, stdin_model=out.stdin_model)
         status = await self._dispatch(args[start + 1 :], inner)
+        if inner.model:
+            out.mark_model()
         if limit is None or limit <= 0 or inner.delayed <= limit:
             for fd, text in inner.chunks:
                 out.write(fd, text)

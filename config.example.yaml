@@ -57,10 +57,19 @@ llm:
   max_concurrent_calls: 1
   session_call_budget: 20
   session_token_budget: 8000
+  # Per source address over a sliding window: reconnecting does not renew them
+  source_call_budget: 60
+  source_token_budget: 24000
+  source_window_seconds: 3600
+  line_call_budget: 5          # model calls of one input line (`apt list | sh`)
+  max_queue: 8                 # calls waiting for the model; more get no answer
+  source_max_queue: 1          # of which from one source address (one more may run)
   history_turns: 8
 
 limits:
   max_connections: 50
+  max_connections_per_source: 10   # open connections of one address (IPv6: one /64)
+  max_sources: 10000               # addresses remembered (least recently used go first)
   idle_timeout_seconds: 180
   session_timeout_seconds: 1800
   max_input_length: 1024
@@ -77,6 +86,14 @@ limits:
 logging:
   event_log: data/logs/mirage.json
   level: INFO
+  # The log is closed at this size or on a new UTC day, renamed and gzipped next to it;
+  # `mirage report` reads the whole series.
+  rotate_max_bytes: 50000000
+  rotate_daily: true
+  # Default age for `mirage logs prune` and `mirage logs pseudonymize`; nothing is
+  # deleted or changed until you run one of them.
+  retention_days: 90
+  pseudonym_secret: data/pseudonym_secret   # made on first use; keep it private
 
 # Local honeytokens (docs/SPEC.md §11 M6): fake credentials in the persona's files.
 # Values are made on the first `mirage serve` and kept in this file (gitignored, 0600).

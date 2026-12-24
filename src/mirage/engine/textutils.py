@@ -131,6 +131,7 @@ def base64(state: ShellState, argv: list[str], out: Out) -> int:
         encoding="base64",
         decoded=text[:DECODED_LOG_CHARS],
         sha256=hashlib.sha256(raw).hexdigest(),
+        **({"source": "llm"} if state.model_input else {}),
     )
     out.out(text)
     return 0

@@ -1,13 +1,14 @@
-"""Command line interface: ``mirage serve``, ``mirage report``, ``mirage --version``."""
+"""Command line interface: ``mirage serve``, ``mirage report``, ``mirage logs``."""
 
 from __future__ import annotations
 
 import asyncio
-import contextlib
 import logging
-import zlib
+import secrets
+from collections.abc import Callable, Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 import typer
 
@@ -15,9 +16,11 @@ from mirage import __version__, honeytokens
 from mirage.analysis import report as report_view
 from mirage.analysis.features import (
     MAX_SESSIONS,
+    READ_ERRORS,
     build_sessions,
     honeytoken_sessions,
     read_events,
+    read_series,
     token_index,
 )
 from mirage.config import ConfigError, MirageConfig, load_config
@@ -26,7 +29,9 @@ from mirage.engine.ollama import OllamaBackend
 from mirage.engine.router import Engine
 from mirage.persona.loader import Persona, PersonaError, load_persona
 from mirage.render import SafeFormatter, escape_terminal
+from mirage.sources import SourceTable
 from mirage.ssh.server import FingerprintError, Honeypot
+from mirage.storage import rotation
 from mirage.storage.events import EventLog, LogLimits
 
 app = typer.Typer(
@@ -35,6 +40,11 @@ app = typer.Typer(
     no_args_is_help=True,
     add_completion=False,
 )
+
+logs_app = typer.Typer(
+    help="Retention of the rotated event logs (never the active one).", no_args_is_help=True
+)
+app.add_typer(logs_app, name="logs")
 
 ConfigOption = Annotated[
     Path,
@@ -91,33 +101,36 @@ def _setup_logging(level: str) -> None:
 
 
 async def _serve(cfg: MirageConfig, persona: Persona) -> None:
+    # one entry per source address: its connections and its LLM budget (M8a)
+    sources = SourceTable(cfg.limits.max_sources)
     llm = None
     if cfg.llm.enabled:
-        llm = LLMService(OllamaBackend.from_config(cfg.llm), cfg.llm, persona)
-    warmup: asyncio.Task[bool] | None = None
+        llm = LLMService(OllamaBackend.from_config(cfg.llm), cfg.llm, persona, sources=sources)
     try:
         async with EventLog(
-            cfg.logging.event_log, sensor=cfg.server.sensor, limits=log_limits(cfg)
+            cfg.logging.event_log,
+            sensor=cfg.server.sensor,
+            limits=log_limits(cfg),
+            rotate_max_bytes=cfg.logging.rotate_max_bytes,
+            rotate_daily=cfg.logging.rotate_daily,
         ) as events:
             engine = Engine.from_config(persona, cfg.limits, llm, cfg.trap)
-            honeypot = Honeypot(cfg, persona, events, engine)
+            honeypot = Honeypot(cfg, persona, events, engine, sources)
+            if llm is not None:
+                # Load the model and its fixed prompt before anyone connects: an attacker's
+                # first command would wait for it and time out.
+                typer.echo(f"loading {cfg.llm.model} ...")
+                await llm.warmup()
             await honeypot.start()
             typer.echo(
                 f"mirage listening on {cfg.server.host}:{honeypot.port} "
                 f"(persona {persona.hostname}, events -> {cfg.logging.event_log})"
             )
-            if llm is not None:
-                # Load the model and its fixed prompt now, not while an attacker waits.
-                warmup = asyncio.create_task(llm.warmup())
             try:
                 await asyncio.Event().wait()
             finally:
                 await honeypot.stop()
     finally:
-        if warmup is not None:
-            warmup.cancel()
-            with contextlib.suppress(asyncio.CancelledError, Exception):
-                await warmup
         if llm is not None:
             await llm.backend.aclose()
 
@@ -159,6 +172,22 @@ def serve(
         raise typer.Exit(code=3) from exc
 
 
+def _shown(file: Path) -> str:
+    return escape_terminal(file.name)
+
+
+def _reason(exc: Exception) -> str:
+    return escape_terminal(str(exc), max_len=200)
+
+
+def _listed(files: Callable[[Path], list[Path]], path: Path) -> list[Path]:
+    try:
+        return files(path)
+    except OSError as exc:
+        typer.echo(f"error: cannot list the logs: {_reason(exc)}", err=True)
+        raise typer.Exit(code=2) from None
+
+
 @app.command()
 def report(
     session_id: Annotated[
@@ -170,7 +199,11 @@ def report(
     as_json: Annotated[bool, typer.Option("--json", help="Print JSON.")] = False,
     log: Annotated[
         Path | None,
-        typer.Option("--log", help="Event log to read (mirage or Cowrie JSONL, .gz too)."),
+        typer.Option(
+            "--log",
+            help="Event log to read (mirage or Cowrie JSONL, .gz too), with its rotated "
+            "files. A rotated file is read alone.",
+        ),
     ] = None,
     limit: Annotated[int, typer.Option("--limit", min=1, help="Sessions in --list.")] = 20,
     config: ConfigOption = Path("config.yaml"),
@@ -179,29 +212,34 @@ def report(
     # Offline (architecture rule 3): reads the log, never the running honeypot.
     cfg = _load(config) if config.exists() else MirageConfig()
     path = log if log is not None else cfg.logging.event_log
-    if not path.is_file():
+    alone = path.suffix == ".gz" or rotation.rotated_at(path) is not None
+    if not path.is_file() and (alone or not _listed(rotation.series, path)):
         typer.echo(f"error: no event log at {escape_terminal(str(path))}", err=True)
         raise typer.Exit(code=2)
     session_id = session_id or None  # "" is no id (it would match any session)
     if list_ == (session_id is not None):
         typer.echo("error: give a session id or --list", err=True)
         raise typer.Exit(code=2)
-    read_errors = (OSError, EOFError, zlib.error)  # unreadable, a broken .gz
+    damaged: set[Path] = set()
+
+    def note_damaged(file: Path, exc: Exception) -> None:
+        if file not in damaged:  # the log may be read twice
+            damaged.add(file)
+            typer.echo(f"note: {_shown(file)} was not read to its end: {_reason(exc)}", err=True)
+
+    def events() -> Iterator[dict[str, Any]]:
+        return read_events(path) if alone else read_series(path, note_damaged)
 
     def cannot_read(exc: Exception) -> typer.Exit:
-        typer.echo(
-            f"error: cannot read {escape_terminal(str(path))}: "
-            f"{escape_terminal(str(exc), max_len=200)}",
-            err=True,
-        )
+        typer.echo(f"error: cannot read {escape_terminal(str(path))}: {_reason(exc)}", err=True)
         return typer.Exit(code=2)
 
     try:
-        sessions = build_sessions(read_events(path), prefix=session_id or "")
-    except read_errors as exc:
+        sessions = build_sessions(events(), prefix=session_id or "")
+    except READ_ERRORS as exc:
         raise cannot_read(exc) from None
     if len(sessions) >= MAX_SESSIONS:
-        typer.echo(f"note: only the first {MAX_SESSIONS} sessions of the log were read", err=True)
+        typer.echo(f"note: only the most recent {MAX_SESSIONS} sessions were kept", err=True)
     if list_:
         recent = sorted(sessions.values(), key=lambda s: s.start or 0.0, reverse=True)[:limit]
         # honeytoken links over the whole log, not only the listed sessions
@@ -222,10 +260,105 @@ def report(
         # the other sessions that read or used its tokens: a second, light pass over
         # the whole log (the first one built only the sessions with this prefix)
         try:
-            linked = token_index(honeytoken_sessions(read_events(path)))
-        except read_errors as exc:
+            linked = token_index(honeytoken_sessions(events()))
+        except READ_ERRORS as exc:
             raise cannot_read(exc) from None
     if as_json:
         typer.echo(report_view.dumps(report_view.to_dict(match, cfg.analysis, linked)))
     else:
         typer.echo(report_view.render_text(match, cfg.analysis, linked), nl=False)
+
+
+OlderThanOption = Annotated[
+    int | None,
+    typer.Option(
+        "--older-than",
+        min=0,
+        max=36_500,
+        metavar="DAYS",
+        help="Only files rotated more than DAYS days ago (default: logging.retention_days).",
+    ),
+]
+DryRunOption = Annotated[
+    bool, typer.Option("--dry-run", help="Say what would be done and change nothing.")
+]
+
+
+def _old_logs(cfg: MirageConfig, days: int | None) -> list[Path]:
+    days = cfg.logging.retention_days if days is None else days
+    before = datetime.now(UTC) - timedelta(days=days)
+    files = _listed(lambda path: rotation.older_than(path, before), cfg.logging.event_log)
+    if not files:
+        typer.echo(f"no rotated log older than {days} days")
+    return files
+
+
+@logs_app.command("prune")
+def logs_prune(
+    older_than: OlderThanOption = None,
+    dry_run: DryRunOption = False,
+    config: ConfigOption = Path("config.yaml"),
+) -> None:
+    """Delete old rotated event logs."""
+    cfg = _load(config)  # no defaults: a mistyped path must not touch other logs
+    files = _old_logs(cfg, older_than)
+    verb = "would delete" if dry_run else "deleted"
+    count = total = 0
+    for file in files:
+        try:
+            size = file.stat().st_size
+            if not dry_run:
+                rotation.delete(file)
+        except OSError as exc:
+            typer.echo(f"error: cannot delete {_shown(file)}: {_reason(exc)}", err=True)
+            continue
+        count, total = count + 1, total + size
+        typer.echo(f"{verb} {_shown(file)} ({size} bytes)")
+    if files:
+        typer.echo(f"{verb} {count} files, {total} bytes")
+    if count < len(files):
+        raise typer.Exit(code=1)
+
+
+@logs_app.command("pseudonymize")
+def logs_pseudonymize(
+    older_than: OlderThanOption = None,
+    dry_run: DryRunOption = False,
+    config: ConfigOption = Path("config.yaml"),
+) -> None:
+    """Replace the attackers' addresses in old rotated event logs by stable pseudonyms."""
+    cfg = _load(config)  # no defaults: a mistyped path must not touch other logs
+    files = _old_logs(cfg, older_than)
+    waiting = {file for file in files if not rotation.is_compressed(file)}
+    ready = [f for f in files if rotation.is_compressed(f) and f.with_suffix("") not in waiting]
+    for file in sorted(waiting):
+        typer.echo(f"skipped {_shown(file)}: not compressed yet (mirage serve does that)")
+    if not ready:
+        return
+    try:
+        secret = rotation.load_secret(cfg.logging.pseudonym_secret, create=not dry_run)
+    except rotation.SecretError as exc:
+        typer.echo(f"error: {_reason(exc)}", err=True)
+        raise typer.Exit(code=2) from None
+    # a dry run without a secret only counts: any key will do
+    pseudonymizer = rotation.Pseudonymizer(secret or secrets.token_bytes(32))
+    verb = "would change" if dry_run else "changed"
+    changed = events = failed = 0
+    for file in ready:
+        try:
+            result = rotation.pseudonymize(file, pseudonymizer, dry_run=dry_run)
+        except READ_ERRORS as exc:
+            failed += 1
+            typer.echo(f"error: {_shown(file)} left unchanged: {_reason(exc)}", err=True)
+            continue
+        changed, events = changed + bool(result.events), events + result.events
+        typer.echo(f"{_shown(file)}: {verb} {result.events} events")
+        if result.unparsed:
+            typer.echo(
+                f"note: {_shown(file)}: {result.unparsed} lines are not events and were kept "
+                "as they are; they may hold an address",
+                err=True,
+            )
+    typer.echo(f"{verb} {events} events in {changed} of {len(ready)} files")
+    if failed:
+        raise typer.Exit(code=1)

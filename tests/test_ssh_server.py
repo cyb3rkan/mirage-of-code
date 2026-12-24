@@ -579,3 +579,28 @@ def test_max_startups_probability_matches_openssh(monkeypatch):
     assert not hp.should_drop()
     hp._startups = 100
     assert hp.should_drop()
+
+
+# --- limits per source address (M8a) -----------------------------------------------------
+
+
+async def test_connection_limit_per_source_drops_like_openssh(make_honeypot):
+    hp, log = await make_honeypot(limits={"max_connections_per_source": 2})
+    async with await connect(hp.port), await connect(hp.port):
+        reader, writer, data = await _raw_greeting(hp.port)
+        assert data == b"Not allowed at this time\r\n"
+        assert await asyncio.wait_for(reader.read(), 5) == b""
+        writer.close()
+        assert hp.active_connections == 2
+        assert hp.sources.connections("127.0.0.1") == 2
+        assert hp.sources.connections("192.0.2.1") == 0 and hp.refusal("192.0.2.1") is None
+    async with asyncio.timeout(10):
+        while hp.active_connections:  # noqa: ASYNC110 - polling server state in a test
+            await asyncio.sleep(0.01)
+    async with await connect(hp.port):  # the places are free again
+        pass
+    await hp.stop()
+    assert hp.sources.connections("127.0.0.1") == 0
+    (dropped,) = events_of(log, "mirage.connection.dropped")
+    assert dropped["counts"] == {"max_connections_per_source": 1}
+    assert dropped["src_ips"] == ["127.0.0.1"]

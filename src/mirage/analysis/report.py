@@ -118,6 +118,9 @@ def render_text(
         f"{safe(url, 300)}" + (f" -> {safe(out, 120)}" if out else "")
         for url, out in session.downloads
     ])  # fmt: skip
+    _section(lines, "From the LLM's own text (not the attacker's)", [
+        safe(text, 300) for text in session.from_model
+    ])  # fmt: skip
     _section(lines, "Decoded payloads", [
         f"{safe(enc, 16)} sha256 {safe(sha, 64)}: {safe(text, 300)}"
         for enc, text, sha in session.decoded
@@ -501,6 +504,7 @@ def to_dict(
             for c in session.commands
         ],
         "downloads": [{"url": u, "outfile": o} for u, o in session.downloads],
+        "from_model": session.from_model,
         "decoded": [{"encoding": e, "decoded": d, "sha256": s} for e, d, s in session.decoded],
         "injections": [{"input": i, "pattern": p} for i, p in session.injections],
         "rejected": [{"kind": k, "detail": d} for k, d in session.rejected],

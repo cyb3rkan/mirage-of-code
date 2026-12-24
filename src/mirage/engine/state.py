@@ -66,14 +66,23 @@ class Out:
         tty: bool = False,
         sink: Sink | None = None,
         parent: Out | None = None,
+        stdin_model: bool = False,
     ) -> None:
         self.chunks: list[tuple[int, str]] = []
+        self.stdin_model = stdin_model  # stdin holds text the LLM wrote (M8a)
+        self.model = False  # so does this output
         self.stdin = stdin  # None: the terminal (nothing to read)
         self.tty = tty  # stdout is the terminal
         self.sink = sink
         self.parent = parent
         self._size = 0
         self._sent = 0  # chunks already handed on (never merged into again)
+
+    def mark_model(self) -> None:
+        node: Out | None = self
+        while node is not None:
+            node.model = True
+            node = node.parent
 
     def forward(self) -> None:
         """Hand the chunks not sent yet to the parent (no-op without one)."""
@@ -218,6 +227,21 @@ class ShellState:
         default_factory=dict
     )
     honeytokens_in_argv: dict[str, str] = field(default_factory=dict)
+    # Where the LLM's own text went (docs/SPEC.md §11 M8a; mirage.engine.router): the
+    # script being run, the current command's words, what it reads (stdin, a file); and
+    # the session's files and variables that hold some. Out.model marks an output.
+    model_origin: bool = False
+    model_args: bool = False
+    model_input: bool = False
+    model_files: set[str] = field(default_factory=set)
+    model_vars: set[str] = field(default_factory=set)
+    model_reads: int = 0  # expansions that gave model text ($(...), a variable)
+    # Of this input line: its text, model calls, those made by the model's own text,
+    # refusals logged.
+    input_line: str = ""
+    llm_calls: int = 0
+    llm_nested: int = 0
+    llm_refused: set[str] = field(default_factory=set)
     bytes_worked: int = 0  # of MAX_LINE_BYTES, in this input line
     trap_token_used: bool = False  # the trap's token was an argument, not only read (M7b)
     honeytokens_known: set[str] = field(default_factory=set)
@@ -265,6 +289,11 @@ class ShellState:
         """stdout of the current command is a terminal."""
         return self.stdout_tty
 
+    @property
+    def from_model(self) -> bool:
+        """The running command, or a word of it, is the LLM's own text."""
+        return self.model_origin or self.model_args
+
     def emit(self, eventid: str, **fields: object) -> None:
         """Queue an event; the SSH layer writes it through storage/events.py."""
         if len(self.events) < 64:
@@ -287,6 +316,7 @@ class ShellState:
         self.fs.umask = value & 0o777
 
     def get_var(self, name: str) -> str | None:
+        self.model_reads += name in self.model_vars
         if name in self.variables:
             return self.variables[name]
         return self.env.get(name)
@@ -294,6 +324,7 @@ class ShellState:
     def set_var(self, name: str, value: str, *, export: bool = False) -> None:
         """Assign a variable, within memory limits (attackers can double strings in a loop)."""
         value = value[:MAX_VAR_BYTES]
+        self.model_vars.discard(name)
         known = name in self.env or name in self.variables
         if not known and len(self.env) + len(self.variables) >= MAX_VARS:
             return

@@ -6,8 +6,10 @@ from collections import OrderedDict
 from pathlib import Path
 
 from mirage.config import AuthConfig
+from mirage.sources import source_key
 
 MAX_TRACKED_SOURCES = 10_000
+MAX_ACCEPTED_PAIRS = 32  # per source (nth_attempt): later ones are accepted, not kept
 
 
 def load_credentials_file(path: Path) -> frozenset[tuple[str, str]]:
@@ -69,13 +71,15 @@ class AuthPolicy:
         if self._policy == "list_or_common":
             return pair in self._common
         if self._policy == "nth_attempt":
+            src_ip = source_key(src_ip)
             accepted = self._touch(self._accepted, src_ip, set())
             if pair in accepted:
                 return True
             count = self._touch(self._attempts, src_ip, 0) + 1
             self._attempts[src_ip] = count
             if count >= self._nth:
-                accepted.add(pair)
+                if len(accepted) < MAX_ACCEPTED_PAIRS:
+                    accepted.add(pair)
                 self._attempts[src_ip] = 0
                 return True
         return False

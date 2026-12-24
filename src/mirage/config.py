@@ -131,6 +131,16 @@ class LLMConfig(_Section):
     max_concurrent_calls: int = Field(default=1, ge=1, le=1)
     session_call_budget: int = Field(default=20, ge=0)
     session_token_budget: int = Field(default=8000, ge=0)
+    # Per source address (docs/SPEC.md §11 M8a), over a sliding window: reconnecting
+    # does not renew them. Attackers behind one NAT share them.
+    source_call_budget: int = Field(default=60, ge=0)
+    source_token_budget: int = Field(default=24_000, ge=0)
+    source_window_seconds: float = Field(default=3600, ge=60, le=604_800)
+    # Model calls of one input line (`apt list | sh` runs the model's text as commands)
+    line_call_budget: int = Field(default=5, ge=1, le=100)
+    # Calls waiting for the model: in total, and per source address (one more may run)
+    max_queue: int = Field(default=8, ge=1, le=1000)
+    source_max_queue: int = Field(default=1, ge=0, le=100)
     history_turns: int = Field(default=8, ge=0, le=100)
 
     @field_validator("base_url")
@@ -160,6 +170,12 @@ class LLMConfig(_Section):
             raise ValueError(f"llm.canary must be at least {MIN_CANARY_LENGTH} characters")
         return self
 
+    @model_validator(mode="after")
+    def _window_covers_a_call(self) -> LLMConfig:
+        if self.source_window_seconds < self.timeout_seconds:
+            raise ValueError("llm.source_window_seconds must not be below llm.timeout_seconds")
+        return self
+
     @property
     def enabled(self) -> bool:
         return self.model is not None
@@ -167,6 +183,12 @@ class LLMConfig(_Section):
 
 class LimitsConfig(_Section):
     max_connections: int = Field(default=50, ge=1)
+    # Open connections of one source address (IPv6: one /64). 10 = where MaxStartups
+    # starts to drop, so the refusal looks like sshd's own.
+    max_connections_per_source: int = Field(default=10, ge=1)
+    # Source addresses remembered (LLM budget, open connections); the least recently
+    # used one without an open connection goes first.
+    max_sources: int = Field(default=10_000, ge=1, le=1_000_000)
     idle_timeout_seconds: float = Field(default=180, gt=0)
     session_timeout_seconds: float = Field(default=1800, gt=0)
     max_input_length: int = Field(default=1024, ge=16)
@@ -179,6 +201,12 @@ class LimitsConfig(_Section):
     overlay_max_bytes: int = Field(default=1_000_000, ge=0)
     overlay_max_files: int = Field(default=200, ge=0)
     llm_arg_heuristic_chars: int = Field(default=200, ge=1)
+
+    @model_validator(mode="after")
+    def _sources_cover_connections(self) -> LimitsConfig:
+        if self.max_sources < self.max_connections:
+            raise ValueError("limits.max_sources must not be below limits.max_connections")
+        return self
 
     @model_validator(mode="after")
     def _log_limits_ordered(self) -> LimitsConfig:
@@ -220,6 +248,15 @@ class TrapConfig(_Section):
 class LoggingConfig(_Section):
     event_log: Path = Path("data/logs/mirage.json")
     level: Literal["DEBUG", "INFO", "WARNING", "ERROR"] = "INFO"
+    # Rotation (docs/SPEC.md §11 M8a): the log is closed at this size, or on the first
+    # event of a new UTC day, and compressed; `mirage report` reads the whole series.
+    rotate_max_bytes: int = Field(default=50_000_000, ge=10_000)
+    rotate_daily: bool = True
+    # What `mirage logs prune` / `mirage logs pseudonymize` treat as old. Nothing is
+    # deleted or changed until one of them is run.
+    retention_days: int = Field(default=90, ge=1, le=36_500)
+    # Secret of the pseudonyms (made on first use, gitignored, 0600 on POSIX)
+    pseudonym_secret: Path = Path("data/pseudonym_secret")
 
 
 RULES = ("R1", "R2", "R3", "R4")
@@ -327,7 +364,10 @@ class MirageConfig(_Section):
                     update={"directory": resolve(self.persona.directory)}
                 ),
                 "logging": self.logging.model_copy(
-                    update={"event_log": resolve(self.logging.event_log)}
+                    update={
+                        "event_log": resolve(self.logging.event_log),
+                        "pseudonym_secret": resolve(self.logging.pseudonym_secret),
+                    }
                 ),
                 "honeytokens": self.honeytokens.model_copy(
                     update={"file": resolve(self.honeytokens.file)}
