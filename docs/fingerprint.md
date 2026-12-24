@@ -393,3 +393,23 @@ Açık maddeler (test edilmedi):
 - Kali xterm / GNOME Terminal canlı görünüm;
 - PuTTY canlı görünüm ve oturum log'u ("Printable output");
 - açık tema (`color_erase`), yavaş bağlantıda notun bir an görünmesi.
+
+## Docker'ın ele verebileceği izler (M8b; Docker 29.9.2, WSL2 çekirdeği, 2026-12-24)
+
+Ölçüm: ayrı ağ alanındaki bir istemci, Docker'ın Linux'ta yaptığının eşi bir DNAT kuralıyla konteynere bağlandı. Docker Desktop kendi
+port yayınını farklı yapar; **gerçek bir Linux sunucuda yeniden ölçülmeli** (kontrol listesi 12).
+
+| İz | Ölçülen | Durum |
+|---|---|---|
+| **TTL** | SYN-ACK 63, aynı makinenin kapalı portundan gelen RST 64: "bu port bir atlama arkada" | Kapandı: `mirage-egress.nft` TTL'yi 64 yapar, yeniden ölçüldü. TTL'si 1 kalan paket de 22'de "unreachable" alıyordu (`tcptraceroute` bir fazla atlama görürdü); tablo onu 2 yapar, TTL 1 ile bağlanıldı. Kural **22** içindir: başka port yayınlanırsa değiştirilmeli. Tablo yüklü değilse izler geri gelir |
+| TCP seçenekleri | Konteyner ve makinenin kendisi aynı: `mss 1460,sackOK,TS,nop,wscale 7`, pencere 65160 | Fark yok. Değerler **sunucunun gerçek çekirdeğinindir**: persona 7.0.0-48 der, sunucuda eski çekirdek varsa `nmap -O` ayırabilir. Sunucuyu da Ubuntu 26.04 yapın |
+| TCP zaman damgası | Port 22 ve makinenin öbür portları ayrı ağ alanlarında, sayaçların başlangıcı farklı olabilir | Tek açık port 22 ise karşılaştırılamaz. Ölçülmedi |
+| MTU / MSS | Köprü 1500 | Sağlayıcı ağı 1500'den küçükse MSS ele verir. Profilin `mtu`'su yalnız `ip` çıktısını değiştirir; köprüye de verilmeli |
+| **Honeypot durunca** | Konteyner dururken 22'ye gelen paket cevapsız kaldı (zaman aşımı); gerçek sshd dursa RST gelirdi | Ölçülen DNAT kuralı sabitti; Docker kendi kuralını konteynerle birlikte kaldırır, sunucuda RST beklenir. Ölçülmedi |
+| Zamanlama | Bağlantıdan banner'a konteyner içinde ortanca 1,1 ms, p95 1,3 ms | Köprünün katkısı ayrı ölçülmedi; internet gecikmesinin yanında küçük olması beklenir. `cpus: 1.0` yük altında cevapları geciktirir |
+| Kaynak adres | DNAT ile saldırganın gerçek adresi log'da | `docker-proxy`, rootless ve IPv6'da köprü adresi görünür: IPv6 yayınlanmaz, kontrol listesi 9 |
+| `/proc`, `/.dockerenv`, cgroup, PID 1 | `ls /.dockerenv`, `cat /proc/1/cgroup`: "No such file or directory" | Docker izi sızmaz: saldırganın gördüğü her şey persona'nın bellek içi dosyalarıdır. Ama gerçek Ubuntu'da `/proc/1/cgroup` ve `/proc/1/comm` **vardır**; Docker'dan bağımsız gerçekçilik eksiği (BACKLOG) |
+| Kaynaklar | `nproc`, `free`, `df` persona'dan | Konteyner sınırları görünmez |
+| Algoritmalar | Kali `ssh-audit`: KEX, anahtar, şifre, MAC listeleri persona ile aynı (sntrup761 ve umac dahil) | Fark yok |
+| Dışa çıkış | `ping`, `curl`, `wget` taklittir, paket çıkmaz | Engel ek iz bırakmaz. Kendi sunucusuna geri bağlantı bekleyen saldırgan honeypot'u **her durumda** anlar (kabul edilen risk) |
+| Başka portlar | Gerçek sshd ikinci bir portta | Sağlayıcının güvenlik duvarında yalnız yönetici adresine açık (docs/deploy.md A.2) |

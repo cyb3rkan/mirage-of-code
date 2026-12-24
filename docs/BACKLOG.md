@@ -10,16 +10,16 @@ buraya yazılır. Ölçülen farkların ayrıntısı: `docs/fingerprint.md`.
 ## İnternete açmadan önce şart
 Bunlar gerçekçilik değil, **güvenlik/kaynak** işleri: honeypot localhost dışına açılmadan (Faz 2 VPS) önce
 yapılır. Diğer bölümlerdeki maddeler gerçek veriye göre önceliklendirilir; bunlar beklemez.
+Durum ve doğrulama komutları: `docs/deploy.md` "Operatör kontrol listesi".
 - **Oturumlar arası LLM önbelleği ve ön üretim:** bugün önbellek bağlantı başına; internette aynı bot
   komutu binlerce kez gelir. Ön üretim (`pregen`) ve kalıcı önbellek CPU yükünü ve gecikme izini düşürür.
-- **Dağıtım sertleştirmesi (SPEC §8, §11):** root olmayan kullanıcı + 22 → 2222 nftables yönlendirmesi,
-  çıkış (egress) trafiğinin engellenmesi (Ollama yalnız localhost), Docker, `0.0.0.0` yalnız bilinçli config.
-- **Persona ağ hikâyesi** VPS sağlayıcısına göre kesinleşmeli (IP aralığı, MAC OUI, arayüz adı): bugünkü
-  `10.114.0.7/20`, `52:54:00`, `ens3` geçici; whois ile çelişki honeypot'u ele verir.
+- **Dağıtım sertleştirmesi:** dosyalar hazır (M8b); sunucuda uygulanıp `deploy/check.sh` ile doğrulanacak.
+  Çıkış engeli tablosu elle silinirse uyaran bir izleme yok; Docker'sız kurulumun systemd birimleri de yok.
+- **Sağlayıcı profili:** kod hazır (M8b), değerler **seçilmedi**. Sağlayıcının makinesinde ölçülüp `data/providers/<ad>.yaml` yazılacak.
+  Statik adres, /32, global IPv6, iki ağ kartı ve sembolik bağlantılar (`/var/lib/cloud/instance`) modellenmiyor.
 - **`PerSourcePenalties` taklidi** (varsayılan kapalı config seçeneği).
-- **Saklamanın zamanlanması (M8b):** `mirage logs prune` / `pseudonymize` elle çalışır; dağıtımda günlük zamanlayıcı ve disk
-  doluluk uyarısı gerekir (bir oturum en çok ~15 MB log yazar, toplam boyut sınırı yok).
-
+- **Disk doluluk uyarısı:** saklama zamanlayıcısı hazır (`deploy/systemd/`), uyarı yok (bir oturum en çok ~15 MB log yazar, toplam
+  boyut sınırı yok).
 - **Takma ad biçimleri (M8a incelemesi):** kodlanmış adresler (`1-2-3-4.isp.net`, ondalık, `::ffff:102:304`, base64) ve olay
   metnindeki başka saldırganların adresleri kalır.
 - **LLM metni işareti:** `read` ile değişkene ve klasör taramasıyla (`grep -r . /tmp`) okunan metin işaretsiz kalır; satır sınırı (5)
@@ -64,6 +64,7 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - `tr '[c*08]'` geçersiz tekrar sayısının uutils metni ölçülmedi (`unmodelled`).
 
 ## Süreçler ve servisler
+- `/proc/<pid>/cgroup`, `/proc/1/comm` yok; konteyner arayan bot'lar okur, gerçek Ubuntu'da vardır (M8b ölçümü).
 - Ölen nginx worker'ı yeniden doğmaz; systemd `Restart=` modellenmiyor.
 - Arka plan işi `cmd &`: `[1]+  Done …` satırı yok.
 

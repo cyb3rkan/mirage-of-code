@@ -1610,6 +1610,17 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     Hukuki tavsiye değildir; yayımlamadan önce bir hukukçuya danışılması önerilir.
   - **Persona ağ hikâyesi:** seçilen VPS sağlayıcısına göre IP aralığı, MAC OUI, arayüz adı, ağ geçidi ve
     DNS; ref'te o sağlayıcının imajından ölçülür.
+- **Uygulama kararları (2026-12-24, yalnız sağlayıcıdan bağımsız kısım):**
+  - **Hiçbir yere kurulmadı, sağlayıcı seçilmedi.** `persona.provider: null`; `strict_fingerprint` açıkken sunucu bununla açılmaz (exit 3).
+  - **Sağlayıcı profili (`persona/provider.py`, `data/providers/`):** adres aralığı, önek, MAC OUI, arayüz, altname, MTU, ağ geçidi ve
+    MAC'i, DNS, beklenen çekirdek, cloud-init/netplan dosyaları. Boş alanlı profil reddedilir. Kuruluma özgü adres ve MAC `config.yaml`'da.
+    Profil seçilmemişken bütün çıktılar öncekiyle bayt bayt aynıdır.
+  - **Çıkış engeli host'ta, nftables ile:** konteynerin içinden değiştirilemez. Kendi tablosu; yalnız gelen bağlantının cevabı geçer.
+    Docker'ın her başlangıcında ve `nftables` yeniden yüklenince tablo da yeniden yüklenir (systemd drop-in'leri).
+    `deploy/check.sh` hem hiçbir denemenin çıkmadığını hem de sayacın arttığını arar; tablo yokken başarısız olması CI işinin bir adımıdır.
+  - **Sağlık kontrolü ağa bağlanmaz:** sunucu `server.heartbeat_file`'a 5 sn'de bir yazar, `mirage health` yaşına bakar. Bağlanarak
+    kontrol log'a sahte oturum yazardı.
+  - **LLM isteğe bağlı ek dosyada**, dışa çıkışı olmayan ayrı ağda.
 - **Değişen modüller:** `Dockerfile`, `docker-compose.yml`, `.dockerignore` (yeni), `docs/deploy.md`,
   `docs/privacy.md` (yeni), persona ağ dosyaları, README (Docker ile çalıştırma), CI (imaj derleme işi).
 - **Yeni bağımlılık:** Python bağımlılığı yok.
@@ -1619,7 +1630,7 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
 - **Kabul:**
   - `docker compose up` ile honeypot çalışır; konteyner içinden dışa bağlantı (ör. `curl`) başarısız.
   - Süreç root değil; kök dosya sistemi salt okunur.
-  - CI'da imaj derlenir ve `mirage serve --check` geçer.
+  - CI'da imaj derlenir; `mirage serve --check` tek sorun olarak seçilmemiş profili bildirir (exit 3).
   - Kali'den konteynerdeki honeypot'a `ssh-audit` ve `nmap` sonucu `docs/fingerprint.md`'deki kayıtla
     aynı.
   - `docs/privacy.md` Erkan tarafından okunmuş; internete açma kararı ve VPS seçimi Erkan'da.

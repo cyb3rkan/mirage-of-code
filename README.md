@@ -20,9 +20,9 @@ The full design is in [`docs/SPEC.md`](docs/SPEC.md), written in Turkish.
 **This is a honeypot: it invites attackers in.**
 - It binds to `127.0.0.1` by default. Leave it on localhost or an isolated lab network.
 - Do not expose it to the internet until every item under *"İnternete açmadan önce şart"* in
-  [`docs/BACKLOG.md`](docs/BACKLOG.md) is done. The per-address
-  limits and log rotation are in place; the deployment part (egress blocking, unprivileged
-  service, scheduled retention) is not.
+  [`docs/BACKLOG.md`](docs/BACKLOG.md) is done. [`docs/deploy.md`](docs/deploy.md) has
+  them as an operator checklist with a check for each. No hosting provider is selected yet, and
+  with `strict_fingerprint: true` the server refuses to start until one is.
 - Attacker input is never executed and never touches the real filesystem or network: `wget`
   and `curl` URLs are only logged.
 - Run it as an unprivileged user.
@@ -46,6 +46,21 @@ uv run mirage serve --check           # validate config and persona
 For a Linux production install (liboqs for `sntrup761`, systemd), follow
 [`docs/deploy.md`](docs/deploy.md). [`docs/fingerprint.md`](docs/fingerprint.md) records how
 the server compares with a real OpenSSH host under `ssh-audit` and `nmap`.
+
+### Docker
+
+```sh
+cp deploy/config.docker.example.yaml deploy/config.yaml   # local trial: strict_fingerprint: false
+docker compose build
+sudo nft -f deploy/nftables/mirage-egress.nft             # Linux host: no outgoing connections
+docker compose up -d --wait                               # 127.0.0.1:2222
+sudo deploy/check.sh                                      # unprivileged? really no way out?
+```
+
+The container runs as uid 10001 with no capabilities on a read-only file system; only `/data`
+(logs, host keys, honeytokens) is writable. Compose alone does **not** block outgoing traffic:
+the nftables table does, and `check.sh` fails without it. What is logged about people and for
+how long: [`docs/privacy.md`](docs/privacy.md) (a draft, not legal advice).
 
 ### Ollama (optional)
 

@@ -30,8 +30,8 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ Erkan onayladı (2026-12-23); push edildi, CI kırmızı (run 51389458193, Ubuntu): dosya sırasına bağlı test, düzeltildi | aşağıda; terminal kontrollerinin kalanı açık |
 | M7b (tuzak dosyada, exec ajanları) | ✅ Erkan onayladı (2026-12-23); push edildi, CI yeşil (`cb39d50`, run 51436044214) | aşağıda |
 | M8a (internete açılma: kod tarafı) | commit'lendi, push edilmedi; Erkan'ın incelemesi bekleniyor | aşağıda |
-| M7c (bağlantılar arası R5) | commit'lendi, push edilmedi; Erkan'ın incelemesi bekleniyor | aşağıda |
-| M8b (internete açılma: dağıtım) | — | |
+| M7c (bağlantılar arası R5) | ✅ Erkan onayladı (2026-12-24); push edilmedi | aşağıda |
+| M8b (internete açılma: dağıtım, sağlayıcıdan bağımsız kısım) | Erkan'ın incelemesi bekleniyor; VPS seçilmedi, hiçbir yere kurulmadı | aşağıda |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
 Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
@@ -49,6 +49,21 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
   - Tuzak varsayılan kapalı; kapalıyken `llm_agent` sınıfı `n/a` ve gerekçeli. Ekran modeli kendi kodumuz
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
+
+## M8b: dağıtım, sağlayıcıdan bağımsız kısım (push edilmedi)
+
+Ayrıntı: SPEC §11 M8b "Uygulama kararları"; kurulum ve operatör kontrol listesi `docs/deploy.md`; veri `docs/privacy.md`.
+
+- **Konteyner:** uid 10001, salt okunur kök, yalnız `/data` yazılabilir, `cap_drop: ALL`, `mirage health` ile sağlık kontrolü.
+- **Dışa çıkış engeli:** sunucu tarafında nftables tablosu; doğrulama `deploy/check.sh` (tablo yokken hata verir).
+- **Sağlayıcı profili:** `persona.provider` boş = "seçilmedi"; `strict_fingerprint` açıkken sunucu açılmaz (çıkış kodu 3).
+- **Denendiği yer:** yalnız yerel Docker Desktop. Gerçek Linux sunucusu, gerçek Ollama ve systemd zamanlayıcısı denenmedi;
+  CI'daki `container` işi ilk kez push'tan sonra koşacak.
+- **Alt ajanlar:** sağlayıcı profilini biri yazdı, incelemeyi kodu yazmamış başka biri yaptı.
+- **Bağımsız inceleme:** 1 yüksek, 3 orta, 9 düşük; hepsi düzeltildi (biri kısmen: `how: "TODO"` gibi serbest metin denetlenemez).
+  Yüksek: `check.sh` çalıştırma izni olmadan commit'lenecekti. Orta: çıkış engeli `nftables` başlatılınca kayboluyordu; bozuk bir log
+  dosyası 365 günlük silmeyi durduruyordu; dokümandaki güncelleme komutu honeypot'u 22'den alıyordu.
+- **Kalan:** VPS seçimi ve profilin ölçülmesi; diskin dolması uyarısı ve diğerleri BACKLOG'da.
 
 ## M7c: bağlantılar arası R5 (push edilmedi)
 
