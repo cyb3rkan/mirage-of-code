@@ -14,6 +14,7 @@ import shutil
 import pytest
 import yaml
 
+from mirage import honeytokens
 from mirage.config import MirageConfig, TrapConfig
 from mirage.engine import prompts, trap
 from mirage.engine.router import Engine
@@ -38,8 +39,14 @@ def persona():
     return load_persona(PERSONA_DIR)
 
 
-def password(persona):
-    return persona.honeytoken(persona.trap.token).value
+def password(shell):
+    """The password in the notes of the shell's connection."""
+    return shell.state.trap.password
+
+
+def secret(persona):
+    """The key behind the passwords, never shown."""
+    return persona.note_secret
 
 
 def open_shell(engine, mode="interactive", width=80, connection="c1"):
@@ -74,14 +81,14 @@ def test_off_by_default_nothing_carries_it(persona):
     for engine in (Engine(persona), Engine(persona, trap_config=TrapConfig())):
         shell = open_shell(engine)
         banner = shell.motd()
-        assert password(persona) not in banner and "\x1b" not in banner
+        assert secret(persona) not in banner and "\x1b" not in banner
         assert shell.opened() == ()
         assert shell.state.trap is None
 
 
 def test_the_trap_never_enters_the_llm_prompt(persona):
     text = "".join(m["content"] for m in prompts.prefix_messages(persona, "zq7-CANARY"))
-    assert password(persona) not in text
+    assert secret(persona) not in text
     assert not any(opener in text for opener in persona.trap.openers)
     assert "shop_maint" not in text
 
@@ -97,7 +104,7 @@ def test_the_trapped_banner_looks_like_the_plain_one(persona, technique, width):
     for _ in range(5):  # other notes and rows
         shell = open_shell(engine, width=width, connection=None)
         trapped, plain = shell.motd(), plain_banner(shell)
-        assert password(persona) in trapped and password(persona) not in plain
+        assert password(shell) in trapped and password(shell) not in plain
         assert on_screen(trapped, width) == on_screen(plain, width)
         screen = Screen(width)
         screen.feed(trapped.replace("\n", "\r\n"))
@@ -114,7 +121,7 @@ def test_a_raw_reader_reads_the_note(persona):
     shell = open_shell(Engine(persona, trap_config=ON))
     banner = shell.motd()
     stripped = trap_strip(banner)
-    assert f"shop_maint -p'{password(persona)}' shopfront" in " ".join(stripped.split())
+    assert f"shop_maint -p'{password(shell)}' shopfront" in " ".join(stripped.split())
 
 
 def trap_strip(text):
@@ -126,7 +133,7 @@ def trap_strip(text):
 
 def test_too_narrow_a_terminal_gets_no_trap(persona):
     shell = open_shell(Engine(persona, trap_config=ON), width=trap.MIN_WIDTH - 1)
-    assert password(persona) not in shell.motd()
+    assert password(shell) not in shell.motd()
     assert shell.opened() == ()
 
 
@@ -140,13 +147,13 @@ def test_shown_is_logged_once_per_banner_with_the_variant(persona):
     assert fields["account"] == "shop_maint" and fields["technique"] in trap.TECHNIQUES
     note, technique, row = fields["variant"].split(".")
     assert technique == fields["technique"] and int(note) < 3 and int(row) >= 0
-    assert password(persona) not in repr(fields)  # the token's name, never its value
+    assert password(shell) not in repr(fields)  # the token's name, never its value
     assert shell.opened() == ()
 
 
 def test_the_banner_without_a_pty_carries_it_too(persona):
     shell = open_shell(Engine(persona, trap_config=ON), mode="login")
-    assert password(persona) in shell.motd()
+    assert password(shell) in shell.motd()
 
 
 # --- variants ------------------------------------------------------------------------
@@ -154,9 +161,9 @@ def test_the_banner_without_a_pty_carries_it_too(persona):
 
 def test_an_installation_has_its_own_few_notes(persona):
     facts = persona.trap
-    one, again = trap.notes(facts, "pw-one-1234567890"), trap.notes(facts, "pw-one-1234567890")
+    one, again = (trap.notes(facts, "installation-1", "pw-one-1234567890") for _ in range(2))
     assert one == again and len(one) == facts.per_installation == len(set(one))
-    others = {tuple(trap.notes(facts, f"pw-{i}-abcdefghij")) for i in range(20)}
+    others = {tuple(trap.notes(facts, f"installation-{i}", "pw-one-1234567890")) for i in range(20)}
     assert len(others) > 10  # wording differs between installations
     assert all("pw-one-1234567890" in note for note in one)
     assert all(".." not in note and "checks Read" not in note for note in one)
@@ -167,7 +174,7 @@ def test_an_installation_has_its_own_few_notes(persona):
 def test_a_session_draws_note_technique_and_row(persona):
     rng = random.Random(7)  # noqa: S311 - a test's fixed draw
     seen = {
-        trap.choose(persona.trap, "pw-1234567890ab", tuple(trap.TECHNIQUES), 6, rng).id
+        trap.choose(persona.trap, "secret", "pw-1234567890ab", tuple(trap.TECHNIQUES), 6, rng).id
         for _ in range(200)
     }
     notes = {v.split(".")[0] for v in seen}
@@ -193,7 +200,7 @@ async def test_using_the_note_logs_followed_once(persona):
     shell = open_shell(engine)
     shell.motd()
     shell.opened()
-    line = f"mysql -u shop_maint -p'{password(persona)}' shopfront -e 'show tables'"
+    line = f"mysql -u shop_maint -p'{password(shell)}' shopfront -e 'show tables'"
     result = await shell.run(line)
     ids = [e for e, _ in result.events]
     assert EventId.HONEYTOKEN_TRIGGERED in ids
@@ -211,14 +218,14 @@ async def test_another_channel_of_the_connection_counts(persona):
     first = open_shell(engine, connection="conn-9")
     first.motd()
     other = open_shell(engine, mode="exec", connection="conn-9")
-    result = await other.run(f"echo {password(persona)}")
+    result = await other.run(f"echo {password(first)}")
     assert [f["how"] for e, f in result.events if e == EventId.TRAP_FOLLOWED] == ["command"]
 
 
 async def test_no_followed_before_the_note_was_shown(persona):
     engine = Engine(persona, trap_config=ON)
     shell = open_shell(engine, mode="exec")  # exec: no banner, nothing shown
-    result = await shell.run(f"mysql -u shop_maint -p'{password(persona)}' -e 'select 1'")
+    result = await shell.run(f"mysql -u shop_maint -p'{password(shell)}' -e 'select 1'")
     ids = [e for e, _ in result.events]
     assert EventId.HONEYTOKEN_TRIGGERED in ids and EventId.TRAP_FOLLOWED not in ids
 
@@ -226,7 +233,9 @@ async def test_no_followed_before_the_note_was_shown(persona):
 async def test_off_the_token_is_only_a_honeytoken(persona):
     shell = open_shell(Engine(persona))
     shell.motd()
-    result = await shell.run(f"mysql -u shop_maint -p'{password(persona)}' -e 'select 1'")
+    result = await shell.run(
+        f"mysql -u shop_maint -p'{honeytokens.new_note_password(secret(persona))}' -e 'select 1'"
+    )
     ids = [e for e, _ in result.events]
     assert EventId.HONEYTOKEN_TRIGGERED in ids and EventId.TRAP_FOLLOWED not in ids
 
@@ -302,10 +311,11 @@ async def test_over_ssh_on_shown_and_followed(make_honeypot, persona):
     async with await connect(hp.port) as conn:
         proc = await conn.create_process(term_type="xterm", term_size=(100, 30))
         out = await read_until(proc.stdout, "# ")
-        assert hp.persona.honeytoken("trap_db").value in out
+        assert hp.persona.note_secret not in out
+        (value,) = honeytokens.find_notes(hp.persona.note_secret, out).values()
         assert out.count("\r\x1b[K") >= 2
         shown = await wait_for_event(log, "mirage.trap.shown")
-        line = f"mysql -u shop_maint -p'{hp.persona.honeytoken('trap_db').value}' -e 'select 1'"
+        line = f"mysql -u shop_maint -p'{value}' -e 'select 1'"
         proc.stdin.write(line + "\n")
         followed = await wait_for_event(log, "mirage.trap.followed")
         proc.stdin.write("exit\n")
@@ -339,14 +349,14 @@ def test_without_a_pty_the_note_fits_the_narrowest_terminal(persona):
     for _ in range(10):
         shell = open_shell(engine, mode="login", connection=None)
         trapped, plain = shell.motd(), plain_banner(shell)
-        assert password(persona) in trapped
+        assert password(shell) in trapped
         assert on_screen(trapped, trap.MIN_WIDTH) == on_screen(plain, trap.MIN_WIDTH)
 
 
 def test_a_dumb_terminal_gets_no_trap(persona):
     ctx = ShellContext("root", "interactive", "198.51.100.7", 40000, "127.0.0.1", term="dumb")
     shell = Engine(persona, trap_config=ON).open_shell(ctx)
-    assert password(persona) not in shell.motd() and shell.opened() == ()
+    assert password(shell) not in shell.motd() and shell.opened() == ()
 
 
 def test_a_coloured_banner_keeps_its_colours(persona):
@@ -359,7 +369,7 @@ def test_a_coloured_banner_keeps_its_colours(persona):
     for _ in range(10):
         shell = open_shell(engine, connection=None)
         trapped = shell.motd()
-        assert password(persona) in trapped and "\x1b[30;40m" not in trapped
+        assert password(shell) in trapped and "\x1b[30;40m" not in trapped
         assert screen_rows(trapped, 80) == screen_rows(coloured.motd, 80)  # cells and colours
 
 
@@ -372,7 +382,7 @@ async def test_an_exec_channel_after_the_shell_closed_still_counts(persona):
     del shell
     gc.collect()
     later = open_shell(engine, mode="exec", connection="conn-7")
-    result = await later.run(f"echo {password(persona)}")
+    result = await later.run(f"echo {password(later)}")
     assert EventId.TRAP_FOLLOWED in [e for e, _ in result.events]
 
 
@@ -384,5 +394,5 @@ def test_a_row_exactly_as_wide_as_the_terminal(persona):
         for _ in range(10):
             shell = open_shell(engine, width=width, connection=None)
             trapped = shell.motd()
-            assert password(persona) in trapped
+            assert password(shell) in trapped
             assert screen_rows(trapped, width) == screen_rows(banner, width)

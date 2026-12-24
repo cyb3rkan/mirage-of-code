@@ -14,13 +14,16 @@ import typer
 
 from mirage import __version__, honeytokens
 from mirage.analysis import report as report_view
+from mirage.analysis.classifier import TrapLinks, linked_ids
 from mirage.analysis.features import (
     MAX_SESSIONS,
     READ_ERRORS,
     build_sessions,
     honeytoken_sessions,
+    note_index,
     read_events,
     read_series,
+    session_notes,
     token_index,
 )
 from mirage.config import ConfigError, MirageConfig, load_config
@@ -242,9 +245,10 @@ def report(
         typer.echo(f"note: only the most recent {MAX_SESSIONS} sessions were kept", err=True)
     if list_:
         recent = sorted(sessions.values(), key=lambda s: s.start or 0.0, reverse=True)[:limit]
-        # honeytoken links over the whole log, not only the listed sessions
+        # honeytoken and trap links over the whole log, not only the listed sessions
         index = token_index(sessions.values())
-        rows = report_view.list_rows(recent, cfg.analysis, index)
+        traps = TrapLinks(note_index(sessions.values()), sessions, cfg.analysis)
+        rows = report_view.list_rows(recent, cfg.analysis, index, traps)
         typer.echo(report_view.dumps(rows) if as_json else report_view.render_list(rows), nl=False)
         return
     assert session_id is not None  # noqa: S101 - checked above
@@ -256,17 +260,25 @@ def report(
         typer.echo(f"error: session {escape_terminal(session_id)} {problem}", err=True)
         raise typer.Exit(code=1)
     linked = None
-    if match.honeytokens:
-        # the other sessions that read or used its tokens: a second, light pass over
-        # the whole log (the first one built only the sessions with this prefix)
+    traps = TrapLinks({}, {}, cfg.analysis)
+    if match.honeytokens or session_notes(match):
+        # the other sessions that read or used its tokens, or share its trap note: a
+        # second, light pass over the whole log (the first one built only the sessions
+        # with this prefix)
         try:
-            linked = token_index(honeytoken_sessions(events()))
+            light = honeytoken_sessions(events(), session_notes(match))
+            linked = token_index(light)
+            notes = note_index(light)
+            # a third one for the sessions whose keystrokes decide with this one's (R2)
+            others = set(linked_ids(match, notes))
+            full = build_sessions(events(), only=others) if others else {}
+            traps = TrapLinks(notes, full, cfg.analysis)
         except READ_ERRORS as exc:
             raise cannot_read(exc) from None
     if as_json:
-        typer.echo(report_view.dumps(report_view.to_dict(match, cfg.analysis, linked)))
+        typer.echo(report_view.dumps(report_view.to_dict(match, cfg.analysis, linked, traps)))
     else:
-        typer.echo(report_view.render_text(match, cfg.analysis, linked), nl=False)
+        typer.echo(report_view.render_text(match, cfg.analysis, linked, traps), nl=False)
 
 
 OlderThanOption = Annotated[

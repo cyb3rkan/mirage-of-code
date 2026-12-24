@@ -11,6 +11,10 @@ Per input line, a token gives ``mirage.honeytoken.triggered`` events:
 and one ``mirage.honeytoken.read`` when its value is in the line's output but the
 attacker did not type it and had not used it before (the attacker saw it:
 ``cat .env``, ``grep PASS /var/www/html/.env``).
+
+The trap's token has one password per connection (M7c, mirage.honeytokens): each is a
+token of its own here, with the key ``<token name>/<note id>``. Its events carry the id
+as ``note``, so that the analysis finds the connection whose note was used.
 """
 
 from __future__ import annotations
@@ -22,12 +26,55 @@ from mirage.models import EventId
 
 MAX_ARGV_CHARS = 1 << 16  # expanded arguments searched per command
 MAX_USES_PER_LINE = 16  # distinct mysql answers logged per token and line
+MAX_NOTE_ARGS = 1024  # characters of one line's arguments searched for new ones
+MAX_NOTES = 32  # passwords of other connections' notes remembered per shell
+MAX_FOLLOWED = 16  # mirage.trap.followed events per connection
 
 
-def reset(state: ShellState) -> None:
+def token_of(key: str) -> str:
+    """The persona's name of a token key (``trap_db/1f0c...`` -> ``trap_db``)."""
+    return key.partition("/")[0]
+
+
+def _note_of(key: str) -> str | None:
+    return key.partition("/")[2] or None
+
+
+def _values(state: ShellState) -> dict[str, str]:
+    """Token key -> value, of every token to look for."""
+    return {**state.persona.token_values, **state.trap_notes}
+
+
+def _learn(state: ShellState, note: str, password: str) -> str:
+    """Remember a note's password (the oldest of another connection goes first); its key."""
+    facts_ = state.persona.trap
+    assert facts_ is not None  # noqa: S101 - only a persona with a trap has notes
+    key = f"{facts_.token}/{note}"
+    if key not in state.trap_notes and len(state.trap_notes) >= MAX_NOTES:
+        own = state.trap.note if state.trap is not None else None
+        oldest = next(k for k in state.trap_notes if _note_of(k) != own)
+        del state.trap_notes[oldest]
+    state.trap_notes[key] = password
+    return key
+
+
+def start(state: ShellState) -> None:
+    """A new shell: it knows its connection's own note."""
+    if state.trap is not None:
+        _learn(state, state.trap.note, state.trap.password)
+
+
+def reset(state: ShellState, line: str) -> None:
+    """A new input line. The notes' passwords typed in it are looked for now: the output
+    and the arguments are searched for known ones only (one MAC per character)."""
+    secret = state.persona.note_secret
+    if secret:
+        for note, password in honeytokens.find_notes(secret, line).items():
+            _learn(state, note, password)
     state.honeytokens_noted.clear()
     state.honeytokens_in_argv.clear()
-    state.trap_token_used = False
+    state.trap_tokens_used.clear()
+    state.note_scan_left = MAX_NOTE_ARGS
     state.honeytokens_known_before = frozenset(state.honeytokens_known)
 
 
@@ -40,7 +87,7 @@ def note_used(
     user: str | None = None,
     program: str | None = None,
 ) -> None:
-    """Log a use of the token ``name``: once per input line and answer."""
+    """Log a use of the token with the key ``name``: once per input line and answer."""
     user = user[:256] if user is not None else None
     noted = state.honeytokens_noted.setdefault(name, set())
     key = (how, accepted, user)
@@ -48,13 +95,15 @@ def note_used(
         return
     noted.add(key)
     state.honeytokens_known.add(name)
-    fact = state.persona.honeytoken(name)
+    fact = state.persona.honeytoken(token_of(name))
     fields: dict[str, object] = {
-        "token": name,
+        "token": token_of(name),
         "how": how,
         "accepted": accepted,
         "where": list(fact.where) if fact is not None else [],
     }
+    if (note := _note_of(name)) is not None:
+        fields["note"] = note
     if user is not None:
         fields["user"] = user
     if program is not None:
@@ -81,41 +130,50 @@ def _trap_file_shown(state: ShellState) -> None:
         path=facts_.file,
         token=facts_.token,
         account=facts_.account,
+        note=trap.note,
     )
 
 
 def _trap_followed(state: ShellState, name: str, how: str, accepted: bool | None) -> None:
-    """The token of the trap's hidden note, used after the note was shown on this
-    connection: the reader followed it (docs/SPEC.md §11 M7). Logged once."""
-    trap = state.trap
-    if trap is None or trap.token != name or trap.shown_at is None or trap.followed:
+    """The password of a hidden note was used: its reader followed it (docs/SPEC.md §11
+    M7). Logged once per note. A note of another connection (M7c) has no variant or time
+    here: the analysis finds them in that connection's events."""
+    trap, note = state.trap, _note_of(name)
+    if trap is None or note is None or note in trap.followed:
         return
-    trap.followed = True
+    own = note == trap.note
+    if (own and trap.shown_at is None) or len(trap.followed) >= MAX_FOLLOWED:
+        return
+    trap.followed.add(note)
+    shown_at = trap.shown_at if own else None
     state.emit(
         EventId.TRAP_FOLLOWED,
-        token=name,
-        variant=trap.variant,
+        token=token_of(name),
+        note=note,
+        variant=trap.variant if own else None,
         how=how,
         accepted=accepted,
-        seconds=round(max(trap.clock() - trap.shown_at, 0.0), 3),
+        seconds=None if shown_at is None else round(max(trap.clock() - shown_at, 0.0), 3),
     )
-
-
-def _is_trap(state: ShellState, name: str) -> bool:
-    return state.trap is not None and name == state.trap.token
 
 
 def scan_argv(state: ShellState, argv: list[str]) -> None:
     """A command's expanded words: remembered until the end of the line (a program
     that judges the token, like mysql, logs it as its own use first)."""
-    values = state.persona.token_values
+    values = _values(state)
     if not values or not argv:
         return
     text = "\n".join(argv)[:MAX_ARGV_CHARS]
+    secret = state.persona.note_secret
+    if secret and state.note_scan_left > 0:  # put together in the line: "$A$B", base64 | sh
+        part = text[: state.note_scan_left]
+        state.note_scan_left -= len(part)
+        for note, password in honeytokens.find_notes(secret, part).items():
+            values[_learn(state, note, password)] = password
     for name in honeytokens.find(text, values):
-        first_use = _is_trap(state, name) and not state.trap_token_used
+        first_use = _note_of(name) is not None and name not in state.trap_tokens_used
         if first_use and not _only_read(argv, values[name]):
-            state.trap_token_used = True
+            state.trap_tokens_used.add(name)
             state.honeytokens_in_argv[name] = name_of(argv[0])
         state.honeytokens_in_argv.setdefault(name, name_of(argv[0]))
 
@@ -137,14 +195,14 @@ def _only_read(argv: list[str], value: str) -> bool:
 def as_password(state: ShellState, password: str) -> list[str]:
     """Tokens given as ``password``. The trap's only if it is the whole password: the notes
     file's text given as one (``-p"$(cat notes.txt)"``) is not the login it names."""
-    values = state.persona.token_values
-    token = state.trap.token if state.trap is not None else None
-    return [n for n in honeytokens.find(password, values) if n != token or password == values[n]]
+    found = honeytokens.find(password, state.persona.token_values)
+    note = honeytokens.note_id(state.persona.note_secret, password)
+    return found if note is None else [*found, _learn(state, note, password)]
 
 
 def finish_line(state: ShellState, line: str, output: str) -> None:
     """End of an input line: the remaining uses, then what the output showed."""
-    values = state.persona.token_values
+    values = _values(state)
     if not values:
         return
     before = state.honeytokens_known_before
@@ -152,18 +210,18 @@ def finish_line(state: ShellState, line: str, output: str) -> None:
     for name, program in list(state.honeytokens_in_argv.items()):
         if name in state.honeytokens_noted or name in before:
             continue
-        if _is_trap(state, name) and name not in typed and not state.trap_token_used:
+        if _note_of(name) and name not in typed and name not in state.trap_tokens_used:
             continue  # only the notes file's text (M7b)
         note_used(state, name, "command", program=program)
     for name in typed:
         if name not in state.honeytokens_noted and name not in before:
             note_used(state, name, "command_line")
-    trap = state.trap
     for name in honeytokens.find(output, values):
-        if trap is not None and name == trap.token:
+        if (note := _note_of(name)) is not None:
             # the trap's token is in no file: in an output it is the notes file's
             # hidden note (M7b), a trap signal, not a honeytoken read
-            if name not in typed and name not in before:
+            own = state.trap is not None and note == state.trap.note
+            if own and name not in typed and name not in before:
                 _trap_file_shown(state)
             continue
         # what the attacker typed (in this line or before: `history`) teaches nothing

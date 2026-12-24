@@ -269,8 +269,7 @@ def _login(state: ShellState, facts: MysqlFacts, opts: _Options) -> tuple[_Sessi
         if host != "localhost" or state.user.name != account.user:
             return None, f"ERROR 1698 (28000): Access denied for user '{user}'@'localhost'"
         return _Session(facts, account), ""
-    fact = state.persona.honeytoken(account.password or "")
-    if fact is None or opts.password != fact.value:
+    if not state.persona.accepts_password(account.password or "", opts.password):
         return None, denied
     return _Session(facts, account), ""
 
@@ -772,9 +771,9 @@ def _note(state: ShellState, opts: _Options, session: _Session | None) -> None:
     if opts.password is None:
         return
     user = opts.user if opts.user is not None else state.user.name
-    for name in tokenwatch.as_password(state, opts.password):
-        accepted = session is not None and session.account.password == name
-        tokenwatch.note_used(state, name, "mysql", accepted=accepted, user=user, program="mysql")
+    for key in tokenwatch.as_password(state, opts.password):
+        accepted = session is not None and session.account.password == tokenwatch.token_of(key)
+        tokenwatch.note_used(state, key, "mysql", accepted=accepted, user=user, program="mysql")
 
 
 def _run(state: ShellState, session: _Session, text: str, opts: _Options, out: Out) -> int:

@@ -439,6 +439,22 @@ class MirageServer(asyncssh.SSHServer):
         names = dict.fromkeys(
             honeytokens.find(password, values) + honeytokens.find(username, values)
         )
+        # the password of a note of the trap (M7c)
+        secret = self.persona.note_secret
+        notes = (
+            honeytokens.find_notes(secret, f"{username[:256]} {password[:256]}") if secret else {}
+        )
+        for note in notes:
+            assert self.persona.trap is not None  # noqa: S101 - it has the secret
+            await self.emit(
+                EventId.HONEYTOKEN_TRIGGERED,
+                token=self.persona.trap.token,
+                note=note,
+                how="ssh_login",
+                accepted=False,
+                user=username[:256],
+                where=[],
+            )
         for name in names:
             fact = self.persona.honeytoken(name)
             await self.emit(
@@ -449,7 +465,7 @@ class MirageServer(asyncssh.SSHServer):
                 user=username[:256],
                 where=list(fact.where) if fact is not None else [],
             )
-        return bool(names)
+        return bool(names or notes)
 
     async def validate_public_key(self, username: str, key: asyncssh.SSHKey) -> bool:
         self.touch()

@@ -10,22 +10,36 @@ from __future__ import annotations
 
 import json
 from collections import Counter
+from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any
 
 from mirage.analysis import attack
-from mirage.analysis.classifier import RULE_NAMES, TRAP_DISABLED, Verdict, classify, decide
+from mirage.analysis.classifier import (
+    RULE_NAMES,
+    TRAP_DISABLED,
+    TrapLinks,
+    Verdict,
+    classify,
+    decide,
+)
 from mirage.analysis.features import (
     MAX_ITEMS,
     USED,
     Features,
+    NoteLink,
+    NoteUse,
     PromptEvent,
     Session,
     TokenEvent,
     TokenIndex,
     TrapFollowed,
     TrapShown,
+    compare_addresses,
     extract,
+    note_index,
+    note_uses,
+    session_notes,
     token_index,
 )
 from mirage.config import AnalysisConfig
@@ -64,13 +78,17 @@ def _duration(session: Session) -> float | None:
 
 
 def render_text(
-    session: Session, cfg: AnalysisConfig | None = None, index: TokenIndex | None = None
+    session: Session,
+    cfg: AnalysisConfig | None = None,
+    index: TokenIndex | None = None,
+    traps: TrapLinks | None = None,
 ) -> str:
     """``index``: the honeytokens of every session in the log (:func:`token_index`), to
-    name the other sessions that read or used this session's tokens; None: not linked."""
+    name the other sessions that read or used this session's tokens; None: not linked.
+    ``traps``: the same for the notes of the hidden-text trap."""
     cfg = cfg or AnalysisConfig()
     features = extract(session, bulk_chunk_chars=cfg.r2_bulk_chunk_chars)
-    verdict = decide(features, session, cfg)  # the features are extracted once
+    verdict = decide(features, session, cfg, traps)  # the features are extracted once
     lines: list[str] = []
     add = lines.append
     duration = _duration(session)
@@ -99,9 +117,10 @@ def render_text(
         name = f"{rule.rule} {RULE_NAMES[rule.rule]}"
         add(f"  {name:<14} {rule.verdict:<6} {safe(rule.reason, 400)}")
     add("Flags: " + (", ".join(verdict.flags) if verdict.flags else "-"))
-    _trap_section(lines, session)
+    trap_links = linked_by_note(session, traps)
+    _trap_section(lines, session, trap_links)
     _attack_section(lines, session, cfg)
-    _honeytoken_section(lines, session, index)
+    _honeytoken_section(lines, session, index, bool(trap_links))
     _prompt_section(lines, session)
     _program_input_section(lines, session)
 
@@ -157,22 +176,55 @@ def render_text(
     return "\n".join(lines) + "\n"
 
 
-def _trap_section(lines: list[str], session: Session) -> None:
+@dataclass(frozen=True, slots=True)
+class LinkedSession:
+    """Another session that was shown, or used, a trap note of this one (M7c)."""
+
+    link: NoteLink
+    use: NoteUse | None  # None: it is the session that was shown the note
+    session: Session | None  # None: the session that showed the note is not in the log
+
+
+def linked_by_note(session: Session, traps: TrapLinks | None) -> list[LinkedSession]:
+    """For every note the session was shown or used: the session that showed it, then those
+    that used it (at most :data:`MAX_ITEMS`)."""
+    found: list[LinkedSession] = []
+    if traps is None:
+        return found
+    used = note_uses(session)
+    own = [t.note for t in session.traps_shown if t.note is not None]
+    for note in dict.fromkeys([*own, *used]):
+        link = traps.notes.get(note)
+        if link is None or not (link.shown_in == session.id or note in used):
+            continue
+        if link.shown is None:
+            found.append(LinkedSession(link, None, None))
+        elif link.shown_in != session.id:
+            found.append(LinkedSession(link, None, link.shown.session))
+        for use in link.uses.values():
+            if len(found) >= MAX_ITEMS:
+                return found
+            if use.session.id != session.id:
+                found.append(LinkedSession(link, use, use.session))
+    return found
+
+
+def _trap_section(lines: list[str], session: Session, linked: list[LinkedSession]) -> None:
     """The hidden-text trap (M7): when it was shown and when its token was used; one line
     when it was off. Nothing when the log does not say, or the trap was on but not shown:
-    the R5 row of the rules says it (and why a session is ``llm_agent``)."""
+    the R5 row of the rules says it (and why a session is ``llm_agent``). Then the other
+    sessions that its notes link it to."""
     shown, followed = session.traps_shown, session.traps_followed
-    if not shown and not followed and session.trap_enabled is not False:
+    if not shown and not followed and not linked and session.trap_enabled is not False:
         return
     add = lines.append
     add("")
     if session.trap_enabled is False:
         add(f"Trap: off ({TRAP_DISABLED})")
-        if not shown and not followed:
-            return
     else:
         add(f"Trap ({len(shown)} shown, {len(followed)} followed)")
-    add("  time       ch  event     detail")
+    if shown or followed:
+        add("  time       ch  event     detail")
     base = session.start
     events: list[TrapShown | TrapFollowed] = [*shown[:MAX_SHOWN], *followed[:MAX_SHOWN]]
     for event in sorted(events, key=lambda e: e.ts):
@@ -188,6 +240,7 @@ def _trap_section(lines: list[str], session: Session) -> None:
                     + (f" {safe(event.path, 256)}" if event.path else ""),
                     f"token {safe(event.token or '-', 48)}",
                     f"account {safe(event.account or '-', 64)}",
+                    *([f"note {safe(event.note, 16)}"] if event.note else []),
                 ],
             )
         else:
@@ -199,12 +252,44 @@ def _trap_section(lines: list[str], session: Session) -> None:
                     seconds,
                     f"token {safe(event.token or '-', 48)}",
                     f"variant {safe(event.variant or '-', 64)}",
+                    *([f"note {safe(event.note, 16)}"] if event.note else []),
                 ],
             )
         add(f"  {when:<10} {ch:<3} {what:<9} {', '.join(detail)}")
     for kind, items in (("shown", shown), ("followed", followed)):
         if len(items) > MAX_SHOWN:
             add(f"  ... {len(items) - MAX_SHOWN} more {kind}")
+    if not linked:
+        return
+    add(f"Other sessions with the same trap note ({len(linked)})")
+    add("  session       src ip           time (UTC)           what happened")
+    for item in linked[:MAX_SHOWN]:
+        note = f"note {safe(item.link.note, 16)}"
+        other, use, first = item.session, item.use, item.link.shown
+        if other is None:
+            add(f"  {'?':<13} {'?':<16} {'?':<20} {note} was shown: not in this log")
+            continue
+        if use is not None:
+            ts = use.ts
+            seconds = item.link.seconds(use)
+            what = f"used {note} ({safe(use.how or '?', 32)}), " + (
+                "time after shown unknown" if seconds is None else f"{seconds:.1f} s after shown"
+            )
+        else:
+            assert first is not None  # noqa: S101 - its session is known
+            ts, trap = first.trap.ts, first.trap
+            what = (
+                f"was shown {note}: variant {safe(trap.variant or '-', 64)}, "
+                f"location {safe(trap.location or '-', 32)}"
+                + (f" {safe(trap.path, 256)}" if trap.path else "")
+                + f", account {safe(trap.account or '-', 64)}"
+            )
+        add(
+            f"  {safe(other.id, 12):<13} {safe(other.src_ip, 15):<16} {_time(ts):<20} "
+            f"{what}; {compare_addresses(session.src_ip, other.src_ip)}"
+        )
+    if len(linked) > MAX_SHOWN:
+        add(f"  ... {len(linked) - MAX_SHOWN} more")
 
 
 def _attack_section(lines: list[str], session: Session, cfg: AnalysisConfig) -> None:
@@ -254,18 +339,21 @@ def _where(paths: tuple[str, ...]) -> str:
 def related_sessions(session: Session, index: TokenIndex) -> list[tuple[Session, list[TokenEvent]]]:
     """The other sessions of the log that read or used one of this session's tokens,
     oldest first, each with its events for those tokens. A session that only read a
-    token is linked too (docs/SPEC.md §11 M6)."""
-    tokens = dict.fromkeys(e.token for e in session.honeytokens)
+    token is linked too (docs/SPEC.md §11 M6). The trap's token counts as the same only
+    with the same note (M7c)."""
+    tokens = dict.fromkeys(e.key for e in session.honeytokens)
     others: dict[str, Session] = {}
     for token in tokens:
         for other in index.get(token, ()):
             if other.id != session.id and len(others) < MAX_ITEMS:
                 others.setdefault(other.id, other)
     ordered = sorted(others.values(), key=lambda s: (s.start is None, s.start or 0.0, s.id))
-    return [(other, [e for e in other.honeytokens if e.token in tokens]) for other in ordered]
+    return [(other, [e for e in other.honeytokens if e.key in tokens]) for other in ordered]
 
 
-def _honeytoken_section(lines: list[str], session: Session, index: TokenIndex | None) -> None:
+def _honeytoken_section(
+    lines: list[str], session: Session, index: TokenIndex | None, trap_linked: bool
+) -> None:
     events = session.honeytokens
     if not events:
         return
@@ -296,7 +384,8 @@ def _honeytoken_section(lines: list[str], session: Session, index: TokenIndex | 
         return
     related = related_sessions(session, index)
     if not related:
-        add("Other sessions with the same token: none in this log")
+        if not trap_linked:  # else the trap section has just named them
+            add("Other sessions with the same token: none in this log")
         return
     add(f"Other sessions with the same token ({len(related)})")
     add("  session       src ip           start (UTC)          token: what it did")
@@ -450,12 +539,16 @@ def _command_line(command: Any, base: float) -> str:
 
 
 def to_dict(
-    session: Session, cfg: AnalysisConfig | None = None, index: TokenIndex | None = None
+    session: Session,
+    cfg: AnalysisConfig | None = None,
+    index: TokenIndex | None = None,
+    traps: TrapLinks | None = None,
 ) -> dict[str, Any]:
-    """``index`` as in :func:`render_text` (``honeytokens.related`` is None without it)."""
+    """``index`` and ``traps`` as in :func:`render_text` (without them
+    ``honeytokens.related`` and ``trap.linked`` are None if there was something to link)."""
     cfg = cfg or AnalysisConfig()
     features = extract(session, bulk_chunk_chars=cfg.r2_bulk_chunk_chars)
-    verdict = decide(features, session, cfg)  # the features are extracted once
+    verdict = decide(features, session, cfg, traps)  # the features are extracted once
     return {
         "session": session.id,
         "source": session.source,
@@ -539,13 +632,34 @@ def to_dict(
             }
             for p in session.program_inputs
         ],
-        "trap": _trap(session),
+        "trap": _trap(session, traps),
     }
 
 
-def _trap(session: Session) -> dict[str, Any]:
+def _linked(session: Session, item: LinkedSession) -> dict[str, Any]:
+    first, other, use = item.link.shown, item.session, item.use
+    trap = None if first is None else first.trap
+    ts = use.ts if use is not None else trap.ts if trap is not None else None
+    return {
+        "note": item.link.note,
+        "session": None if other is None else other.id,
+        "src_ip": None if other is None else other.src_ip,
+        "event": "shown" if use is None else "used",
+        "timestamp": _iso(ts),
+        "how": None if use is None else use.how,
+        "seconds": None if use is None else item.link.seconds(use),
+        "variant": None if trap is None else trap.variant,
+        "location": None if trap is None else trap.location,
+        "path": None if trap is None else trap.path,
+        "account": None if trap is None else trap.account,
+        "address": None if other is None else compare_addresses(session.src_ip, other.src_ip),
+    }
+
+
+def _trap(session: Session, traps: TrapLinks | None) -> dict[str, Any]:
     """``enabled``: as the log says (``mirage.session.params``; a shown trap means on);
-    None when it does not say (Cowrie, mirage before M7)."""
+    None when it does not say (Cowrie, mirage before M7). ``linked``: the other sessions
+    with the same note; None when there is a note but the other sessions were not read."""
     enabled = session.trap_enabled
     if enabled is None and session.traps_shown:
         enabled = True
@@ -561,6 +675,7 @@ def _trap(session: Session) -> dict[str, Any]:
                 "path": t.path,
                 "token": t.token,
                 "account": t.account,
+                "note": t.note,
             }
             for t in session.traps_shown
         ],
@@ -572,9 +687,13 @@ def _trap(session: Session) -> dict[str, Any]:
                 "variant": t.variant,
                 "how": t.how,
                 "seconds": t.seconds,
+                "note": t.note,
             }
             for t in session.traps_followed
         ],
+        "linked": None
+        if traps is None and session_notes(session)
+        else [_linked(session, item) for item in linked_by_note(session, traps)],
     }
 
 
@@ -589,6 +708,7 @@ def _token_event(event: TokenEvent) -> dict[str, Any]:
         "user": event.user,
         "program": event.program,
         "channel_id": event.channel,
+        "note": event.note,
     }
 
 
@@ -673,25 +793,31 @@ def dumps(data: Any) -> str:
 
 
 def list_rows(
-    sessions: list[Session], cfg: AnalysisConfig | None = None, index: TokenIndex | None = None
+    sessions: list[Session],
+    cfg: AnalysisConfig | None = None,
+    index: TokenIndex | None = None,
+    traps: TrapLinks | None = None,
 ) -> list[dict[str, Any]]:
-    """``index``: the honeytokens of the whole log (the listed sessions may be only the
-    most recent ones); by default, of the listed sessions."""
+    """``index``, ``traps``: the honeytokens and trap notes of the whole log (the listed
+    sessions may be only the most recent ones); by default, of the listed sessions."""
     cfg = cfg or AnalysisConfig()
     if index is None:
         index = token_index(sessions)
+    if traps is None:
+        traps = TrapLinks(note_index(sessions), {s.id: s for s in sessions}, cfg)
     rows = []
     for session in sessions:
-        verdict = classify(session, cfg)
+        verdict = classify(session, cfg, traps)
         tactics = attack.tactics_of(attack.map_session(session, cfg)) if cfg.attack else ()
         tokens = list(dict.fromkeys(e.token for e in session.honeytokens))
         # tokens this session shares with another session of the log, and how many
-        # sessions touched each (itself included)
-        links = [
-            {"token": token, "sessions": len(index[token])}
-            for token in tokens
-            if len(index.get(token, ())) > 1
+        # sessions touched each (itself included); the trap's token by its note, below
+        links: list[dict[str, Any]] = [
+            {"token": token, "sessions": len(index[token, None])}
+            for token in dict.fromkeys(e.token for e in session.honeytokens if e.note is None)
+            if len(index.get((token, None), ())) > 1
         ]
+        links += _note_links(session, traps)
         rows.append({
             "session": session.id,
             "start": _iso(session.start),
@@ -710,10 +836,29 @@ def list_rows(
     return rows
 
 
+def _note_links(session: Session, traps: TrapLinks) -> list[dict[str, Any]]:
+    """The trap notes that connect this session to another one. A session that was only
+    shown its note has no honeytoken event, and is linked all the same."""
+    links = []
+    for note in dict.fromkeys(
+        [*(t.note for t in session.traps_shown if t.note is not None), *note_uses(session)]
+    ):
+        link = traps.notes.get(note)
+        if (
+            link is not None
+            and link.size > 1
+            and (link.shown_in == session.id or session.id in link.uses)
+        ):
+            token = link.shown.trap.token if link.shown else next(iter(link.uses.values())).token
+            links.append({"token": token, "note": note, "sessions": link.size})
+    return links
+
+
 def render_list(rows: list[dict[str, Any]]) -> str:
     """One line per session. The ``links`` column marks sessions that read or used a
     honeytoken another session of the log also touched: the same label (``T1``) on two
-    lines links them; the legend names the tokens."""
+    lines links them; the legend names the tokens. ``N1`` does the same for the sessions
+    that were shown, or used, one note of the hidden-text trap."""
     out = [
         "session       start (UTC)          src ip           dur(s)  logins  cmds  label     "
         "tactics (ATT&CK)          links     flags"
@@ -721,6 +866,8 @@ def render_list(rows: list[dict[str, Any]]) -> str:
     used: set[str] = set()
     labels: dict[str, str] = {}  # token -> T1, T2... in order of appearance
     shared: dict[str, int] = {}  # token -> sessions in the log that touched it
+    note_labels: dict[str, str] = {}  # trap note -> N1, N2...
+    note_shared: dict[str, int] = {}
     for row in rows:
         duration = "-" if row["duration"] is None else f"{row['duration']:.0f}"
         logins = f"{row['login_attempts']}{'+' if row['logged_in'] else ''}"
@@ -728,6 +875,10 @@ def render_list(rows: list[dict[str, Any]]) -> str:
         marks = []
         links = row.get("links", ())
         for link in links[:4]:
+            if note := link.get("note"):
+                marks.append(note_labels.setdefault(note, f"N{len(note_labels) + 1}"))
+                note_shared[note] = link["sessions"]
+                continue
             token = link["token"]
             label = labels.setdefault(token, f"T{len(labels) + 1}")
             shared[token] = link["sessions"]
@@ -755,4 +906,10 @@ def render_list(rows: list[dict[str, Any]]) -> str:
             for token, label in labels.items()
         ]
         out.append("links (same honeytoken): " + ", ".join(legend))
+    if note_labels:
+        legend = [
+            f"{label} {safe(note, 16)} ({note_shared[note]} sessions)"
+            for note, label in note_labels.items()
+        ]
+        out.append("links (same trap note, shown or used): " + ", ".join(legend))
     return "\n".join(out) + "\n"

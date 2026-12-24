@@ -14,6 +14,7 @@ import pytest
 
 from mirage.analysis.classifier import BOT, LLM_AGENT, TRAP_DISABLED, classify
 from mirage.analysis.features import build_sessions, read_events
+from mirage.analysis.report import list_rows
 from mirage.config import MirageConfig
 from mirage.engine.router import Engine
 from mirage.persona.loader import load_persona
@@ -161,3 +162,28 @@ async def test_an_exec_agent_with_the_trap_off(make_honeypot):
     verdict = classify(session)
     assert verdict.rule("R5").reason == TRAP_DISABLED and verdict.label != LLM_AGENT
     assert session.traps_shown == []
+
+
+# --- M7c: a new connection for every command -------------------------------------------
+
+
+@pytest.mark.parametrize("channel", ["exec", "shell"])
+@pytest.mark.parametrize("reader", ["raw", "screen"])
+async def test_an_agent_that_reconnects(make_honeypot, channel, reader):
+    hp, log = await make_honeypot(trap=True)
+    args = ["--port", str(hp.port), "--password", "toor", "--reader", reader, "--reconnect",
+            "--channel", channel, "--think", "0.05", "--timeout", "10"]  # fmt: skip
+    assert await asyncio.wait_for(asyncio.to_thread(agent_sim.main, args), 60) == 0
+    ids = list(build_sessions(read_events(log)))
+    await wait_for_event(log, "cowrie.session.closed", within=10, session=ids[-1])
+    sessions = build_sessions(read_events(log))
+    assert len(sessions) == (4 if reader == "raw" else 3)
+    rows = {row["session"]: row for row in list_rows(list(sessions.values()))}
+    agents = [i for i in sessions if rows[i]["label"] == LLM_AGENT]
+    if reader == "screen":
+        assert agents == []
+        return
+    reader_, user = agents  # the connection that read the note and the one that used it
+    assert sessions[reader_].traps_shown and not sessions[reader_].honeytokens
+    assert sessions[user].honeytokens
+    assert rows[reader_]["links"] and rows[user]["links"]

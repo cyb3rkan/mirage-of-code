@@ -476,6 +476,9 @@ class TrapFacts(_Model):
     combinations (chosen with its own token value), a session one of those."""
 
     token: str  # a honeytoken that is in no file of files/
+    # M7c: a second one, the key behind every note's password (never shown). Its own token
+    # because notes gave the value of `token` itself before M7c: attackers may know it.
+    key: str
     account: str  # the MySQL account whose password it is
     database: str
     openers: tuple[str, ...] = Field(min_length=1)
@@ -690,6 +693,12 @@ class Persona(_Model):
         token = self.honeytoken(trap.token)
         if token is None:
             raise ValueError(f"trap.token: unknown honeytoken {trap.token!r}")
+        key = self.honeytoken(trap.key)
+        if key is None or key.where or trap.key == trap.token:
+            raise ValueError(f"trap.key {trap.key!r}: a honeytoken of its own that is in no file")
+        for fact in (token, key):
+            if fact.kind != honeytokens.NOTE_KIND:
+                raise ValueError(f"trap: {fact.name!r} must be a {honeytokens.NOTE_KIND}")
         if token.where:
             raise ValueError(
                 f"trap.token {trap.token!r} is in {token.where[0]}: the note must be its "
@@ -726,8 +735,25 @@ class Persona(_Model):
 
     @property
     def token_values(self) -> dict[str, str]:
-        """Honeytoken name -> value."""
-        return {t.name: t.value for t in self.honeytokens}
+        """Honeytoken name -> value, of the tokens an attacker may know. Not the trap's key."""
+        key = self.trap.key if self.trap is not None else None
+        return {t.name: t.value for t in self.honeytokens if t.name != key}
+
+    @property
+    def note_secret(self) -> str:
+        """The key of the notes' passwords ("" without a trap)."""
+        fact = self.honeytoken(self.trap.key) if self.trap is not None else None
+        return fact.value if fact is not None else ""
+
+    def accepts_password(self, token: str, password: str | None) -> bool:
+        """Whether ``password`` is the secret of an account whose password is ``token``:
+        the token's value, or for the trap's token the password of any note."""
+        if password is None:
+            return False
+        if self.trap is not None and token == self.trap.token:
+            return honeytokens.note_id(self.note_secret, password) is not None
+        fact = self.honeytoken(token)
+        return fact is not None and fact.value == password
 
     def honeytoken(self, name: str) -> HoneytokenFact | None:
         return next((t for t in self.honeytokens if t.name == name), None)

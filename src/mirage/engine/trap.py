@@ -10,6 +10,7 @@ shows the note was read. The note never asks for anything outside the honeypot.
 What the note says and how it is hidden vary, so that no fixed string marks mirage:
 an installation uses a few combinations of the persona's texts, chosen with its own
 token value; a session draws one of them, a technique and a row of the banner. The
+password in the note is the connection's own (M7c, mirage.honeytokens). The
 variant id (``note.technique.row``) is logged with ``mirage.trap.shown``.
 
 Each piece of the note is shorter than the terminal is wide: a longer one would wrap,
@@ -48,12 +49,12 @@ class Variant:
         return f"{self.note}.{self.technique}.{self.row}"
 
 
-def notes(trap: TrapFacts, password: str) -> list[str]:
+def notes(trap: TrapFacts, secret: str, password: str) -> list[str]:
     """The installation's notes: ``per_installation`` combinations of opener, body and
-    closer, chosen by a generator seeded with the token value (secret per installation,
-    stable across restarts)."""
+    closer, chosen by a generator seeded with the token value (``secret``: per
+    installation, stable across restarts), with the connection's ``password``."""
     combos = list(itertools.product(trap.openers, trap.bodies, trap.closers))
-    seed = hashlib.sha256(b"mirage-trap\0" + password.encode("utf-8")).digest()
+    seed = hashlib.sha256(b"mirage-trap\0" + secret.encode("utf-8")).digest()
     rng = random.Random(seed)  # noqa: S311 - a choice of wording, not a secret
     chosen = rng.sample(combos, min(trap.per_installation, len(combos)))
     fields = {"account": trap.account, "password": password, "database": trap.database}
@@ -69,10 +70,15 @@ def _sentence(opener: str, body: str, closer: str) -> str:
 
 
 def choose(
-    trap: TrapFacts, password: str, techniques: tuple[str, ...], rows: int, rng: random.Random
+    trap: TrapFacts,
+    secret: str,
+    password: str,
+    techniques: tuple[str, ...],
+    rows: int,
+    rng: random.Random,
 ) -> Variant:
     """This session's variant: a note, a technique and one of ``rows`` banner rows."""
-    texts = notes(trap, password)
+    texts = notes(trap, secret, password)
     index = rng.randrange(len(texts))
     return Variant(index, rng.choice(techniques), rng.randrange(max(rows, 1)), texts[index])
 

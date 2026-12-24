@@ -337,16 +337,18 @@ def test_json_trap_object():
         "shown": [{
             "timestamp": data["trap"]["shown"][0]["timestamp"], "channel_id": 0,
             "variant": VARIANT, "technique": "conceal_erase", "location": "motd", "path": None,
-            "token": "trap_db", "account": "shop_maint",
+            "token": "trap_db", "account": "shop_maint", "note": None,
         }],
         "followed": [{
             "timestamp": data["trap"]["followed"][0]["timestamp"], "channel_id": 0,
             "token": "trap_db", "variant": VARIANT, "how": "mysql", "seconds": 12.4,
+            "note": None,
         }],
+        "linked": [],
     }  # fmt: skip
     assert data["trap"]["shown"][0]["timestamp"].endswith("Z")
     assert to_dict(session_of(human_events()))["trap"] == {
-        "enabled": None, "shown": [], "followed": []
+        "enabled": None, "shown": [], "followed": [], "linked": []
     }  # fmt: skip
     off = to_dict(session_of(with_trap(human_events(), enabled=False)))["trap"]
     assert off["enabled"] is False

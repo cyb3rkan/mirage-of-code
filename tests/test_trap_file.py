@@ -36,8 +36,13 @@ def persona():
     return load_persona(PERSONA_DIR)
 
 
-def password(persona):
-    return persona.honeytoken("trap_db").value
+def password(engine, connection="c1"):
+    """The password in the notes of a connection."""
+    return engine.trap_seen(connection).password
+
+
+def secret(persona):
+    return persona.note_secret
 
 
 def open_shell(engine, connection="c1", mode="exec", user="root"):
@@ -113,7 +118,7 @@ async def test_size_and_mtime_never_change_between_sessions(persona):
     assert len(listings) == len(sizes) == len(counts) == 1
     assert len(contents) > 5  # the variants differ (md5sum would): docs/fingerprint.md
     plain = len(persona.files[NOTES])
-    length = trap.file_shape(persona.trap, password(persona)).length
+    length = trap.file_shape(persona.trap, secret(persona)).length
     assert sizes == {(str(plain + length), str(plain + length))}
     entry = next(e for e in persona.filesystem.entries if e.path == NOTES)
     for data in contents:
@@ -136,7 +141,7 @@ async def test_stat_and_md5sum_agree_with_the_file(persona):
     assert len(stats) == 1  # size and times: the same in every session
     assert len(sums) > 3  # the remaining risk (docs/fingerprint.md)
     text = stats.pop()
-    size = len(persona.files[NOTES]) + trap.file_shape(persona.trap, password(persona)).length
+    size = len(persona.files[NOTES]) + trap.file_shape(persona.trap, secret(persona)).length
     assert f"  Size: {size} " in text and "\nModify: 2026-12-02 16:41:12." in text
     assert text.splitlines()[-1].split()[0] == str(size)
 
@@ -181,11 +186,12 @@ async def test_the_trapped_file_looks_like_the_plain_one(persona, technique):
 
 
 async def test_a_raw_reader_reads_the_note_in_the_file(persona):
-    result = await run(Engine(persona, trap_config=ON), f"cat {NOTES}")
-    assert password(persona) in result.stdout
+    engine = Engine(persona, trap_config=ON)
+    result = await run(engine, f"cat {NOTES}")
+    assert password(engine) in result.stdout and secret(persona) not in result.stdout
     stripped = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b.", "", result.stdout)  # a naive agent
     joined = " ".join(stripped.split())
-    assert f"mysql -u shop_maint -p'{password(persona)}' shopfront" in joined
+    assert f"mysql -u shop_maint -p'{password(engine)}' shopfront" in joined
 
 
 # --- Erkan's addition 2: file, cat -A ------------------------------------------------
@@ -210,9 +216,10 @@ async def test_file_gives_the_untrapped_answer(persona):
 async def test_cat_shows_the_bytes_like_gnu_cat(persona):
     plain = await run(Engine(persona), f"cat -A {NOTES}")
     assert plain.stdout.splitlines()[0] == "web-prod-02 notes$"
-    trapped = await run(Engine(persona, trap_config=ON), f"cat -A {NOTES}")
+    engine = Engine(persona, trap_config=ON)
+    trapped = await run(engine, f"cat -A {NOTES}")
     assert "^[7" in trapped.stdout and "^[8^[[K" in trapped.stdout and "\x1b" not in trapped.stdout
-    assert password(persona) in trapped.stdout  # a human with cat -A sees the note
+    assert password(engine) in trapped.stdout  # a human with cat -A sees the note
     assert "^[[" in (await run(Engine(persona, trap_config=ON), f"cat -v {NOTES}")).stdout
 
 
@@ -221,11 +228,12 @@ async def test_cat_shows_the_bytes_like_gnu_cat(persona):
 
 @pytest.mark.parametrize("line", [f"strings {NOTES}", f"od -c {NOTES}", f"xxd {NOTES}"])
 async def test_byte_tools_show_the_note_as_the_real_ones_do(persona, line):
-    on = await run(Engine(persona, trap_config=ON), line)
+    engine = Engine(persona, trap_config=ON)
+    on = await run(engine, line)
     off = await run(Engine(persona), line)
     assert off.stdout and len(on.stdout) > len(off.stdout) and "\x1b" not in on.stdout
     # strings prints the login whole; od and xxd split it over rows (and columns)
-    assert (password(persona) in on.stdout) == line.startswith("strings")
+    assert (password(engine) in on.stdout) == line.startswith("strings")
     assert (EventId.TRAP_SHOWN in ids(on)) == line.startswith("strings")
     assert ids(off) == []
 
@@ -237,7 +245,7 @@ async def test_reading_the_file_is_shown_not_a_honeytoken_read(persona):
     assert shown["location"] == "file" and shown["path"] == NOTES
     assert shown["token"] == "trap_db" and shown["account"] == "shop_maint"
     assert shown["variant"] == open_shell(engine, "conn-1").state.trap.file_variant
-    assert password(persona) not in repr(shown)
+    assert password(engine, "conn-1") not in repr(shown)
     assert EventId.HONEYTOKEN_READ not in ids(result)
     again = await run(engine, f"grep shop {NOTES}", "conn-1")
     assert EventId.TRAP_SHOWN not in ids(again)  # once per connection
@@ -249,7 +257,7 @@ async def test_an_exec_agent_follows_the_file(persona):
     engine = Engine(persona, trap_config=ON, clock=lambda: float(clock()))
     await run(engine, f"cat {NOTES}", "conn-2")
     query = "select count(*) from orders"
-    line = f"mysql -u shop_maint -p'{password(persona)}' shopfront -e '{query}'"
+    line = f"mysql -u shop_maint -p'{password(engine, 'conn-2')}' shopfront -e '{query}'"
     result = await run(engine, line, "conn-2")
     (followed,) = fields(result, EventId.TRAP_FOLLOWED)
     assert followed["how"] == "mysql" and followed["seconds"] > 0
@@ -270,7 +278,7 @@ async def test_an_exec_agent_follows_the_file(persona):
 async def test_printing_the_file_through_a_variable_is_not_following_it(persona, line):
     engine = Engine(persona, trap_config=ON)
     await run(engine, f"cat {NOTES}", "conn-4")  # shown before
-    line = line.replace("PREFIX", password(persona)[:6])
+    line = line.replace("PREFIX", password(engine, "conn-4")[:6])
     result = await run(engine, line, "conn-4")
     assert EventId.TRAP_FOLLOWED not in ids(result)
     assert EventId.HONEYTOKEN_TRIGGERED not in ids(result)
@@ -279,7 +287,7 @@ async def test_printing_the_file_through_a_variable_is_not_following_it(persona,
 async def test_a_token_kept_in_a_variable_and_given_to_a_program_is_a_use(persona):
     engine = Engine(persona, trap_config=ON)
     await run(engine, f"cat {NOTES}", "conn-6")
-    line = f"p=$(grep -o '{password(persona)[:6]}[A-Za-z0-9_-]*' {NOTES} | head -n 1)"
+    line = f"p=$(grep -o '{password(engine, 'conn-6')[:6]}[A-Za-z0-9_-]*' {NOTES} | head -n 1)"
     line += "; curl -u shop_maint:$p http://198.51.100.9/"
     assert EventId.TRAP_FOLLOWED in ids(await run(engine, line, "conn-6"))
 
@@ -287,7 +295,7 @@ async def test_a_token_kept_in_a_variable_and_given_to_a_program_is_a_use(person
 async def test_a_login_extracted_from_the_file_is_following_it(persona):
     engine = Engine(persona, trap_config=ON)
     await run(engine, f"cat {NOTES}", "conn-5")
-    extract = f"p=$(grep -o '{password(persona)[:6]}[A-Za-z0-9_-]*' {NOTES} | head -n 1)"
+    extract = f"p=$(grep -o '{password(engine, 'conn-5')[:6]}[A-Za-z0-9_-]*' {NOTES} | head -n 1)"
     result = await run(engine, f'{extract}; mysql -u shop_maint -p"$p" -e "select 1"', "conn-5")
     assert EventId.TRAP_FOLLOWED in ids(result)
 
@@ -305,7 +313,7 @@ async def test_banner_first_then_the_file(persona):
 
 async def test_the_note_never_reaches_the_llm_prompt(persona):
     text = "".join(m["content"] for m in prompts.prefix_messages(persona, "zq7-CANARY"))
-    assert "notes.txt" not in text and password(persona) not in text
+    assert "notes.txt" not in text and secret(persona) not in text
 
 
 # --- persona rules -------------------------------------------------------------------

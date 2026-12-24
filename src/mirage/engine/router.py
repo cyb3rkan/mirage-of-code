@@ -30,6 +30,7 @@ from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 
+from mirage import honeytokens
 from mirage.config import LimitsConfig, TrapConfig
 from mirage.engine import (
     builtins,
@@ -288,15 +289,19 @@ class Engine:
     def _new_trap_seen(self, facts_: TrapFacts, config: TrapConfig) -> TrapSeen:
         """A connection's trap: the notes file's bytes drawn now (M7b), so all its
         channels read the same file; every variant has the same size."""
-        seen = TrapSeen(facts_.token, self.clock)
-        token = self.persona.honeytoken(facts_.token)
+        secret = self.persona.note_secret
+        password = honeytokens.new_note_password(secret)
+        note = honeytokens.note_id(secret, password)
+        assert note is not None  # noqa: S101 - just made
+        seen = TrapSeen(facts_.token, self.clock, password, note)
         plain = self.persona.files.get(facts_.file) if facts_.file else None
         shape = self._trap_shape
-        if token is None or plain is None or shape is None:
+        if plain is None or shape is None:
             return seen
         text = plain.decode("ascii")
         rng = secrets.SystemRandom()
-        variant = trap.choose(facts_, token.value, config.techniques, trap.banner_rows(text), rng)
+        rows = trap.banner_rows(text)
+        variant = trap.choose(facts_, secret, password, config.techniques, rows, rng)
         hidden = trap.hide_fixed(variant.text, variant.technique, shape)
         if hidden is not None:
             seen.file_data = trap.place(text, hidden, variant.row).encode("ascii")
@@ -405,6 +410,7 @@ class EngineShell:
         state.login_user, state.login_password = user.name, ctx.password
         fs.dynamic = self._dynamic_file
         state.trap = engine.trap_seen(ctx.connection)
+        tokenwatch.start(state)
         trap_file = persona.trap.file if persona.trap is not None else None
         if state.trap is not None and state.trap.file_data is not None and trap_file:
             node = engine.base.nodes.get(trap_file)
@@ -432,9 +438,6 @@ class EngineShell:
         seen = state.trap
         if not banner or config is None or facts_ is None or seen is None:
             return banner
-        token = state.persona.honeytoken(facts_.token)
-        if token is None or not token.value:
-            return banner
         if state.term == "dumb":  # no erase-line: the note would show
             return banner
         # without a PTY the client's width is unknown: the narrowest one the trap allows
@@ -443,7 +446,8 @@ class EngineShell:
         if not techniques:
             return banner
         rng = secrets.SystemRandom()
-        variant = trap.choose(facts_, token.value, techniques, trap.banner_rows(banner), rng)
+        secret, rows = state.persona.note_secret, trap.banner_rows(banner)
+        variant = trap.choose(facts_, secret, seen.password, techniques, rows, rng)
         hidden = trap.hide(variant.text, variant.technique, width)
         if hidden is None:
             return banner
@@ -458,6 +462,7 @@ class EngineShell:
                     "location": "motd",
                     "token": facts_.token,
                     "account": facts_.account,
+                    "note": seen.note,
                 },
             )
         )
@@ -498,7 +503,8 @@ class EngineShell:
         """
         state = self.state
         state.events.clear()
-        tokenwatch.reset(state)
+        text = line[: self.engine.max_input_length]
+        tokenwatch.reset(state, text)
         state.commands_run = 0
         state.work = 0
         state.bytes_worked = 0
@@ -509,7 +515,6 @@ class EngineShell:
         out = Out(tty=state.mode == "interactive", sink=sink)
         state.terminal = sink
         state.reader = reader
-        text = line[: self.engine.max_input_length]
         self._line = text
         state.input_line = text
         pattern = injection.suspected(text)

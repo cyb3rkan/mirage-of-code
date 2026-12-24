@@ -106,7 +106,8 @@ def test_the_persona_gets_values_and_keeps_no_placeholder(persona):
         "mysql_debian": ("/etc/mysql/debian.cnf",),
         "db_shopfront": ("/home/deploy/.bash_history", "/var/www/html/.env"),
         "shop_api_key": ("/var/www/html/.env",),
-        "trap_db": (),  # only in the trap's hidden note (M7)
+        "trap_db": (),  # the trap's account
+        "trap_note_key": (),  # behind its notes' passwords (M7c)
     }
     cnf = persona.files["/etc/mysql/debian.cnf"].decode()
     assert cnf.count(f"password = {token(persona, 'mysql_debian')}\n") == 2
@@ -143,7 +144,9 @@ def test_the_installation_values_are_used(tmp_path):
     path = tmp_path / "honeytokens.json"
     persona = load_persona(PERSONA_DIR, lambda wanted: honeytokens.load_or_create(path, wanted))
     stored = json.loads(path.read_text(encoding="utf-8"))["tokens"]
+    # the key behind the notes' passwords is not something to find
     assert persona.token_values == {name: stored[name] for name in [*WANTED, "trap_db"]}
+    assert persona.note_secret == stored["trap_note_key"]
 
 
 @pytest.fixture

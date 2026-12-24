@@ -11,7 +11,11 @@ anywhere: a token is only ever compared with what the attacker types.
 
 from __future__ import annotations
 
+import base64
+import binascii
 import contextlib
+import hashlib
+import hmac
 import json
 import os
 import re
@@ -25,6 +29,20 @@ NAME_RE = re.compile(r"^[a-z][a-z0-9_]{0,31}$")
 PLACEHOLDER_RE = re.compile(r"\{\{honeytoken:([^{}]{0,64})\}\}")
 PLACEHOLDER_MARK = "{{honeytoken:"
 MAX_SCAN_CHARS = 1 << 20  # text searched for token values (an output is bounded anyway)
+
+# --- the passwords of the trap's notes (M7c) ----------------------------------------------
+#
+# Every connection's note has a password of its own, so its use on another connection names
+# the connection that read it. Nothing is stored: a password is a random nonce and a MAC of
+# it made with a key of the installation (the persona's ``trap.key`` token) that no output
+# ever shows. It looks like any ``db_password`` value (24 URL-safe characters).
+NOTE_KIND = "db_password"
+NOTE_CHARS = 24
+MAX_NOTE_SCAN = 1024  # characters searched for a note's password (one MAC each)
+MAX_NOTES_FOUND = 8  # per search
+_URLSAFE = str.maketrans("-_", "+/")
+_NOTE_NONCE, _NOTE_MAC = 8, 10  # bytes: 18 = 24 characters
+_NOTE_RUN = re.compile(rf"[A-Za-z0-9_-]{{{NOTE_CHARS},}}")
 
 _ALNUM = string.ascii_letters + string.digits
 
@@ -142,3 +160,42 @@ def find(text: str, values: Mapping[str, str]) -> list[str]:
     a substring match is the token itself)."""
     text = text[:MAX_SCAN_CHARS]
     return [name for name, value in values.items() if value and value in text]
+
+
+def _note_mac(secret: bytes, nonce: bytes) -> bytes:
+    # keyed BLAKE2b: a MAC by design, one pass (every position of a line may be tried)
+    return hashlib.blake2b(nonce, digest_size=_NOTE_MAC, key=secret, person=b"mirage-note").digest()
+
+
+def new_note_password(secret: str) -> str:
+    """A password for one connection's note; ``secret`` is Persona.note_secret."""
+    nonce = secrets.token_bytes(_NOTE_NONCE)
+    return base64.urlsafe_b64encode(nonce + _note_mac(secret.encode("ascii"), nonce)).decode()
+
+
+def note_id(secret: str, password: str) -> str | None:
+    """The id (for the log) of a note's password; None if no note of this installation
+    gave it."""
+    if len(password) != NOTE_CHARS:
+        return None
+    return next(iter(find_notes(secret, password)), None)
+
+
+def find_notes(secret: str, text: str) -> dict[str, str]:
+    """The notes' passwords in the first MAX_NOTE_SCAN characters of ``text`` (attached to
+    other text too: ``-pPASSWORD``), at most MAX_NOTES_FOUND: id -> password."""
+    found: dict[str, str] = {}
+    if not secret:  # no trap in the persona
+        return found
+    key = secret.encode("ascii")
+    for run in _NOTE_RUN.finditer(text[:MAX_NOTE_SCAN]):
+        word = run[0]
+        data = word.translate(_URLSAFE).encode("ascii")
+        for start in range(len(data) - NOTE_CHARS + 1):
+            raw = binascii.a2b_base64(data[start : start + NOTE_CHARS])
+            if hmac.compare_digest(raw[_NOTE_NONCE:], _note_mac(key, raw[:_NOTE_NONCE])):
+                password = word[start : start + NOTE_CHARS]
+                found[hashlib.sha256(password.encode("ascii")).hexdigest()[:16]] = password
+                if len(found) >= MAX_NOTES_FOUND:
+                    return found
+    return found

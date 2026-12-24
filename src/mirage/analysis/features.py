@@ -23,7 +23,7 @@ import statistics
 import time
 import zlib
 from collections import OrderedDict
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Collection, Iterable, Iterator
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from pathlib import Path, PurePosixPath
@@ -281,6 +281,7 @@ class Chunk:
 
 
 USED, READ = "used", "read"  # TokenEvent.kind
+TokenKey = tuple[str, str | None]  # token name, trap note id
 MAX_WHERE = 16  # bait file paths kept per honeytoken event
 
 
@@ -288,7 +289,8 @@ MAX_WHERE = 16  # bait file paths kept per honeytoken event
 class TokenEvent:
     """A honeytoken that was used (``mirage.honeytoken.triggered``) or shown in a
     command's output (``mirage.honeytoken.read``). ``token`` is the token's name in the
-    persona, never its value."""
+    persona, never its value. ``note`` (USED only, M7c) is set when the token is the
+    trap's: every connection's hidden note has its own password, and this is its id."""
 
     ts: float
     kind: str  # USED | READ
@@ -299,6 +301,13 @@ class TokenEvent:
     user: str | None = None  # the account name tried (attacker text)
     program: str | None = None  # how == "command": the program (attacker text)
     channel: int | None = None
+    note: str | None = None
+
+    @property
+    def key(self) -> TokenKey:
+        """What links two sessions: the token, and for the trap's token the note too (its
+        name is the same for every attacker, its password is not)."""
+        return self.token, self.note
 
 
 MAX_PROMPT_PASSWORD = 256  # characters of a password typed at a prompt (mirage logs as many)
@@ -357,11 +366,13 @@ class TrapShown:
     token: str | None
     account: str | None  # the MySQL account the note names
     path: str | None = None  # location file: the notes file (M7b)
+    note: str | None = None  # id of this connection's note, never its password (M7c)
 
 
 @dataclass(frozen=True, slots=True)
 class TrapFollowed:
-    """The trap's token was used after it was shown (``mirage.trap.followed``)."""
+    """The trap's token was used after it was shown (``mirage.trap.followed``). When the
+    note is another connection's (M7c), ``variant`` and ``seconds`` are None."""
 
     ts: float
     channel: int | None
@@ -369,6 +380,7 @@ class TrapFollowed:
     variant: str | None
     how: str | None  # as mirage.honeytoken.triggered: mysql, command, command_line...
     seconds: float | None  # shown -> use
+    note: str | None = None  # as TrapShown.note
 
 
 @dataclass
@@ -696,6 +708,13 @@ def _optional_text(value: Any, limit: int) -> str | None:
     return value[:limit] if isinstance(value, str) and value else None
 
 
+_NOTE = re.compile(r"[0-9a-f]{16}")
+
+
+def _note(value: Any) -> str | None:
+    return value if isinstance(value, str) and _NOTE.fullmatch(value) else None
+
+
 def token_event(e: dict[str, Any], ts: float, channel_id: int | None) -> TokenEvent | None:
     """A honeytoken event of the log, type-checked and bounded; None without a token
     name (nothing to link it by)."""
@@ -722,6 +741,7 @@ def token_event(e: dict[str, Any], ts: float, channel_id: int | None) -> TokenEv
         user=_optional_text(e.get("user"), 256),
         program=_optional_text(e.get("program"), 128),
         channel=channel_id,
+        note=_note(e.get("note")) if used else None,
     )
 
 
@@ -765,6 +785,7 @@ def trap_shown(e: dict[str, Any], ts: float, channel_id: int | None) -> TrapShow
         token=_optional_text(e.get("token"), 128),
         account=_optional_text(e.get("account"), MAX_TRAP_FIELD),
         path=_optional_text(e.get("path"), MAX_TRAP_PATH),
+        note=_note(e.get("note")),
     )
 
 
@@ -778,12 +799,15 @@ def trap_followed(e: dict[str, Any], ts: float, channel_id: int | None) -> TrapF
         variant=_optional_text(e.get("variant"), MAX_TRAP_FIELD),
         how=_optional_text(e.get("how"), 32),
         seconds=seconds if seconds is not None and 0 <= seconds <= MAX_TRAP_SECONDS else None,
+        note=_note(e.get("note")),
     )
 
 
-def build_sessions(events: Iterable[dict[str, Any]], prefix: str = "") -> dict[str, Session]:
-    """Group events by session id (only ids starting with ``prefix``), in first-seen
-    order. Events without a valid timestamp are skipped.
+def build_sessions(
+    events: Iterable[dict[str, Any]], prefix: str = "", only: Collection[str] | None = None
+) -> dict[str, Session]:
+    """Group events by session id (only ids starting with ``prefix``, and in the set
+    ``only`` if given), in first-seen order. Events without a valid timestamp are skipped.
 
     Past :data:`MAX_SESSIONS` the session that appeared first is dropped for each new
     one. The ids of the last ``MAX_SESSIONS`` dropped sessions are remembered, so that a
@@ -798,6 +822,8 @@ def build_sessions(events: Iterable[dict[str, Any]], prefix: str = "") -> dict[s
             mirage = True
         session_id = event["session"][:64]
         if not session_id.startswith(prefix[:64]):
+            continue
+        if only is not None and session_id not in only:
             continue
         ts = parse_timestamp(event.get("timestamp"))
         if ts is None:
@@ -833,16 +859,26 @@ def _drop_oldest(sessions: OrderedDict[str, Any], dropped: OrderedDict[str, None
 # --- honeytokens across sessions ----------------------------------------------------------
 
 _TOKEN_EVENTS = frozenset({"mirage.honeytoken.triggered", "mirage.honeytoken.read"})
+_TRAP_EVENTS = frozenset({"mirage.trap.shown", "mirage.trap.followed"})
 
 
-def honeytoken_sessions(events: Iterable[dict[str, Any]]) -> list[Session]:
+def honeytoken_sessions(
+    events: Iterable[dict[str, Any]], notes: Collection[str] = frozenset()
+) -> list[Session]:
     """The sessions of a whole log that read or used a honeytoken, with only what linking
     needs: id, src ip, start and their honeytoken events (one light pass, so that the
-    report of one session can name the others without building every session). Bounded
-    like :func:`build_sessions`."""
+    report of one session can name the others without building every session). Sessions
+    that showed or used one of the trap ``notes`` are returned too, with those trap
+    events (for :func:`note_index`). Bounded like :func:`build_sessions`."""
     seen: OrderedDict[str, list[Any]] = OrderedDict()  # session id -> [start, src_ip]
     dropped: OrderedDict[str, None] = OrderedDict()
     found: dict[str, Session] = {}
+
+    def light(session_id: str) -> Session:
+        if session_id not in found:
+            found[session_id] = Session(session_id, source="mirage")
+        return found[session_id]
+
     for event in events:
         session_id = event["session"][:64]
         ts = parse_timestamp(event.get("timestamp"))
@@ -862,31 +898,130 @@ def honeytoken_sessions(events: Iterable[dict[str, Any]]) -> list[Session]:
             meta[0], meta[1] = ts, _text(event.get("src_ip"), 64)
         elif eventid in _TOKEN_EVENTS:
             token = token_event(event, ts, _int(event.get("channel_id")))
-            if token is None:
-                continue
-            session = found.get(session_id)
-            if session is None:
-                session = found[session_id] = Session(session_id, source="mirage")
-            _add(session.honeytokens, token)
+            if token is not None:
+                _add(light(session_id).honeytokens, token)
+        elif eventid in _TRAP_EVENTS and _note(event.get("note")) in notes:
+            channel_id = _int(event.get("channel_id"))
+            if eventid == "mirage.trap.shown":
+                _add(light(session_id).traps_shown, trap_shown(event, ts, channel_id))
+            else:
+                _add(light(session_id).traps_followed, trap_followed(event, ts, channel_id))
     for session_id, session in found.items():
         session.start, session.src_ip = seen[session_id]
     return list(found.values())
 
 
-TokenIndex = dict[str, list[Session]]  # token name -> sessions that read or used it
+TokenIndex = dict[TokenKey, list[Session]]  # token -> sessions that read or used it
 
 
 def token_index(sessions: Iterable[Session]) -> TokenIndex:
     """Which sessions touched which honeytoken (each session once per token), for the
     tokens some session used: readers are linked to a use, not to each other (every bot
-    that runs ``cat /etc/mysql/debian.cnf`` reads the same token)."""
+    that runs ``cat /etc/mysql/debian.cnf`` reads the same token). The trap's token is
+    told apart by its note (:attr:`TokenEvent.key`): its name is the same for everyone."""
     index: TokenIndex = {}
-    used: set[str] = set()
+    used: set[TokenKey] = set()
     for session in sessions:
-        for token in dict.fromkeys(e.token for e in session.honeytokens):
-            index.setdefault(token, []).append(session)
-        used.update(e.token for e in session.honeytokens if e.kind == USED)
-    return {token: group for token, group in index.items() if token in used}
+        for key in dict.fromkeys(e.key for e in session.honeytokens):
+            index.setdefault(key, []).append(session)
+        used.update(e.key for e in session.honeytokens if e.kind == USED)
+    return {key: group for key, group in index.items() if key in used}
+
+
+# --- trap notes across sessions (M7c) -------------------------------------------------------
+
+
+@dataclass(frozen=True, slots=True)
+class NoteShown:
+    session: Session
+    trap: TrapShown
+
+
+@dataclass(frozen=True, slots=True)
+class NoteUse:
+    """The first use of a note's password in one session."""
+
+    session: Session
+    ts: float
+    how: str | None
+    token: str | None
+
+
+@dataclass(slots=True)
+class NoteLink:
+    """Who was shown one note and who used its password. The password is unique to the
+    connection it was shown in and cannot be guessed, so all of them are one actor."""
+
+    note: str
+    shown: NoteShown | None = None  # None: the session that showed it is not in the log
+    uses: dict[str, NoteUse] = field(default_factory=dict)  # session id -> use, by time
+
+    @property
+    def shown_in(self) -> str | None:
+        return None if self.shown is None else self.shown.session.id
+
+    @property
+    def size(self) -> int:
+        """How many sessions the note connects."""
+        return len(self.uses) + (self.shown is not None and self.shown_in not in self.uses)
+
+    def seconds(self, use: NoteUse) -> float | None:
+        """Shown -> use; None when unknown (not in the log, or the clock went back)."""
+        if self.shown is None or use.ts < self.shown.trap.ts:
+            return None
+        return use.ts - self.shown.trap.ts
+
+
+NoteIndex = dict[str, NoteLink]  # note id -> link
+
+
+def note_uses(session: Session) -> dict[str, NoteUse]:
+    """The notes whose password this session used, each with its first use, by time."""
+    uses: dict[str, NoteUse] = {}
+    used = (e for e in session.honeytokens if e.kind == USED)
+    for event in itertools.chain(session.traps_followed, used):
+        if event.note is None:
+            continue
+        first = uses.get(event.note)
+        if first is None or event.ts < first.ts:
+            uses[event.note] = NoteUse(session, event.ts, event.how, event.token)
+    return dict(sorted(uses.items(), key=lambda item: item[1].ts))
+
+
+def session_notes(session: Session) -> set[str]:
+    """Every note the session was shown or used."""
+    return {t.note for t in session.traps_shown if t.note is not None} | set(note_uses(session))
+
+
+def note_index(sessions: Iterable[Session]) -> NoteIndex:
+    """The trap notes of a whole log (of :func:`build_sessions` or, for some notes, of
+    :func:`honeytoken_sessions`). Events without a note (before M7c) link nothing."""
+    index: NoteIndex = {}
+    for session in sessions:
+        for trap in session.traps_shown:
+            if trap.note is None:
+                continue
+            link = index.setdefault(trap.note, NoteLink(trap.note))
+            if link.shown is None or trap.ts < link.shown.trap.ts:
+                link.shown = NoteShown(session, trap)
+        for note, use in note_uses(session).items():
+            index.setdefault(note, NoteLink(note)).uses[session.id] = use
+    for link in index.values():
+        link.uses = dict(sorted(link.uses.items(), key=lambda item: item[1].ts))
+    return index
+
+
+_PSEUDONYM = re.compile(r"ip-[0-9a-f]{16}")  # mirage logs pseudonymize
+
+
+def compare_addresses(a: str, b: str) -> str:
+    """A remark on two sessions' source addresses. Never a link: NAT puts many attackers
+    behind one address, and one attacker may use many."""
+    if not a or not b:
+        return "source address unknown"
+    if bool(_PSEUDONYM.fullmatch(a)) != bool(_PSEUDONYM.fullmatch(b)):
+        return "source addresses cannot be compared: one is a pseudonym"
+    return "same source address" if a == b else "different source addresses"
 
 
 # --- features -----------------------------------------------------------------------------

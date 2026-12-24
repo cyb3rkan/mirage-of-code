@@ -175,16 +175,20 @@ class Out:
 class TrapSeen:
     """The LLM-agent trap of one SSH connection (docs/SPEC.md §11 M7), shared by its
     channels: the note's token, when the login banner carried it, and whether the token
-    was used since (``mirage.trap.followed`` is logged once per connection)."""
+    was used since (``mirage.trap.followed`` is logged once per note)."""
 
     token: str
     clock: Callable[[], float]
+    password: str = field(
+        repr=False
+    )  # of this connection's note, in the banner and in the file (M7c)
+    note: str  # its id in the log
     variant: str | None = None
     shown_at: float | None = None
-    followed: bool = False
+    followed: set[str] = field(default_factory=set)  # ids of the notes that were used
     # M7b: the notes file of this connection (same bytes in all its channels) and
     # whether an output showed its note yet
-    file_data: bytes | None = None
+    file_data: bytes | None = field(default=None, repr=False)
     file_variant: str | None = None
     file_technique: str | None = None
     file_shown: bool = False
@@ -244,9 +248,14 @@ class ShellState:
     llm_nested: int = 0
     llm_refused: set[str] = field(default_factory=set)
     bytes_worked: int = 0  # of MAX_LINE_BYTES, in this input line
-    trap_token_used: bool = False  # the trap's token was an argument, not only read (M7b)
+    # the notes whose password was an argument, not only read (M7b)
+    trap_tokens_used: set[str] = field(default_factory=set)
     honeytokens_known: set[str] = field(default_factory=set)
     honeytokens_known_before: frozenset[str] = frozenset()
+    # The notes' passwords this shell knows (M7c): this connection's, and those of other
+    # connections that were typed here; tokenwatch key -> password
+    trap_notes: dict[str, str] = field(default_factory=dict, repr=False)
+    note_scan_left: int = 0  # characters of arguments still searched for them on this line
     trap: TrapSeen | None = None  # the hidden-text trap of this connection (M7)
     # The SSH session as ps/w/who see it.
     pid: int = 0  # the login shell

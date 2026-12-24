@@ -196,6 +196,7 @@ def test_json_shape():
             "user": None,
             "program": None,
             "channel_id": 0,
+            "note": None,
         }
     ]
     assert [r["session"] for r in tokens["related"]] == [B, C]
