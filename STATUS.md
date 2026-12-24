@@ -29,8 +29,8 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | ✅ push edildi, CI yeşil | aşağıda |
 | M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ Erkan onayladı (2026-12-23); push edildi, CI kırmızı (run 51389458193, Ubuntu): dosya sırasına bağlı test, düzeltildi | aşağıda; terminal kontrollerinin kalanı açık |
 | M7b (tuzak dosyada, exec ajanları) | ✅ Erkan onayladı (2026-12-23); push edildi, CI yeşil (`cb39d50`, run 51436044214) | aşağıda |
-| M8a (internete açılma: kod tarafı) | commit'lendi, push edilmedi; Erkan'ın incelemesi bekleniyor | aşağıda |
-| M7c (bağlantılar arası R5) | ✅ Erkan onayladı (2026-12-24); push edilmedi | aşağıda |
+| M8a (internete açılma: kod tarafı) | ✅ push edildi, CI yeşil (`3fc4fb9`, run 51603090504) | aşağıda |
+| M7c (bağlantılar arası R5) | ✅ Erkan onayladı (2026-12-24); push edildi, CI yeşil (run 51603090504) | aşağıda |
 | M8b (internete açılma: dağıtım, sağlayıcıdan bağımsız kısım) | Erkan'ın incelemesi bekleniyor; VPS seçilmedi, hiçbir yere kurulmadı | aşağıda |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
@@ -65,7 +65,7 @@ Ayrıntı: SPEC §11 M8b "Uygulama kararları"; kurulum ve operatör kontrol lis
   dosyası 365 günlük silmeyi durduruyordu; dokümandaki güncelleme komutu honeypot'u 22'den alıyordu.
 - **Kalan:** VPS seçimi ve profilin ölçülmesi; diskin dolması uyarısı ve diğerleri BACKLOG'da.
 
-## M7c: bağlantılar arası R5 (push edilmedi)
+## M7c: bağlantılar arası R5 (push edildi)
 
 Ayrıntı: SPEC §11 M7c.
 
@@ -79,7 +79,7 @@ Ayrıntı: SPEC §11 M7c.
   türüyordu; insan koruması aynı notu kullanan üçüncü oturuma ulaşmıyordu.
 - **Kalan:** aynı ajanın notla ilgisi olmayan bağlantıları (`id`, `ls`) `bot` kalır (BACKLOG).
 
-## M8a: internete açılma hazırlığı, kod tarafı (push edilmedi)
+## M8a: internete açılma hazırlığı, kod tarafı (push edildi)
 
 Ayrıntı: SPEC §11 M8a "Uygulama kararları".
 
