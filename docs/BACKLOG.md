@@ -10,29 +10,24 @@ buraya yazılır. Ölçülen farkların ayrıntısı: `docs/fingerprint.md`.
 ## İnternete açmadan önce şart
 Bunlar gerçekçilik değil, **güvenlik/kaynak** işleri: honeypot localhost dışına açılmadan (Faz 2 VPS) önce
 yapılır. Diğer bölümlerdeki maddeler gerçek veriye göre önceliklendirilir; bunlar beklemez.
-- **Kaynak IP başına LLM bütçesi:** bütçe bugün SSH bağlantısı başına (20 çağrı / 8000 token). Yeniden
-  bağlanan saldırgan bütçeyi sıfırlar; bir IP'nin kayan pencerede (ör. saatlik) toplam çağrı/token sınırı
-  olmalı. Aynı mekanizmayla kaynak IP başına kuyruk sınırı (aşağıdaki adalet maddesi).
-- **`| sh` ile LLM çıktısının yeniden çalıştırılması:** `apt list | sh`, `$(komut)` veya `eval` LLM'in ürettiği
-  metni kabuğa girdi yapar; o metindeki komutlar yeniden LLM'e gidebilir (LLM → kabuk → LLM). Genel iç içe
-  sınır (derinlik 8, satır başına 1000 komut) var ama LLM'e özgü değil: LLM kaynaklı metinden doğan
-  komutlar için **iç içe LLM çağrı derinliği 1** (ikinci seviye `unmodelled`), satır başına LLM çağrı sınırı
-  ve LLM kaynaklı stdin'in işaretlenmesi (modelin uydurduğu `wget` URL'si `cowrie.session.file_download`
-  IOC'si olarak loglanmamalı ya da `source: llm` ile ayrılmalı). Eski BACKLOG maddesi L5.
-- **Adalet / kuyruk sınırı (L6):** eşzamanlılık=1 iken yeniden bağlanan tek saldırgan kuyruğu doldurabilir;
-  diğer oturumlar 20 sn bekleyip boş çıktı alır. Bekleyen çağrı sayısına üst sınır (doluysa hemen boş çıktı)
-  ve kaynak IP başına en çok 1 bekleyen çağrı. Açılıştaki ısıtma semaforu ~120 sn'ye kadar tutabilir:
-  ısıtma bitmeden bağlantı kabul edilmemeli ya da ısıtma semaforsuz yapılmalı.
 - **Oturumlar arası LLM önbelleği ve ön üretim:** bugün önbellek bağlantı başına; internette aynı bot
   komutu binlerce kez gelir. Ön üretim (`pregen`) ve kalıcı önbellek CPU yükünü ve gecikme izini düşürür.
-- **Log döndürme ve saklama:** `data/logs/mirage.json` tek dosya, döndürme yok; disk dolması riski.
-  Saklama süresi ve IP anonimleştirme politikası (KVKK/GDPR, SPEC §8.10).
 - **Dağıtım sertleştirmesi (SPEC §8, §11):** root olmayan kullanıcı + 22 → 2222 nftables yönlendirmesi,
   çıkış (egress) trafiğinin engellenmesi (Ollama yalnız localhost), Docker, `0.0.0.0` yalnız bilinçli config.
 - **Persona ağ hikâyesi** VPS sağlayıcısına göre kesinleşmeli (IP aralığı, MAC OUI, arayüz adı): bugünkü
   `10.114.0.7/20`, `52:54:00`, `ens3` geçici; whois ile çelişki honeypot'u ele verir.
-- **Bağlantı sınırları kaynak IP başına:** `max_connections` (50) ve MaxStartups global; tek IP hepsini
-  doldurabilir. `PerSourcePenalties` taklidi (varsayılan kapalı) + IP başına eşzamanlı bağlantı sınırı.
+- **`PerSourcePenalties` taklidi** (varsayılan kapalı config seçeneği).
+- **Saklamanın zamanlanması (M8b):** `mirage logs prune` / `pseudonymize` elle çalışır; dağıtımda günlük zamanlayıcı ve disk
+  doluluk uyarısı gerekir (bir oturum en çok ~15 MB log yazar, toplam boyut sınırı yok).
+
+- **Takma ad biçimleri (M8a incelemesi):** kodlanmış adresler (`1-2-3-4.isp.net`, ondalık, `::ffff:102:304`, base64) ve olay
+  metnindeki başka saldırganların adresleri kalır.
+- **LLM metni işareti:** `read` ile değişkene ve klasör taramasıyla (`grep -r . /tmp`) okunan metin işaretsiz kalır; satır sınırı (5)
+  yine geçerli. `cp`, `mv`, `tee`, `dd` modellenince işareti kopyaya taşımalı (`router._note_model_exports` gibi).
+- **Çok adresli saldırgan:** IPv6 /48 sahibi 65 536 ayrı kaynak sayılır, her biri kendi LLM bütçesini alır. Gerekirse genel
+  (tüm adresler) saatlik bütçe.
+
+M8a ile kapananlar (kaynak IP başına LLM bütçesi, kuyruk adaleti, `| sh` derinliği, bağlantı sınırı, log döndürme): SPEC §11 M8a.
 
 ## Durumdan türetilen programlar (handler)
 M3b'den beri: `ps`, `pidof`, `systemctl`, `service`, `journalctl`, `lsblk`, `blkid`, `findmnt`, `mount`,
@@ -84,7 +79,7 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
   (`ssh -t` olmadan Ctrl+C) modellenmez.
 - LLM cevabının çıkış kodu/stderr'i kaba: yalnız `<program>: ` ile başlayan satır stderr + status 1;
   `apt-get` `E: …` satırları stdout + 0 (gerçekte 100). Program başına hata önekleri/kodları (L4).
-- `komut | sh` (L5) ve adalet/kuyruk (L6): "İnternete açmadan önce şart" bölümüne taşındı.
+- `komut | sh` (L5) ve adalet/kuyruk (L6): M8a'da yapıldı.
 - `known_units` ref'in `systemctl list-unit-files` çıktısından beslenmeli; bugün yalnız `.service` adları
   denetleniyor (hedef/soket/zamanlayıcı her ad serbest).
 - LLM'in ürettiği yeni olgular (SPEC 5.3.1: gösterilen bir `backup.tar.gz` sonraki `ls`'te yok) yalnız prompt
@@ -233,9 +228,12 @@ kesildiği için uzun tablolar (`ps auxf`, `top`) yarım kalır: bunlar handler 
 - **Erişilebilirlik ekran okuyucuları** (NVDA, Orca) ve terminal kayıt araçları (asciinema) ölçülmedi.
 - **Kelime düzeyinde metin üretimi / operatörün kendi metinleri** (inceleme M1): bugün açılış × gövde × kapanış
   metinleri açık depoda; daha geniş bir havuzdan kurulum başına üretim ya da `config.yaml`'dan metin.
-- **M8a'da değerlendirilecek (Erkan, 2026-12-23):** kaynak IP başına tutulacak durum (LLM bütçesi, bağlantı sınırı)
-  "her komutta yeniden bağlanan ajan" açığını da kapatabilir: tuzağın gösterildiği bilgisi IP'ye bağlanırsa R5
-  bağlantılar arası çalışır. Dikkat: aynı NAT arkasındaki farklı saldırganlar, durumun ömrü ve üst sınırı.
+- **Bağlantılar arası R5: öneri (M8a'da değerlendirildi, Erkan'ın kararı bekleniyor).** Yapılabilir, ama M8a'ya alınmadı: olay
+  alanları, R5, R2 insan koruması ve rapor da değişir. Öneri ayrı küçük bir iş:
+  1. `TrapSeen` bağlantı yerine kaynak adrese bağlanır (`SourceTable`, 24 saat). `followed` olayı `shown_session` taşır.
+  2. Ek kazanç: yeniden bağlanan aynı `notes.txt`'yi görür; bugün `md5sum` her bağlantıda değişiyor (parmak izi).
+  3. R5, not başka oturumda gösterildiyse bunu gerekçede yazar.
+  NAT riski düşük: token yalnız gizli notta var, kullanan onu okumuş ya da okuyandan almıştır.
 - **Bağlantılar arası takip** (inceleme M3; exec ajanlarını hedefleyen M7b'den sonra daha önemli): her komut için yeniden bağlanan ajan, tuzağı bir oturumda görüp
   token'ı başka oturumda kullanırsa `llm_agent` olmaz. Analizde aynı kaynak IP'nin önceki `trap.shown`'una
   bağlanabilir (honeytoken dizini oturumları zaten bağlıyor) ya da oturum başına türetilmiş parola.

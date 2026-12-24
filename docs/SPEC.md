@@ -289,6 +289,8 @@ mirage-of-code/
   FIN ile kapatılır (ref-ubuntu'da ölçüldü). Ceza yok. Düşürmeler tek tek değil, 10 sn'lik özet olay olarak
   loglanır (`mirage.connection.dropped`). `PerSourcePenalties` taklidi **Faz 2**'de config seçeneği olarak gelir,
   **varsayılanı kapalı** (botları da keser, veri azalır).
+- **Kaynak adres başına açık bağlantı sınırı (M8a):** `limits.max_connections_per_source` (varsayılan 10). Aşan
+  bağlantı MaxStartups ile aynı yanıtı alır ve aynı özet olayda `max_connections_per_source` olarak sayılır.
 
 **İstemci bilgisi**
 - `client_version` (banner) loglanır. İstemci KEX listesi ve HASSH Faz 2.
@@ -616,12 +618,13 @@ Katmanlı savunma:
 1. **Doğal dil LLM'e ulaşmaz** (router: PATH kuralı + yorumlayıcıların dışlanması + argüman sezgiseli).
    `echo` içeriği ve saldırganın yazdığı dosyalar statik işlenir, modele gitmez.
 2. **Kaynak sınırları** (hepsi config'den):
-   - `asyncio.Semaphore` ile aynı anda en fazla **1** LLM çağrısı (kuyrukta bekleyen oturum da timeout'a tabi),
+   - adil kuyrukla (`ModelQueue`, M8a) aynı anda en fazla **1** LLM çağrısı (bekleyen oturum da timeout'a tabi),
    - çağrı başına timeout (varsayılan 20 sn, semafor beklemesi dahil; M3b ölçümü: 150 token'lık cevap ~9–10 sn,
      anlık görüntülü `STATE` cevabı ~15 sn); aşılırsa komut türüne uygun gerçekçi çıktı (çoğu zaman boş),
    - oturum başına LLM çağrı bütçesi (varsayılan 20) ve token bütçesi (varsayılan 8000; üretilen + önbellekten
      gelmeyen prompt token'ları); bütçe bitince o oturumda LLM'e gidecek komutlar boş çıktı verir (route
      `pending`, bir kez `mirage.llm.blocked` `budget_calls`/`budget_tokens`); önbellekteki cevaplar kalır,
+   - kaynak adres başına kayan pencerede çağrı ve token bütçesi, giriş satırı başına çağrı sınırı (M8a),
    - `num_predict` (varsayılan 150), girdi uzunluk sınırı.
 3. **Çıktı filtresi** (satır bazında, 5.3.4): "As an AI", "I cannot", "I'm sorry", "language model", markdown
    çitleri (```), `<think>` vb. kalıplar veya **canary dizesi** → reddet, gerçekçi hata, `mirage.llm.blocked`.
@@ -635,7 +638,7 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 
 ## 6. Olay log'u (`storage/events.py`)
 
-- Format: **JSON Lines**, `data/logs/mirage.json` (satır başına bir olay). Günlük döndürme Faz 2.
+- Format: **JSON Lines**, `data/logs/mirage.json` (satır başına bir olay). Döndürme ve saklama: §11 M8a.
 - **Cowrie uyumlu** alan ve olay adları kullanılır; Cowrie için yazılmış araçlar ve açık Cowrie veri setleri aynı
   analiz koduyla okunur. Cowrie'de karşılığı olan olayların alan adları Cowrie kaynağından doğrulanır.
 - Ortak alanlar: `eventid`, `timestamp` (ISO-8601 UTC, mikro saniye), `session`, `src_ip`, `src_port`,
@@ -668,15 +671,15 @@ System prompt sızsa bile içinde gizli anahtar/şifre bulunmaz; en kötü durum
 | `cowrie.command.input` | `input`, `route` (`builtin`/`static`/`vfs`/`handler`/`pregen`/`llm`/`pending`/`unmodelled`/`not_found`/`blocked`; M1'de geçici `echo`), `pasted` |
 | `mirage.command.output` | `input`, `output_len`, `latency_ms`, `route`, `exit_status` |
 | `mirage.input.raw` | `len`, `backspaces`, `tabs`, `arrows`, `controls`, `paste`, `ts_delta_ms` (içerik yok) |
-| `cowrie.session.file_download` | `url`, `outfile` (indirilmez) |
-| `mirage.ioc.decoded` | `encoding` (`base64`), `decoded` (kısaltılmış), `sha256` |
+| `cowrie.session.file_download` | `url`, `outfile` (indirilmez), `source: llm` (yalnız host'u saldırgan değil LLM metni verdiyse, M8a) |
+| `mirage.ioc.decoded` | `encoding` (`base64`), `decoded` (kısaltılmış), `sha256`, `source: llm` (çözülen metin LLM'inse, M8a) |
 | `mirage.syntax.unsupported` | `input` (en çok 1024 karakter), `construct` (ör. `keyword for`, `here-document`) |
 | `mirage.transfer.rejected` | `kind: scp/sftp`, `detail` |
 | `mirage.llm.call` | `model`, `prompt_tokens`, `cached_prompt_tokens`, `completion_tokens`, `latency_ms`, `ttft_ms` (semafor alındıktan sonra), `wait_ms` (semafor), `cached` (bağlantı önbelleği), `outcome` (`ok`/`cache`/`timeout`/`blocked`/`error`/`cancelled`/`interrupted`) |
-| `mirage.llm.blocked` | `reason` (`refusal`, `markdown`, `thinking`, `canary`, `repetition`, `prompt_echo`, `contradiction:<tür>`, `budget_calls`, `budget_tokens`) |
+| `mirage.llm.blocked` | `reason` (`refusal`, `markdown`, `thinking`, `canary`, `repetition`, `prompt_echo`, `contradiction:<tür>`, `budget_calls`, `budget_tokens`; M8a: `source_calls`, `source_tokens`, `queue_full`, `line_calls`, `nested`) |
 | `mirage.injection.suspected` | `input`, `pattern` |
 | `mirage.log.truncated` | `tier` (`raw`/`normal`/`critical`), `limit_bytes` |
-| `mirage.connection.dropped` | oturumsuz özet: `counts` (`max_startups`/`max_connections` → sayı), `src_ips` (en çok 20), `interval_seconds` |
+| `mirage.connection.dropped` | oturumsuz özet: `counts` (`max_startups`/`max_connections`/`max_connections_per_source` → sayı), `src_ips` (en çok 20), `interval_seconds` |
 | `cowrie.session.closed` | `duration` |
 
 ---
@@ -1543,6 +1546,27 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
   - NAT arkasındaki çok sayıda saldırgan tek IP gibi görünür; sınırlar fazla sıkıysa veri kaybedilir.
     Değerler config'te.
   - Döndürme sırasında yarım yazılmış satır: yazma ve döndürme tek kilit altında olmalı.
+
+- **Uygulama kararları (2026-12-24):**
+  - **Kaynak durumu (`mirage/sources.py`):** SSH katmanı ve LLM servisi tek `SourceTable`'ı paylaşır; yalnız bellekte, en çok
+    `limits.max_sources` (10 000) adres. Dolunca en uzun süredir kullanılmayan atılır; açık bağlantısı ya da kuyrukta çağrısı
+    olan atılmaz (yoksa sayacı sıfırlanırdı). Reddedilen bağlantı kayıt açmaz. IPv6'da kaynak = /64; IPv4-mapped = IPv4.
+    `nth_attempt` parola belleği de aynı anahtarı kullanır, adres başına en çok 32 çift tutar.
+  - **LLM bütçesi:** pencere 3600 sn'de 60 çağrı, 24 000 token. Bitince cevap oturum bütçesindeki gibi: boş çıktı, `pending`.
+  - **Kuyruk:** toplam en çok 8, adres başına en çok 1 bekleyen (bir de çalışan) çağrı. Sıra en uzun süre önce hizmet alan
+    adresindir: yeni gelen, çalışan çağrının sahibinden önce, zaten bekleyenlerden sonradır. Yer yoksa hemen boş çıktı (`queue_full`).
+  - **Isıtma:** sunucu dinlemeye model ısındıktan sonra başlar; ısıtma kuyruğa girmez.
+  - **`| sh`: köken takibi.** LLM cevabı işaretlidir; işaret boru, `$(...)`, değişken, yönlendirme ve dosyadan geçerken
+    taşınır (`Out.model`, `ShellState.model_*`). İşaretli metni çalıştıran `sh`/`eval`/`source` ya da işaretli argüman alan komut
+    modelindir. Satır başına en çok 1 iç içe çağrı (ikincisi `unmodelled`, `nested`), toplam en çok 5 (`line_calls`).
+    İlk sürüm metin eşleştiriyordu; bağımsız inceleme bunun yavaş (31 sn donma) ve yanlış olduğunu gösterdi.
+  - **IOC:** URL modelin metninden geliyorsa ve host giriş satırında yoksa `source: llm` alır; rapor ayrı bölümde gösterir,
+    indirme kanıtı saymaz.
+  - **Döndürme (`storage/rotation.py`):** 50 MB'ta ya da yeni UTC gününün ilk olayında; `mirage-<UTC zaman>.json`, arka planda
+    `.gz`. Yazma ve döndürme tek kilitte; yeniden adlandırma başarısızsa aynı dosyaya yazmaya devam edilir.
+  - **Saklama:** otomatik silme yok. `mirage logs prune` ve `mirage logs pseudonymize` (varsayılan yaş 90 gün, `--dry-run`)
+    yalnız döndürülmüş dosyalara dokunur. Takma ad geri döndürülebilir: sırrı bilen IPv4 uzayını deneyebilir (anonim değil).
+  - **Bağlantılar arası R5:** bu durumla yapılabilir ama sınıflandırıcıyı da değiştirir; öneri BACKLOG'da.
 
 ### M8b — İnternete açılma hazırlığı: dağıtım
 - **Kapsam:**

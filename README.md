@@ -20,8 +20,9 @@ The full design is in [`docs/SPEC.md`](docs/SPEC.md), written in Turkish.
 **This is a honeypot: it invites attackers in.**
 - It binds to `127.0.0.1` by default. Leave it on localhost or an isolated lab network.
 - Do not expose it to the internet until every item under *"İnternete açmadan önce şart"* in
-  [`docs/BACKLOG.md`](docs/BACKLOG.md) is done: per-IP LLM budgets, a nesting limit for `| sh`,
-  log rotation and retention, deploy hardening, and per-IP connection limits.
+  [`docs/BACKLOG.md`](docs/BACKLOG.md) is done. The per-address
+  limits and log rotation are in place; the deployment part (egress blocking, unprivileged
+  service, scheduled retention) is not.
 - Attacker input is never executed and never touches the real filesystem or network: `wget`
   and `curl` URLs are only logged.
 - Run it as an unprivileged user.
@@ -77,6 +78,9 @@ uv run mirage report --list                # recent sessions with their label
 uv run mirage report <session-id>          # explain one session (a unique prefix is enough)
 uv run mirage report <session-id> --json
 uv run mirage report --list --log cowrie.json.gz   # a Cowrie log works too
+
+uv run mirage logs prune --dry-run         # rotated logs older than logging.retention_days
+uv run mirage logs pseudonymize --dry-run  # or keep them, with attacker addresses replaced
 
 uv run python scripts/bot_sim.py --password <password> --mode exec    # a test bot (paramiko)
 uv run python scripts/bot_sim.py --password <password> --mode shell
@@ -214,7 +218,8 @@ src/mirage/
               in-memory VFS (PurePosixPath), process/service model,
               LLM fallback (Ollama, prompt, output filter)
   persona/    the single source of truth for the host (files, users, versions, error texts)
-  storage/    events.py: every event as Cowrie-compatible JSONL
+  storage/    every event as Cowrie-compatible JSONL; rotation, retention, pseudonyms
+  sources.py  bounded per-address state: open connections, LLM budget, place in the queue
   analysis/   offline: log -> features -> rules R1-R5 -> verdict, ATT&CK, honeytokens -> report
   render.py   escapes every attacker-derived string shown to the operator
 ```

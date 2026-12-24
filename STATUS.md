@@ -1,6 +1,6 @@
 # Proje durumu — mirage-of-code
 
-Son güncelleme: 2026-12-23. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
+Son güncelleme: 2026-12-24. Tam plan: `docs/SPEC.md` §10. Ref ile ölçülen farklar: `docs/fingerprint.md`.
 Bekleyen gerçekçilik işleri: [`docs/BACKLOG.md`](docs/BACKLOG.md) (M4'ten sonra, gerçek saldırgan verisine göre).
 
 **Faz 1 tamamlandı** (2026-12-19, Erkan M4'ü onayladı). SPEC §10 "Faz 1 bitti tanımı": README (kurulum,
@@ -28,8 +28,9 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M6a (yerel honeytoken'lar: değerler, tuzaklar, SSH, `mysql` batch, rapor) | ✅ push edildi, CI yeşil (run 50831120776) | aşağıda |
 | M6b (terminal satır okuma: `mysql -p`, `mysql>`, `sudo`/`su` istemi) | ✅ push edildi, CI yeşil | aşağıda |
 | M7 (LLM ajanı tespiti: gizli metin tuzağı, R5, `llm_agent`) | ✅ Erkan onayladı (2026-12-23); push edildi, CI kırmızı (run 51389458193, Ubuntu): dosya sırasına bağlı test, düzeltildi | aşağıda; terminal kontrollerinin kalanı açık |
-| M7b (tuzak dosyada, exec ajanları) | ✅ Erkan onayladı (2026-12-23); push edildi (`ace0585`, run 51434858609) | aşağıda |
-| M8a / M8b (internete açılma hazırlığı) | — | |
+| M7b (tuzak dosyada, exec ajanları) | ✅ Erkan onayladı (2026-12-23); push edildi, CI yeşil (`cb39d50`, run 51436044214) | aşağıda |
+| M8a (internete açılma: kod tarafı) | commit'lendi, push edilmedi; Erkan'ın incelemesi bekleniyor | aşağıda |
+| M8b (internete açılma: dağıtım) | — | |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
 Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
@@ -47,6 +48,21 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
   - Tuzak varsayılan kapalı; kapalıyken `llm_agent` sınıfı `n/a` ve gerekçeli. Ekran modeli kendi kodumuz
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
+
+## M8a: internete açılma hazırlığı, kod tarafı (push edilmedi)
+
+Ayrıntı: SPEC §11 M8a "Uygulama kararları".
+
+- **Kaynak adres durumu (`mirage/sources.py`):** bellekte, en çok 10 000 adres, LRU; kullanımdaki atılmaz. IPv6 /64.
+- **Sınırlar:** adres başına 10 açık bağlantı (`Not allowed at this time`), saatte 60 LLM çağrısı / 24 000 token; satır başına
+  5 LLM çağrısı, 1 iç içe çağrı. Adil kuyruk: toplam 8, adres başına 1 bekleyen. Isıtma, dinlemeden önce.
+- **Loglar:** 50 MB'ta ya da gün değişince döner, `.gz` olur; `mirage report` diziyi okur; `mirage logs prune` ve
+  `mirage logs pseudonymize` (varsayılan 90 gün, `--dry-run`).
+- **Alt ajanlar:** log yarısını biri yazdı, incelemeyi kodu yazmamış başka biri yaptı.
+- **Bağımsız inceleme:** 2 yüksek, 2 orta, 5 düşük; hepsi ele alındı. Yüksek: metin eşleştirme tek oturumla sunucuyu 31 sn
+  donduruyordu; saldırganın URL'si `source: llm` işaretlenebiliyordu. İkisi de köken takibiyle kapandı, senaryolar testte.
+- **Kalan (BACKLOG):** saklamanın zamanlanması (M8b), kodlanmış adreslerin takma adı, çok adresli saldırgan, bağlantılar arası
+  R5 önerisi (Erkan'ın kararı).
 
 ## M7b: tuzak dosyada, exec kanalı ajanları (Erkan onayladı, push edildi)
 

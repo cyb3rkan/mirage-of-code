@@ -256,6 +256,8 @@ arasında yeniden başlayan kullanıcı oturumunun inode'ları (veri, düzen de�
 | Davranış | ref-ubuntu | mirage | Plan |
 |---|---|---|---|
 | `PerSourcePenalties` | Kimlik doğrulamadan kapanan çok bağlantı açan kaynak geçici olarak reddedilir | yok (`MaxStartups` var) | Faz 2, varsayılanı kapalı config seçeneği |
+| Kaynak adres başına açık bağlantı | varsayılan sınır yok (`PerSourceMaxStartups none`); 11. doğrulanmamış bağlantıdan sonra `MaxStartups` rastgele düşürür | 11. bağlantı her zaman düşer (doğrulanmış olanlar dahil), yanıt aynı: `Not allowed at this time` | Kasıtlı (M8a); `limits.max_connections_per_source` |
+| LLM bütçesi/kuyruğu dolunca | program çalışır | komut boş çıktı verir, çıkış 0 | Kasıtlı (kaynak sınırı); olay `mirage.llm.blocked` |
 | `direct-tcpip` (ssh -L / -D / -W) | `AllowTcpForwarding` varsayılan açık → gerçekten bağlanır | Persona `AllowTcpForwarding no` → OpenSSH'ın bu ayardaki yanıtı: `open failed: administratively prohibited: open failed` (serverloop.c). Asla bağlanmaz | Kasıtlı (güvenlik kuralı 3); persona hikâyesi: yönetici forwarding'i kapatmış |
 | Agent / X11 forwarding istekleri | reddedilir/kabul edilir | reddedilir, **ama loglanamıyor** (AsyncSSH bu istekler için kanca sunmuyor) | Bilinen eksik |
 | Geçersiz kullanıcı vs geçerli kullanıcı zamanlaması | OpenSSH sabit gecikmeye çalışır | tüm kullanıcılar aynı gecikme | — |
