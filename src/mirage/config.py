@@ -291,7 +291,8 @@ class LoggingConfig(_Section):
     # Secret of the pseudonyms (made on first use, gitignored, 0600 on POSIX)
     pseudonym_secret: Path = Path("data/pseudonym_secret")
     # `mirage disk`: how full the disk of the event log may get (percent, as df shows it).
-    # The server itself does not look; deploy/guard.sh warns, and stops the container.
+    # The server itself does not look: deploy/guard.sh reads these two from the file (plain
+    # numbers, a line each), measures on the host, warns, and stops the container.
     disk_warning_percent: int = Field(default=80, ge=0, le=99)
     disk_critical_percent: int = Field(default=90, ge=1, le=99)
 

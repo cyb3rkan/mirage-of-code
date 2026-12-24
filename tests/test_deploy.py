@@ -13,7 +13,7 @@ from pathlib import Path
 import pytest
 import yaml
 
-from mirage.config import load_config
+from mirage.config import LoggingConfig, load_config
 
 ROOT = Path(__file__).resolve().parents[1]
 DEPLOY = ROOT / "deploy"
@@ -136,10 +136,21 @@ def test_retention_deletes_before_the_step_a_damaged_file_stops():
     assert re.findall(r"^ExecStart=.* mirage logs (\w+)", unit, re.M) == ["prune", "pseudonymize"]
 
 
-def test_the_guard_and_the_disk_command_agree():
+def test_the_guard_agrees_with_compose_and_the_config():
     guard = read("deploy/guard.sh")
-    assert "mirage disk --config" in guard
-    assert '10) warning "$message" ;;' in guard and '11) stop_honeypot "$message" ;;' in guard
+    user = compose("docker-compose.yml")["services"]["honeypot"]["user"].split(":")[0]
+    assert f"\nuid={user} " in guard
+    assert f"pkill -KILL -u {user};" in read("deploy/systemd/mirage-guard-failed.service")
+    bridge = compose("docker-compose.yml")["networks"]["front"]["driver_opts"]
+    assert f"\nbridge={bridge['com.docker.network.bridge.name']} " in guard
+    # it reads the limits with sed: the same defaults, and plain numbers in the example
+    fields = LoggingConfig.model_fields
+    for key in ("disk_warning_percent", "disk_critical_percent"):
+        assert f"limit {key} {fields[key].default} " in guard
+        example = read("deploy/config.docker.example.yaml")
+        assert re.search(rf"^\s+{key}:\s*[0-9]{{1,2}}\s*(#.*)?$", example, re.M)
+    # nothing the container prints: it would end up in root's memory and in the journal
+    assert "docker exec" not in re.sub(r"#.*", "", guard)
     assert "docker start" not in guard and "docker restart" not in guard
     # `docker stop` lasts with this policy only: `always` starts it again with Docker
     assert compose("docker-compose.yml")["services"]["honeypot"]["restart"] == "unless-stopped"

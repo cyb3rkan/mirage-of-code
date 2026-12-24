@@ -2,11 +2,12 @@
 Description=Stop the mirage honeypot if its egress block is gone or the disk is full
 Documentation=https://github.com/cyb3rkan/mirage-of-code/blob/main/docs/deploy.md
 After=docker.service mirage-egress.service
+# the guard itself is missing, crashed or timed out
+OnFailure=mirage-guard-failed.service
 # every minute, and by hand as often as needed
 StartLimitIntervalSec=0
 
 [Service]
 Type=oneshot
 ExecStart=/usr/local/sbin/mirage-guard mirage-honeypot-1
-StateDirectory=mirage-guard
 TimeoutStartSec=2min

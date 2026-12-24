@@ -5,6 +5,10 @@ After=docker.service
 
 [Service]
 Type=oneshot
+# What runs in the container could hang or print without end
+TimeoutStartSec=30min
+LogRateLimitIntervalSec=60
+LogRateLimitBurst=200
 # Rotated logs only. Ages: docs/privacy.md (90 days: logging.retention_days). Deleting comes
 # first: a damaged file fails pseudonymize, and systemd runs nothing after a failed line.
 ExecStart=/usr/bin/docker exec mirage-honeypot-1 mirage logs prune --older-than 365 --config /etc/mirage/config.yaml

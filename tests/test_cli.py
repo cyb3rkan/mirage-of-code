@@ -155,7 +155,7 @@ def test_check_refuses_what_strict_fingerprint_refuses(tmp_path, monkeypatch):
     assert result.exit_code == 3 and "error: something is missing" in result.output
 
 
-# --- mirage disk (deploy/guard.sh reads the exit code) -----------------------------------
+# --- mirage disk -----------------------------------------------------------------------
 
 
 @pytest.mark.parametrize(

@@ -134,6 +134,9 @@ jobs:
           sudo systemctl daemon-reload
           sudo systemctl start mirage-egress.service
           sudo systemctl restart mirage-egress.service # loading it twice is fine
+          sudo install -m 0755 deploy/guard.sh /usr/local/sbin/mirage-guard
+          sudo systemctl enable --now mirage-guard.timer
+          sudo systemctl start mirage-guard.service
           sudo deploy/check.sh
 
       - name: A flushed ruleset is back when Docker restarts
@@ -146,11 +149,11 @@ jobs:
           sudo nft flush ruleset
           sudo systemctl restart docker
           docker compose up -d --wait --wait-timeout 90
+          sudo systemctl start mirage-guard.service
           sudo deploy/check.sh
 
       - name: Warns about the disk, and stops the honeypot at the critical level
         run: |
-          sudo install -m 0755 deploy/guard.sh /usr/local/sbin/mirage-guard
           state() { docker inspect -f '{{.State.Running}}' mirage-honeypot-1; }
           limits() { # written in place: the container has this very file mounted
             sed -E "s/(disk_warning_percent:) [0-9]+/\\1 $1/; s/(disk_critical_percent:) [0-9]+/\\1 $2/" \
@@ -175,7 +178,6 @@ jobs:
       - name: Stops the honeypot within a minute when the table is gone
         run: |
           state() { docker inspect -f '{{.State.Running}}' mirage-honeypot-1; }
-          sudo systemctl enable --now mirage-guard.timer
           sudo systemctl start mirage-guard.service
           test "$(state)" = true
           sudo nft delete table inet mirage_egress
@@ -197,6 +199,35 @@ jobs:
           sudo systemctl restart mirage-egress.service
           docker compose up -d --wait --wait-timeout 90
           sudo systemctl start mirage-guard.service
+
+      - name: Also with another network, a hanging Docker or a broken guard
+        run: |
+          stopped() { ! pgrep -u 10001 > /dev/null; }
+          up() {
+            docker compose up -d --wait --wait-timeout 90
+            sudo systemctl start mirage-guard.service
+          }
+          docker network connect bridge mirage-honeypot-1
+          if sudo systemctl start mirage-guard.service; then exit 1; fi
+          stopped
+          docker network disconnect bridge mirage-honeypot-1
+          up
+          # dockerd does not answer: the guard kills the processes itself
+          sudo pkill -STOP -x dockerd
+          sudo nft delete table inet mirage_egress
+          if sudo systemctl start mirage-guard.service; then exit 1; fi
+          stopped
+          sudo pkill -CONT -x dockerd
+          sudo systemctl restart docker
+          up
+          # the guard's script is broken: mirage-guard-failed.service steps in
+          echo 'if' | sudo tee /usr/local/sbin/mirage-guard
+          if sudo systemctl start mirage-guard.service; then exit 1; fi
+          for _ in $(seq 20); do if stopped; then break; fi; sleep 2; done
+          stopped
+          test "$(docker inspect -f '{{.State.Running}}' mirage-honeypot-1)" = false
+          sudo install -m 0755 deploy/guard.sh /usr/local/sbin/mirage-guard
+          up
 
       - name: Retention runs in the container
         run: sudo systemctl start mirage-retention.service

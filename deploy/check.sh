@@ -16,7 +16,11 @@ failed=0
 ok() { echo "ok    $1"; }
 bad() { echo "FAIL  $1"; failed=1; }
 expect() { if [ "$2" = "$3" ]; then ok "$1"; else bad "$1: expected '$3', got '$2'"; fi; }
-in_container() { docker exec -i "$container" "$@"; }
+# what the container prints is not trusted: no control characters, no endless output
+in_container() {
+    timeout -k 2 60 docker exec -i "$container" "$@" 2>/dev/null | head -c 20000 | tr -cd '[:print:]\t\n'
+    return "${PIPESTATUS[0]}"
+}
 dropped() { "${nft[@]}" list counter inet mirage_egress dropped 2>/dev/null | awk '/packets/ {print $2}'; }
 
 if [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != true ]; then
@@ -24,7 +28,6 @@ if [ "$(docker inspect -f '{{.State.Running}}' "$container" 2>/dev/null)" != tru
     exit 1
 fi
 
-echo "guard:     $(systemctl is-active mirage-guard.timer 2>/dev/null || true) (mirage-guard.timer)"
 echo "published: $(docker port "$container" | tr '\n' ' ')"
 status="$(in_container cat /proc/1/status)"
 field() { awk -v name="$1:" '$1 == name {print $2}' <<<"$status"; }
@@ -35,13 +38,16 @@ expect "no new privileges" "$(field NoNewPrivs)" 1
 expect "seccomp filter" "$(field Seccomp)" 2
 expect "not privileged" "$(docker inspect -f '{{.HostConfig.Privileged}}' "$container")" false
 expect "read-only root file system" "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$container")" true
-if in_container sh -c 'touch /app/x || touch /etc/x || touch /usr/x' 2>/dev/null; then
+if in_container sh -c 'touch /app/x || touch /etc/x || touch /usr/x'; then
     bad "wrote outside /data"
 else
     ok "cannot write to /app, /etc, /usr"
 fi
-if in_container sh -c 'test -w /data' 2>/dev/null; then ok "/data is writable"; else bad "/data is not writable"; fi
+if in_container sh -c 'test -w /data'; then ok "/data is writable"; else bad "/data is not writable"; fi
 expect "healthy" "$(docker inspect -f '{{if .State.Health}}{{.State.Health.Status}}{{end}}' "$container")" healthy
+
+expect "the guard's timer runs (mirage-guard.timer)" "$(systemctl is-active mirage-guard.timer 2>/dev/null)" active
+if systemctl is-failed --quiet mirage-guard.service; then bad "the guard failed: journalctl -u mirage-guard"; fi
 
 before="$(dropped)"
 if [ -z "$before" ]; then

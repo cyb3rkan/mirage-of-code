@@ -1,0 +1,14 @@
+[Unit]
+Description=Stop the mirage honeypot: its guard does not work
+Documentation=https://github.com/cyb3rkan/mirage-of-code/blob/main/docs/deploy.md
+StartLimitIntervalSec=0
+
+[Service]
+Type=oneshot
+# Exit code 3: the guard works and has stopped the honeypot itself. (Only ExecStart gets
+# $MONITOR_EXIT_STATUS, ExecCondition does not.) Without the guard's script on purpose. docker
+# stop keeps Docker from starting it again; pkill also works without Docker.
+ExecStart=/bin/sh -c 'if [ "$$MONITOR_EXIT_STATUS" = 3 ]; then exit 0; fi; \
+    echo "<3>the guard does not work: stopping the honeypot" >&2; \
+    timeout -k 2 25 docker stop -t 10 mirage-honeypot-1; \
+    if pgrep -u 10001 >/dev/null; then ip link set mirage0 down; pkill -KILL -u 10001; fi; true'
