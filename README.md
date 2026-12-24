@@ -54,7 +54,7 @@ cp deploy/config.docker.example.yaml deploy/config.yaml   # local trial: strict_
 docker compose build
 sudo nft -f deploy/nftables/mirage-egress.nft             # Linux host: no outgoing connections
 docker compose up -d --wait                               # 127.0.0.1:2222
-sudo deploy/check.sh                                      # unprivileged? really no way out?
+sudo deploy/check.sh                                      # no way out? (also wants the guard: deploy.md A.3)
 ```
 
 The container runs as uid 10001 with no capabilities on a read-only file system; only `/data`

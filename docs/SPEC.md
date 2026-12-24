@@ -1619,8 +1619,10 @@ M8 ikiye bölündü: kod ve dağıtım işleri farklı türden, birlikte tek otu
     Docker'ın her başlangıcında ve `nftables` yeniden yüklenince tablo da yeniden yüklenir (systemd drop-in'leri).
     `deploy/check.sh` hem hiçbir denemenin çıkmadığını hem de sayacın arttığını arar; tablo yokken başarısız olması CI işinin bir adımıdır.
   - **Bekçi (`deploy/guard.sh`, systemd timer, dakikada bir):** yüklü tabloyu kural dosyasının boş bir ağ alanına yüklenmiş haliyle
-    karşılaştırır; farklıysa ya da denetleyemezse honeypot'u durdurur. Diskte `mirage disk`'in çıkış koduna bakar (0, 10 uyarı, 11
-    kritik; eşikler `logging.disk_*_percent`). Hiçbir şeyi başlatmaz; operatör başlatana kadar birim başarısız görünür.
+    karşılaştırır, honeypot'un yalnız süzülen köprülere bağlı olduğuna bakar; değilse ya da denetleyemezse honeypot'u durdurur.
+    Honeypot'u Docker'a sormadan, uid'den tanır (konteyner, çöken ya da takılan dockerd'den uzun yaşar); konteynerin yazabildiği hiçbir
+    şeyi okumaz. Diski sunucudan ölçer, eşikler `logging.disk_*_percent`. Hiçbir şeyi başlatmaz; operatör başlatana kadar birim
+    başarısız görünür (3). Bekçinin kendi hatasında `mirage-guard-failed.service` honeypot'u durdurur.
   - **Docker'sız kurulum desteklenmiyor** (Erkan, 2026-12-24).
   - **Sağlık kontrolü ağa bağlanmaz:** sunucu `server.heartbeat_file`'a 5 sn'de bir yazar, `mirage health` yaşına bakar. Bağlanarak
     kontrol log'a sahte oturum yazardı.

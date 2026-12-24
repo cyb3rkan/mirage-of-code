@@ -28,8 +28,9 @@ Honeypot, **her satır ✅ olmadan** dışarı açılmaz. Durum sütunu depodaki
 | 13 | LLM: kalıcı önbellek ve ön üretim | ⬜ yapılmadı (BACKLOG) | LLM kapalı açılırsa (`llm.model: null`) gerekmez |
 | 14 | `PerSourcePenalties` taklidi | ⬜ yapılmadı (BACKLOG) | Yapılacak ya da kabul edilen risk olarak Erkan karar verecek |
 | 15 | Takma ad biçimleri, LLM metni işareti, çok adresli saldırgan | ⬜ bilinen sınırlar (BACKLOG) | Yapılacak ya da kabul edilecek: Erkan karar verecek |
-| 16 | Bekçi çalışıyor: engel kaybolursa honeypot durur | ⬜ sunucuda (birimler hazır) | `systemctl is-active mirage-guard.timer`; sonra A.7'deki deneme: tabloyu sil, konteyner bir dakika içinde durmalı ve kendiliğinden açılmamalı |
+| 16 | Bekçi çalışıyor: engel kaybolursa honeypot durur | ⬜ sunucuda (birimler hazır) | `sudo deploy/check.sh` (zamanlayıcıya da bakar); sonra A.7'deki deneme: tabloyu sil, konteyner bir dakika içinde durmalı ve kendiliğinden açılmamalı |
 | 17 | Acil durdurma biliniyor | ⬜ sunucuda | `docker compose down` (veriyi silmez); sağlayıcının konsolundan erişim denendi |
+| 18 | İkinci katman: sağlayıcının güvenlik duvarı giden trafiği kapatıyor | ⬜ sağlayıcı seçilmedi | A.3.1'deki komutlar **sunucunun kendisinde** başarısız olmalı |
 
 ## A. Docker ile
 
@@ -77,6 +78,10 @@ sudo nft -c -f /etc/mirage/mirage-egress.nft      # yalnız sözdizimi
 sudo systemctl daemon-reload
 sudo systemctl enable --now mirage-egress.service
 sudo nft list table inet mirage_egress
+# bekçi (A.7): engel kaybolursa ya da disk dolarsa honeypot'u durdurur
+sudo install -m 0755 deploy/guard.sh /usr/local/sbin/mirage-guard
+sudo install -m 0644 deploy/systemd/mirage-guard{,-failed}.service deploy/systemd/mirage-guard.timer /etc/systemd/system/
+sudo systemctl daemon-reload && sudo systemctl enable --now mirage-guard.timer
 ```
 
 - Konteynerler yalnız **gelen bağlantılara cevap** verir. Kendileri bağlantı açamaz: internet, DNS, bulut metadata adresi,
@@ -84,10 +89,40 @@ sudo nft list table inet mirage_egress
 - Tablo Docker'ın her başlangıcında yeniden yüklenir; yüklenemezse Docker başlamaz. `nftables` servisi başlatılınca ya da yeniden
   yüklenince de geri gelir (iki drop-in dosyası).
 - **Elle `nft flush ruleset` tabloyu siler ve Docker yeniden başlayana kadar engel yoktur.** Docker'ın kendi kuralları da silinir.
-  Bekçi (A.7) bunu en geç bir dakikada fark edip honeypot'u durdurur; o arada engel yoktur. Düzeltmek için
+  Bekçi (A.7) bunu en geç bir dakikada fark edip honeypot'u durdurur (istisnalar A.7'de); aradaki süreyi ikinci katman (A.3.1) kapatır. Düzeltmek için
   `sudo systemctl restart docker`, honeypot'u başlat, `sudo deploy/check.sh`.
 - Kural dosyasını değiştirirsen hemen yükle (`sudo systemctl restart mirage-egress`): bekçi yüklü tabloyu dosyayla karşılaştırır.
 - Sunucunun kendi trafiği (apt, imaj derleme) etkilenmez. İmaj derlenirken ağ gerekir; derleme başka bir köprüdedir.
+
+#### A.3.1 İkinci katman: sağlayıcının güvenlik duvarı
+
+nftables tablosu sunucunun içindedir; silinirse bekçi honeypot'u durdurana kadar en çok bir dakika engel yoktur. Sağlayıcının
+panelindeki güvenlik duvarı sunucunun dışındadır, tablo silinse de çalışır. İkisi birden kurulur; biri ötekinin yerine geçmez.
+
+| Yön | Kural |
+|---|---|
+| Gelen | TCP 22: herkes. Yönetim portu (50022): yalnız kendi adresin. Gerisi kapalı |
+| Giden | **Hepsi kapalı**, IPv4 ve IPv6 |
+
+- **Duvar durum tutmalı (stateful):** gelen bağlantının cevabı kendiliğinden geçmeli. Durum tutmuyorsa gideni kapatmak honeypot'u da
+  yönetim SSH'ını da keser. Sağlayıcının belgesine bak; kapattıktan sonra ikinci bir pencereden girişi dene, konsol açık dursun.
+- **Sunucunun kendisi de dışarı çıkamaz:** duvar, konteynerin trafiğini sunucununkinden ayıramaz (NAT, aynı adres). `apt`, `git pull` ve
+  `docker compose build` için: önce honeypot'u durdur, gideni geçici aç, güncelle, gideni kapat, sonra başlat.
+- Saat eşitlemesi gerekiyorsa yalnız sağlayıcının NTP sunucusuna UDP 123 aç. DNS'i açma: DNS'le veri kaçırılabilir.
+- **Kapatmayabileceği yollar:** bulut metadata adresi (169.254.169.254), sağlayıcının DNS'i ve aynı özel ağdaki makineler çoğu zaman bu
+  duvardan geçmez; sunucunun kendi servislerine erişim de hiç geçmez. Bu yüzden sunucuya bulut kimliği (IAM rolü, kullanıcı verisinde
+  parola) verme, onu özel ağa bağlama.
+
+Doğrulama, sunucunun kendisinde (konteynerde değil; orada zaten nftables durdurur):
+
+```bash
+curl -m 5 https://1.1.1.1 ; echo "çıkış kodu $?"       # 28 (zaman aşımı) ya da 7; 0 ise giden trafik açık
+curl -6 -m 5 'https://[2606:4700:4700::1111]' ; echo "çıkış kodu $?"
+timeout 5 bash -c 'exec 3<>/dev/tcp/9.9.9.9/53' ; echo "çıkış kodu $?"   # 0 olmamalı
+curl -m 5 http://169.254.169.254/ ; echo "çıkış kodu $?"   # 0 ise metadata bu katmanda açık: yalnız nftables korur
+```
+
+`check.sh` bu katman varken de anlamlıdır: paketleri nftables sayacının da görmesini ister, yani tablo yokken yine başarısız olur.
 
 ### A.4 Yapılandır, önce yalnız localhost'ta çalıştır
 
@@ -134,26 +169,30 @@ sudo systemctl daemon-reload && sudo systemctl enable --now mirage-retention.tim
 
 ### A.7 Bekçi: çıkış engeli ve disk
 
-```bash
-sudo install -m 0755 deploy/guard.sh /usr/local/sbin/mirage-guard
-sudo install -m 0644 deploy/systemd/mirage-guard.{service,timer} /etc/systemd/system/
-sudo systemctl daemon-reload && sudo systemctl enable --now mirage-guard.timer
-```
-
-Dakikada bir çalışır. Her olay journal'a yazılır: `journalctl -u mirage-guard -p warning`.
+Kurulumu A.3'te. Dakikada bir çalışır. Her olay journal'a yazılır: `journalctl -u mirage-guard -p warning`.
 
 | Durum | Ne olur |
 |---|---|
 | Tablo yok, bir kuralı farklı ya da denetlenemiyor | Konteyner **durur** |
+| Honeypot, engelin süzmediği bir ağa bağlı | Konteyner **durur** |
+| Engel yok, Docker da honeypot'u durduramıyor (takılmış, çökmüş) | Bekçi süreçleri öldürür ve `mirage0` köprüsünü kapatır |
+| Bekçinin kendisi çalışmıyor: betik yok, hatalı ya da takıldı | `mirage-guard-failed.service` konteyneri **durdurur** (betik takılırsa 2 dakika sonra) |
 | Disk `logging.disk_warning_percent` (80) ve üstü | Uyarı, honeypot çalışır |
 | Disk `logging.disk_critical_percent` (90) ve üstü | Konteyner **durur** |
 | Disk denetlenemiyor | Hata yazılır, honeypot çalışır |
 
 - Bekçi hiçbir şeyi **başlatmaz**; Docker ya da sunucu yeniden başlayınca da honeypot kapalı kalır. Siz başlatana kadar
   `systemctl --failed` listesinde `mirage-guard.service` görünür. Nedeni düzeltip A.5'teki `up` komutuyla başlatın.
-- Ölçülen disk, `/data` biriminin bulunduğu disktir (`docker exec mirage-honeypot-1 mirage disk --config /etc/mirage/config.yaml`).
+- **Zamanlayıcı kapatılırsa kimse bakmaz.** Docker'ın her başlangıcı onu yeniden açar ve `check.sh` kapalıysa hata verir; arada tek
+  koruma nftables ile ikinci katmandır (A.3.1).
+- Honeypot'u adından değil, kullanıcı numarasından (10001) tanır; sunucuda bu numarayla başka bir şey çalıştırmayın.
+- Diski (`/data`'nın bulunduğu disk) sunucudan ölçer; konteynerin yazabildiği hiçbir şeyi okumaz. Eşikleri config'den düz sayı olarak
+  okur, her biri kendi satırında olmalı. Elle bakmak için: `docker exec mirage-honeypot-1 mirage disk --config /etc/mirage/config.yaml`.
+- Disk iki denetim arasında da dolabilir: `/data`'nın kendi kotası yok. Mümkünse ona ayrı bir disk bölümü verin.
+- Docker takılıyken öldürülen honeypot'u Docker sonradan yeniden açabilir; köprü kapalı olduğu için ağa ulaşamaz. Düzeltmek için
+  `sudo systemctl restart docker`: köprüyü ve tabloyu birlikte geri getirir.
 - `deploy/config.yaml` değişince konteyneri yeniden başlatın: çoğu düzenleyici dosyayı yenisiyle değiştirir, konteyner eskisini görür.
-- Yalnız honeypot durdurulur; Ollama konteyneri kullanılıyorsa çalışmaya devam eder.
+- Bekçi yalnız honeypot'a bakar ve onu durdurur; Ollama konteyneri kullanılıyorsa çalışmaya devam eder.
 
 Deneme (honeypot internete açılmadan önce):
 
@@ -170,7 +209,7 @@ sudo systemctl restart mirage-egress                       # tablo geri; honeypo
   `sudo deploy/check.sh`. `--env-file` unutulursa honeypot 22'den 127.0.0.1:2222'ye döner; `check.sh` ilk satırda yayınlanan adresi
   yazar. Taban imajlar digest ile sabittir; güvenlik
   güncellemesi için `Dockerfile`'daki digest değiştirilmelidir.
-- `deploy/` altındaki dosyalar değiştiyse A.3, A.6 ve A.7'deki `install` komutlarını da yineleyin: sunucudaki kopyalar kendiliğinden
+- `deploy/` altındaki dosyalar değiştiyse A.3 ve A.6'daki `install` komutlarını da yineleyin: sunucudaki kopyalar kendiliğinden
   güncellenmez.
 - Durdurma: `docker compose down`. `--volumes` **eklemeyin**: log'lar ve host anahtarları silinir (yeni anahtar = dönen
   saldırgana "host key changed" uyarısı).

@@ -31,7 +31,7 @@ temiz ruff, iki OS'ta yeşil CI (run 50478573835).
 | M7b (tuzak dosyada, exec ajanları) | ✅ Erkan onayladı (2026-12-23); push edildi, CI yeşil (`cb39d50`, run 51436044214) | aşağıda |
 | M8a (internete açılma: kod tarafı) | ✅ push edildi, CI yeşil (`3fc4fb9`, run 51603090504) | aşağıda |
 | M7c (bağlantılar arası R5) | ✅ Erkan onayladı (2026-12-24); push edildi, CI yeşil (run 51603090504) | aşağıda |
-| M8b (internete açılma: dağıtım, sağlayıcıdan bağımsız kısım) | ✅ Erkan onayladı (2026-12-24); GitHub'da henüz yok; bekçi eki incelemede; VPS seçilmedi, hiçbir yere kurulmadı | aşağıda |
+| M8b (internete açılma: dağıtım, sağlayıcıdan bağımsız kısım) | ✅ Erkan onayladı (2026-12-24); push edildi, CI yeşil (`9ec13ef`, run 51639725992); bekçi incelemesinin düzeltmeleri Erkan'da; VPS seçilmedi, hiçbir yere kurulmadı | aşağıda |
 
 Not: commit e-postaları noreply adresine çevrildiği için (aşağıda) M2b ve öncesinin hash'leri değişti.
 Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
@@ -50,7 +50,7 @@ Eski hash'ler yalnızca `backup/pre-email-fix` dalında geçerlidir.
     (`pyte` LGPLv3 ve SGR 8 desteği yok) + gerçek terminallerde elle kontrol.
   - Etik kural SPEC §8 kural 11: tuzaklar yalnız honeypot'un içini gösterir.
 
-## M8b: dağıtım, sağlayıcıdan bağımsız kısım (push edilmedi)
+## M8b: dağıtım, sağlayıcıdan bağımsız kısım (push edildi)
 
 Ayrıntı: SPEC §11 M8b "Uygulama kararları"; kurulum ve operatör kontrol listesi `docs/deploy.md`; veri `docs/privacy.md`.
 
@@ -61,12 +61,16 @@ Ayrıntı: SPEC §11 M8b "Uygulama kararları"; kurulum ve operatör kontrol lis
 - **Docker'sız kurulum desteklenmiyor** (Erkan'ın kararı).
 - **Sağlayıcı profili:** `persona.provider` boş = "seçilmedi"; `strict_fingerprint` açıkken sunucu açılmaz (çıkış kodu 3).
 - **Denendiği yer:** yalnız yerel Docker Desktop ve onun içinde systemd'li, atılabilir bir Ubuntu 26.04 konteyneri; CI'daki `container` işinin
-  derleme dışındaki adımları orada geçti. Gerçek Linux sunucusu, gerçek Ollama ve saklama zamanlayıcısı denenmedi; CI işi ilk kez
-  push'tan sonra koşacak.
+  derleme dışındaki adımları orada geçti. Bekçi düzeltmelerinden önceki hali GitHub'da da geçti. Gerçek bir VPS, gerçek
+  Ollama ve saklama zamanlayıcısı denenmedi.
 - **Alt ajanlar:** sağlayıcı profilini biri yazdı, incelemeyi kodu yazmamış başka biri yaptı.
 - **Bağımsız inceleme:** 1 yüksek, 3 orta, 9 düşük; hepsi düzeltildi (biri kısmen: `how: "TODO"` gibi serbest metin denetlenemez).
   Yüksek: `check.sh` çalıştırma izni olmadan commit'lenecekti. Orta: çıkış engeli `nftables` başlatılınca kayboluyordu; bozuk bir log
   dosyası 365 günlük silmeyi durduruyordu; dokümandaki güncelleme komutu honeypot'u 22'den alıyordu.
+- **Bekçi incelemesi (ayrı alt ajan, deneme sunucusunda ölçerek):** 3 yüksek, 6 orta, 3 düşük. Yüksek: Docker çökünce ya da takılınca bekçi
+  "bakacak bir şey yok" diyordu, honeypot engelsiz kalabiliyordu; konteynerin çıktısı sunucunun belleğini doldurabiliyordu. Bekçi baştan
+  yazıldı. Açılış sırası (engel honeypot'tan önce) ve tablo karşılaştırması doğru çıktı.
+- **İkinci katman:** sağlayıcının güvenlik duvarında giden trafik kapalı (`docs/deploy.md` A.3.1, kontrol listesi 18).
 - **Kalan:** VPS seçimi ve profilin ölçülmesi; diğerleri BACKLOG'da.
 
 ## M7c: bağlantılar arası R5 (push edildi)
